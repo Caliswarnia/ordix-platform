@@ -7,9 +7,9 @@
   var clients = [];
   var route = { page: 'overview', client: null, tab: 'seo' };
   var LEVELS = ['none', 'view', 'edit', 'approve'];
-  var AREAS = [['seo', 'SEO'], ['ai', 'AI search'], ['competitors', 'Competitors'], ['site', 'Site health'], ['ads', 'Paid media'], ['social', 'Social'], ['reports', 'Reports'], ['accounts', 'Connected accounts'],
+  var AREAS = [['seo', 'SEO'], ['ai', 'AI search'], ['competitors', 'Competitors'], ['backlinks', 'Backlinks'], ['site', 'Site health'], ['ads', 'Paid media'], ['social', 'Social'], ['reports', 'Reports'], ['accounts', 'Connected accounts'],
                ['margins', 'Margins'], ['team', 'Team'], ['branding', 'Branding']];
-  var CLIENT_AREAS = AREAS.slice(0, 8);
+  var CLIENT_AREAS = AREAS.slice(0, 9);
   var AGENCY_ONLY = ['margins', 'team', 'branding'];
 
   // ---------- helpers ----------
@@ -239,7 +239,7 @@
     var b = bodies[route.tab] || ['', ''];
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span><span class="pill p-warn">Waiting for connected accounts</span></div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -251,6 +251,7 @@
     if (route.tab === 'social') loadSocial();
     if (route.tab === 'ai') loadAi();
     if (route.tab === 'competitors') loadCompetitors();
+    if (route.tab === 'backlinks') loadBacklinks();
   }
 
   // Connected accounts tab
@@ -474,7 +475,7 @@
       if ($('ccf')) $('ccf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/competitors', { name: $('cc-n').value, domain: $('cc-d').value }).then(after); });
     });
   }
-  var KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };
+  var CHANGE_KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };
   function loadAnalysis(clientId, hasConfirmed) {
     api('GET', '/api/clients/' + clientId + '/competitors/analysis').then(function (r) {
       var box = $('cmp-analysis'); if (!box || route.client !== clientId) return;
@@ -492,7 +493,7 @@
             : c.status === 'approved' && edit ? '<span class="pill p-good">approved</span> <button class="btn btn-s" data-chg="' + c.id + '" data-st="done">Mark done</button>'
             : '<span class="pill ' + (c.status === 'done' ? 'p-good' : c.status === 'approved' ? 'p-info' : 'p-warn') + '">' + esc(c.status) + '</span>';
           var ex = (c.evidence && c.evidence.examples || []).slice(0, 2).map(function (u) { return '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(u.replace(/^https?:\/\//, '')) + '</a>'; }).join('<br>');
-          return '<tr><td><span class="pill">' + esc(KIND[c.kind] || c.kind) + '</span> ' + esc(c.title) + '</td><td class="small">' + esc(c.detail) + (ex ? '<div class="muted">' + ex + '</div>' : '') + '</td><td>' + act + '</td></tr>';
+          return '<tr><td><span class="pill">' + esc(CHANGE_KIND[c.kind] || c.kind) + '</span> ' + esc(c.title) + '</td><td class="small">' + esc(c.detail) + (ex ? '<div class="muted">' + ex + '</div>' : '') + '</td><td>' + act + '</td></tr>';
         }).join('') + '</tbody></table></div></div>';
       box.innerHTML = html;
       if ($('cmp-run')) $('cmp-run').addEventListener('click', function () {
@@ -500,6 +501,60 @@
       });
       box.querySelectorAll('[data-chg]').forEach(function (b) { b.addEventListener('click', function () {
         api('POST', '/api/changes/' + b.dataset.chg, { status: b.dataset.st }).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); loadAnalysis(clientId, hasConfirmed); });
+      }); });
+    });
+  }
+  // Backlinks tab: graded link opportunities and hand-tracked outreach (Ordix never sends or buys links).
+  var BL_KIND = { directory: 'Directory', association: 'Association', citation_source: 'Cited by AI', competitor_link: 'Competitor link', local: 'Local listing', industry: 'Industry site', media: 'Media', other: 'Other' };
+  var BL_Q = { high: ['High', 'p-good'], medium: ['Medium', 'p-info'], low: ['Low', ''], avoid: ['Avoid', 'p-bad'] };
+  var BL_ST = ['new', 'drafting', 'contacted', 'replied', 'won', 'lost', 'skipped'];
+  function loadBacklinks() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/backlinks').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var edit = can('backlinks', 'edit'), list = r.data || [];
+      var count = function (q) { return list.filter(function (o) { return o.quality === q; }).length; };
+      var won = list.filter(function (o) { return o.status === 'won'; }).length;
+      var html = '<div class="card"><div class="card-h"><h3>Link opportunities</h3>' + (edit ? '<button class="btn btn-s btn-p" id="bl-find">Find opportunities</button>' : '') + '</div>' +
+        '<div class="card-b small muted">' + num(count('high')) + ' high · ' + num(count('medium')) + ' medium · ' + num(count('low')) + ' low · ' + num(count('avoid')) + ' to avoid · ' + num(won) + ' links won. ' +
+        'Outreach is tracked here; Ordix never sends email or buys links.</div>';
+      if (list.length) html += '<div class="tw"><table><thead><tr><th>Site</th><th>Quality</th><th>Why</th><th>Outreach</th></tr></thead><tbody>' + list.map(function (o) {
+        var q = BL_Q[o.quality] || [o.quality, ''];
+        var why = esc((o.reasons || []).join('; ')) + (o.competitors && o.competitors.length ? '<div class="muted">Links to ' + esc(o.competitors.join(', ')) + '</div>' : '');
+        var out = o.quality === 'avoid' ? '<span class="muted small">Don’t pursue</span>' : edit
+          ? '<select class="inline" data-bls="' + o.id + '" aria-label="Outreach status for ' + esc(o.domain) + '">' + BL_ST.map(function (s) { return '<option' + (s === o.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select> ' +
+            '<button class="btn btn-s" data-bld="' + o.id + '">' + (o.draft ? 'Show draft' : 'Draft email') + '</button>'
+          : '<span class="pill">' + esc(o.status) + '</span>';
+        return '<tr><td>' + (o.url ? '<a href="' + esc(o.url) + '" target="_blank" rel="noopener">' + esc(o.name) + '</a>' : esc(o.name)) + '<div class="small muted">' + esc(BL_KIND[o.kind] || o.kind) + ' · ' + esc(o.domain) + '</div></td>' +
+          '<td><span class="pill ' + q[1] + '">' + q[0] + '</span></td><td class="small">' + why + '</td><td>' + out + '<div class="small" id="bld-' + o.id + '" hidden></div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+      else html += '<div class="empty"><span>Find opportunities adds the directories and associations for this client’s industry and sites AI answers cite. Fill in the industry and services on the AI search tab first.</span></div>';
+      html += '</div>';
+      if (edit) html += '<div class="card"><div class="card-h"><h3>Add sites</h3></div><div class="card-b">' +
+        '<form id="blf" class="row" novalidate><input id="bl-u" class="grow" placeholder="example.com or a page address" aria-label="Website"><select id="bl-k" class="inline" aria-label="Kind">' +
+        Object.keys(BL_KIND).map(function (k) { return '<option value="' + k + '">' + BL_KIND[k] + '</option>'; }).join('') + '</select><button class="btn btn-s">Add</button></form>' +
+        '<p class="small muted">Import a CSV of linking sites exported from any SEO tool (Ahrefs, Semrush, Moz) or from Search Console’s Links report.</p>' +
+        '<form id="bli" class="row" novalidate><select id="bl-of" class="inline" aria-label="Whose links"><option value="competitor">A competitor’s links</option><option value="client">The client’s own links</option></select>' +
+        '<input id="bl-c" class="grow" placeholder="competitor.com" aria-label="Competitor"><input id="bl-f" type="file" accept=".csv,.tsv,.txt" aria-label="CSV file"><button class="btn btn-s">Import</button></form></div></div>';
+      $('panel').innerHTML = html;
+      var after = function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); if (x.data && typeof x.data.added === 'number') toast(x.data.added + ' added'); loadBacklinks(); };
+      if ($('bl-find')) $('bl-find').addEventListener('click', function () { api('POST', '/api/clients/' + clientId + '/backlinks/discover', {}).then(after); });
+      if ($('blf')) $('blf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/backlinks', { url: $('bl-u').value, kind: $('bl-k').value }).then(after); });
+      if ($('bl-of')) $('bl-of').addEventListener('change', function () { $('bl-c').hidden = $('bl-of').value === 'client'; });
+      if ($('bli')) $('bli').addEventListener('submit', function (e) {
+        e.preventDefault(); var f = $('bl-f').files[0]; if (!f) return toast('Choose a CSV file');
+        if (f.size > 1900000) return toast('That file is too large; keep it under 2 MB');
+        f.text().then(function (csv) { api('POST', '/api/clients/' + clientId + '/backlinks/import', { csv: csv, of: $('bl-of').value, competitor: $('bl-c').value }).then(after); });
+      });
+      root.querySelectorAll('[data-bls]').forEach(function (s) { s.addEventListener('change', function () {
+        api('POST', '/api/backlinks/' + s.dataset.bls, { status: s.value }).then(function (x) { if (x.status !== 200) { toast(x.data.error || 'That didn’t work'); loadBacklinks(); } else toast('Saved'); });
+      }); });
+      root.querySelectorAll('[data-bld]').forEach(function (b) { b.addEventListener('click', function () {
+        var o = list.find(function (x) { return x.id === b.dataset.bld; }), box = $('bld-' + b.dataset.bld);
+        var show = function (t) { box.innerHTML = '<pre class="draft"></pre><span class="muted">Copy this into your own email; edit before sending.</span>'; box.querySelector('pre').textContent = t; box.hidden = false; };
+        if (o.draft) return show(o.draft);
+        api('POST', '/api/backlinks/' + o.id, { draft: true }).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); o.draft = x.data.draft; show(x.data.draft); });
       }); });
     });
   }

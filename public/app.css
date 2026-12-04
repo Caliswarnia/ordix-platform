@@ -121,3 +121,4 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 label.row { gap: 8px; padding: 4px 0; cursor: pointer; }
 #panel { display: grid; gap: 20px; }
 .grow { flex: 1; min-width: 200px; }
+.draft { white-space: pre-wrap; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0 4px; font: 13px/1.5 var(--mono); max-width: 520px; }

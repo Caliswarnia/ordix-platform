@@ -12,6 +12,7 @@ import { LocalEncryptedStore, type SecretStore } from './secrets.ts';
 import { createConnections } from './connections.ts';
 import { createAiSearch, type Engines } from './aisearch.ts';
 import { createCompetitors } from './competitors.ts';
+import { createBacklinks } from './backlinks.ts';
 import type { CrawlOptions } from './crawl.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
@@ -55,7 +56,7 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
-  const api = createApi({ db: o.db, connections, ai, competitors });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }) });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

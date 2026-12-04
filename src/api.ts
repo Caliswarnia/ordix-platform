@@ -31,6 +31,11 @@
 //   GET  /api/clients/:id/competitors/analysis  crawls, comparison and change queue      competitors: view
 //   POST /api/clients/:id/competitors/analyze   crawl and compare now (background)       competitors: edit
 //   POST /api/changes/:id                 { status: approved | rejected | done }         competitors: approve (done: edit)
+//   GET  /api/clients/:id/backlinks       link opportunities with quality and outreach   backlinks: view
+//   POST /api/clients/:id/backlinks/discover   directories, associations, AI-cited sites backlinks: edit
+//   POST /api/clients/:id/backlinks/import     { csv, of: competitor|client, competitor }  backlinks: edit
+//   POST /api/clients/:id/backlinks       { url, kind }                                  backlinks: edit
+//   POST /api/backlinks/:id               { status?, contact?, note?, draft? } (never sends)  backlinks: edit
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -40,10 +45,12 @@ import { addClient, addMember, setAccess, TEMPLATES, type Level, type Module } f
 import type { Connections } from './connections.ts';
 import type { AiSearch, Engine } from './aisearch.ts';
 import type { Competitors } from './competitors.ts';
+import type { Backlinks, Kind } from './backlinks.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
 const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
+const KINDS = ['directory', 'association', 'citation_source', 'competitor_link', 'local', 'industry', 'media', 'other'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function dbMessage(e: unknown, fallback: string): string {
@@ -58,16 +65,16 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
     if (LEVELS.indexOf(access(m)[mod]) < LEVELS.indexOf(lvl)) throw new AuthError(403, 'Your role doesn’t allow this');
   };
 
-  async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  async function body(req: IncomingMessage, max = 1e5): Promise<Record<string, unknown>> {
     let raw = '';
-    for await (const c of req) { raw += c; if (raw.length > 1e5) throw new AuthError(413, 'Request too large'); }
+    for await (const c of req) { raw += c; if (raw.length > max) throw new AuthError(413, 'Request too large'); }
     try { return raw ? JSON.parse(raw) : {}; } catch { throw new AuthError(400, 'Body must be JSON'); }
   }
   const str = (b: Record<string, unknown>, k: string, max = 200) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
@@ -203,6 +210,17 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       }
       if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'competitors' && parts[4] === 'analyze' && parts.length === 5) { o.competitors.start(m, clientId); return { started: true }; }
+      // Backlinks
+      if (parts[3] === 'backlinks' && parts.length === 4) {
+        if (method === 'GET') return o.backlinks.list(m, clientId);
+        if (method === 'POST') { const b = await body(req); o.backlinks.add(m, clientId, str(b, 'url', 500), (KINDS.includes(str(b, 'kind')) ? str(b, 'kind') : 'other') as Kind); return { ok: true }; }
+      }
+      if (method === 'POST' && parts[3] === 'backlinks' && parts[4] === 'discover' && parts.length === 5) return { added: o.backlinks.discover(m, clientId) };
+      if (method === 'POST' && parts[3] === 'backlinks' && parts[4] === 'import' && parts.length === 5) {
+        const b = await body(req, 2e6);
+        const of = str(b, 'of') === 'client' ? 'client' : 'competitor';
+        return { added: o.backlinks.importCsv(m, clientId, typeof b.csv === 'string' ? b.csv : '', of, str(b, 'competitor', 200).toLowerCase()) };
+      }
     }
     if (method === 'POST' && parts[1] === 'connections' && UUID.test(parts[2] ?? '') && parts[3] === 'disconnect' && parts.length === 4) {
       await o.connections.disconnect(m, parts[2]); return { ok: true };
@@ -224,6 +242,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       const b = await body(req); const st = str(b, 'status');
       if (st !== 'approved' && st !== 'rejected' && st !== 'done') throw new AuthError(400, 'Choose approved, rejected or done');
       o.competitors.decide(m, parts[2], st); return { ok: true };
+    }
+    if (method === 'POST' && parts[1] === 'backlinks' && UUID.test(parts[2] ?? '') && parts.length === 3) {
+      const b = await body(req);
+      return o.backlinks.update(m, parts[2], { status: str(b, 'status') || undefined, contact: str(b, 'contact', 200) || undefined, note: str(b, 'note', 500) || undefined, draft: b.draft === true });
     }
     if (method === 'POST' && path === '/api/agency/ai-keys') {
       const b = await body(req);
