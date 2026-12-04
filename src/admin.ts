@@ -4,6 +4,8 @@
 //   node src/admin.ts reset --email someone@example.com [--mfa]       new temporary password; --mfa also clears the authenticator
 //   node src/admin.ts suspend --slug echelon --reason "Unpaid invoice"
 //   node src/admin.ts reactivate --slug echelon
+//   node src/admin.ts add-staff --email you@example.com          Ordix staff: can use the Ops page (approvals need their authenticator code)
+//   node src/admin.ts forbid-aws --account 123456789012 --reason "Health platform (BAA)"   the ops agent never touches this account
 //
 // Prints one-time temporary passwords; each person sets up an authenticator and their own password at first sign-in.
 // Recorded in the audit log as ordix:cli. Uses PGHOST / PGPORT / PGUSER / PGDATABASE.
@@ -14,7 +16,7 @@ import { issueTemporaryPassword } from './auth.ts';
 
 const { positionals, values: v } = parseArgs({ allowPositionals: true, options: {
   name: { type: 'string' }, slug: { type: 'string' }, 'owner-email': { type: 'string' }, 'owner-name': { type: 'string' },
-  email: { type: 'string' }, mfa: { type: 'boolean' }, reason: { type: 'string' },
+  email: { type: 'string' }, account: { type: 'string' }, mfa: { type: 'boolean' }, reason: { type: 'string' },
 } });
 const db: DbConfig = { host: process.env.PGHOST ?? '/var/run/postgresql', port: Number(process.env.PGPORT ?? 5432),
   user: process.env.PGUSER ?? 'postgres', database: process.env.PGDATABASE ?? 'ordix' };
@@ -51,6 +53,20 @@ switch (positionals[0]) {
     console.log(`${r} is now ${positionals[0] === 'suspend' ? 'suspended' : 'active'}.`);
     break;
   }
+  case 'add-staff': {
+    if (!v.email) fail('Use --email');
+    const r = query(db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ordix_staff (person_id, added_by) SELECT id, :'actor' FROM people WHERE email = lower(:'e') ON CONFLICT DO NOTHING RETURNING to_json(person_id); COMMIT;`, { actor, e: v.email! });
+    console.log(r ? `${v.email} is now Ordix staff (Ops page).` : `No change: ${v.email} has no Ordix login yet, or is already staff.`);
+    break;
+  }
+  case 'forbid-aws': {
+    if (!v.account || !v.reason) fail('Use --account (12 digits) --reason');
+    query(db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ops_forbidden_accounts (aws_account, reason) VALUES (:'a', :'r') ON CONFLICT DO NOTHING; COMMIT;`, { actor, a: v.account!, r: v.reason! });
+    console.log(`AWS account ${v.account} is off limits to the ops agent.`);
+    break;
+  }
   default:
-    fail('Use: create-agency | reset | suspend | reactivate');
+    fail('Use: create-agency | reset | suspend | reactivate | add-staff | forbid-aws');
 }

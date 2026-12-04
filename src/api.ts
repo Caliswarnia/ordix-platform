@@ -36,6 +36,7 @@
 //   POST /api/clients/:id/backlinks/import     { csv, of: competitor|client, competitor }  backlinks: edit
 //   POST /api/clients/:id/backlinks       { url, kind }                                  backlinks: edit
 //   POST /api/backlinks/:id               { status?, contact?, note?, draft? } (never sends)  backlinks: edit
+//   /api/ops/...                          Ordix staff only (ordix_staff); 404 for everyone else — see handleOps
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -46,6 +47,7 @@ import type { Connections } from './connections.ts';
 import type { AiSearch, Engine } from './aisearch.ts';
 import type { Competitors } from './competitors.ts';
 import type { Backlinks, Kind } from './backlinks.ts';
+import type { Ops } from './ops.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -65,7 +67,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -79,15 +81,41 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
   }
   const str = (b: Record<string, unknown>, k: string, max = 200) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
 
+  /** Ordix staff ops: clients Ordix operates, credentials, reads, proposals, approvals (with an authenticator code). */
+  async function handleOps(req: IncomingMessage, method: string, parts: string[], m: Member): Promise<unknown> {
+    if (!o.ops.isStaff(m.personId)) throw new AuthError(404, 'Not found');
+    const who = m.email, id = parts[3] ?? '';
+    const list = (b: Record<string, unknown>, k: string) => (Array.isArray(b[k]) ? b[k] as unknown[] : String(b[k] ?? '').split(/[\s,]+/)).map(x => String(x).trim()).filter(Boolean).slice(0, 20);
+    if (method === 'GET' && parts.length === 2) return o.ops.overview(m.personId);
+    if (method !== 'POST') throw new AuthError(405, 'Method not allowed');
+    const b = await body(req, 5e5);
+    if (parts[2] === 'clients' && parts.length === 3)
+      return { id: o.ops.saveClient(m.personId, who, { id: UUID.test(str(b, 'id')) ? str(b, 'id') : undefined, name: str(b, 'name', 120), agreement: str(b, 'agreement', 500), scope: str(b, 'scope'),
+        cloudflareZones: list(b, 'cloudflareZones'), pagesProjects: list(b, 'pagesProjects'), githubRepos: list(b, 'githubRepos'), awsAccount: str(b, 'awsAccount', 12), awsRegion: str(b, 'awsRegion', 30), awsServices: list(b, 'awsServices') }) };
+    if (parts[2] === 'clients' && UUID.test(id) && parts[4] === 'credentials') { o.ops.addCredential(m.personId, who, id, str(b, 'provider'), typeof b.secret === 'string' ? b.secret.trim() : '', str(b, 'note', 200)); return { ok: true }; }
+    if (parts[2] === 'credentials' && UUID.test(id) && parts[4] === 'revoke') { o.ops.revokeCredential(m.personId, who, id); return { ok: true }; }
+    const params = (b.params && typeof b.params === 'object' ? b.params : {}) as Record<string, unknown>;
+    if (parts[2] === 'read' && parts.length === 3) return o.ops.read(str(b, 'clientId'), str(b, 'provider'), str(b, 'what'), str(b, 'target', 200), params);
+    if (parts[2] === 'actions' && parts.length === 3) return { id: await o.ops.propose(who, str(b, 'clientId'), str(b, 'provider'), str(b, 'action'), str(b, 'target', 200), params) };
+    if (parts[2] === 'actions' && UUID.test(id) && parts[4] === 'approve') return o.ops.approve(m.personId, who, id, str(b, 'code', 10));
+    if (parts[2] === 'actions' && UUID.test(id) && parts[4] === 'confirm') return o.ops.confirm(m.personId, who, id, str(b, 'target', 200));
+    if (parts[2] === 'actions' && UUID.test(id) && parts[4] === 'reject') { o.ops.reject(m.personId, who, id); return { ok: true }; }
+    if (parts[2] === 'tokens' && parts.length === 3) return o.ops.createToken(m.personId, who, str(b, 'name', 80));
+    if (parts[2] === 'tokens' && UUID.test(id) && parts[4] === 'revoke') { o.ops.revokeToken(m.personId, who, id); return { ok: true }; }
+    throw new AuthError(404, 'Not found');
+  }
+
   /** Handles /api/*; the caller has already required a signed-in member. */
   async function handle(req: IncomingMessage, res: ServerResponse, path: string, m: Member): Promise<unknown> {
     const method = req.method ?? 'GET';
     const parts = path.split('/').filter(Boolean);   // ['api', ...]
 
+    if (parts[1] === 'ops') return handleOps(req, method, parts, m);
+
     if (method === 'GET' && path === '/api/session') {
       const agency = as<{ name: string; brandColor: string; portalDomain: string | null; slug: string }>(m,
         `SELECT json_build_object('name', name, 'slug', slug, 'brandColor', brand_color, 'portalDomain', portal_domain) FROM agencies;`);
-      return { person: { email: m.email, fullName: m.fullName }, workspace: m.workspace, workspaces: m.workspaces, access: access(m), agency,
+      return { person: { email: m.email, fullName: m.fullName }, staff: o.ops.isStaff(m.personId), workspace: m.workspace, workspaces: m.workspaces, access: access(m), agency,
                templates: Object.entries(TEMPLATES).map(([key, t]) => ({ key, title: t.title, clientLevel: t.clientLevel })) };
     }
 

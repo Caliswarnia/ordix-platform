@@ -150,6 +150,7 @@
     } else {
       nav += '<h4>' + esc(w.client) + '</h4>' + navBtn('client', 'Workspace', w.clientId);
     }
+    if (S.staff) nav += '<h4>Ordix</h4>' + navBtn('ops', 'Ops');
     var switcher = S.workspaces.length > 1 ? '<label class="small muted" for="ws">Workspace</label> <select id="ws" class="inline">' +
       S.workspaces.map(function (x) { return '<option value="' + esc(x.membershipId) + '"' + (x.membershipId === w.membershipId ? ' selected' : '') + '>' +
         esc(x.agency) + (x.client ? ' · ' + esc(x.client) : '') + '</option>'; }).join('') + '</select>' : '';
@@ -177,6 +178,80 @@
     if (p === 'team') return loadTeam();
     if (p === 'branding') { shell(viewBranding()); return wireBranding(); }
     if (p === 'activity') return loadActivity();
+    if (p === 'ops' && S.staff) return loadOps();
+  }
+
+  // Ordix ops (staff only): clients Ordix operates, credentials, reads, proposals, approvals.
+  function loadOps() {
+    api('GET', '/api/ops').then(function (r) {
+      if (r.status !== 200) return shell('<div class="empty"><b>' + esc((r.data || {}).error) + '</b></div>');
+      var d = r.data, opt = function (v, l, sel) { return '<option value="' + esc(v) + '"' + (sel ? ' selected' : '') + '>' + esc(l || v) + '</option>'; };
+      var clientOpts = d.clients.map(function (c) { return opt(c.id, c.name); }).join('');
+      var flat = function (m) { return Object.keys(m).reduce(function (a, k) { return a.concat(m[k].map(function (x) { return [k, x]; })); }, []); };
+      var open = d.actions.filter(function (a) { return a.status === 'proposed' || (a.status === 'approved' && a.destructive); });
+      var html = '<div class="page-head"><div><h1>Ordix ops</h1><p>Hosting, DNS and code for clients Ordix operates under a written agreement. Agencies never see this page.</p></div></div>';
+      html += '<div class="card"><div class="card-h"><h3>Waiting for you</h3></div>' + (open.length ? open.map(function (a) {
+        var act = a.status === 'proposed'
+          ? '<form class="row" data-appr="' + a.id + '"><input class="inline" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Authenticator code" aria-label="Authenticator code"><button class="btn btn-s btn-p">Approve' + (a.destructive ? '' : ' and run') + '</button><button type="button" class="btn btn-s" data-rej="' + a.id + '">Reject</button></form>'
+          : '<form class="row" data-conf="' + a.id + '"><input class="inline grow" placeholder="Type ' + esc(a.target) + ' to confirm" aria-label="Type the target to confirm"><button class="btn btn-s btn-p">Confirm and run</button><button type="button" class="btn btn-s" data-rej="' + a.id + '">Reject</button></form>';
+        return '<div class="card-b"><b>' + esc(a.summary) + '</b> ' + (a.destructive ? '<span class="pill p-bad">needs a second confirmation</span>' : '') +
+          '<div class="small muted">' + esc(a.client) + ' · ' + esc(a.provider) + ' ' + esc(a.action) + ' · proposed by ' + esc(a.proposedBy) + '</div><pre class="draft"></pre>' + act + '</div>';
+      }).join('') : '<div class="empty"><span>Nothing to approve.</span></div>') + '</div>';
+      html += '<div class="card"><div class="card-h"><h3>Recent actions</h3></div>' + (d.actions.length ? '<div class="tw"><table><thead><tr><th>Action</th><th>Client</th><th>Status</th><th>Result</th></tr></thead><tbody>' +
+        d.actions.map(function (a) { return '<tr><td>' + esc(a.summary) + '<div class="small muted">' + esc(a.proposedBy) + (a.approvedBy ? ' · approved by ' + esc(a.approvedBy) : '') + '</div></td><td>' + esc(a.client) +
+          '</td><td><span class="pill ' + ({ done: 'p-good', failed: 'p-bad', rejected: '', proposed: 'p-warn', approved: 'p-info' }[a.status] || '') + '">' + esc(a.status) + '</span></td><td class="small mono">' + esc(a.result ? JSON.stringify(a.result) : '') + '</td></tr>'; }).join('') +
+        '</tbody></table></div>' : '<div class="empty"><span>No actions yet.</span></div>') + '</div>';
+      html += '<div class="card"><div class="card-h"><h3>Look something up</h3></div><form id="ops-read" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="or-c">Client</label><select id="or-c">' + clientOpts + '</select></div>' +
+        '<div class="field"><label for="or-w">What</label><select id="or-w">' + flat(d.reads).map(function (x) { return opt(x[0] + '|' + x[1], x[1]); }).join('') + '</select></div>' +
+        '<div class="field"><label for="or-t">Target</label><input id="or-t" placeholder="zone, Pages project or owner/repo"></div>' +
+        '<div class="field"><label for="or-p">Options (JSON)</label><input id="or-p" placeholder=\'{"path":"build.py"}\'></div></div><button class="btn btn-s">Look up</button><pre class="draft" id="or-out" hidden></pre></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Propose a change</h3><span class="small muted">You see the diff before anything happens</span></div><form id="ops-prop" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="op-c">Client</label><select id="op-c">' + clientOpts + '</select></div>' +
+        '<div class="field"><label for="op-a">Action</label><select id="op-a">' + flat(d.actionsAvailable).map(function (x) { return opt(x[0] + '|' + x[1], x[1]); }).join('') + '</select></div>' +
+        '<div class="field"><label for="op-t">Target</label><input id="op-t" placeholder="zone, Pages project, owner/repo or instance"></div>' +
+        '<div class="field"><label for="op-p">Details (JSON)</label><input id="op-p" placeholder=\'{"type":"TXT","name":"@","content":"…"}\'></div></div><button class="btn btn-s">Propose</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Clients</h3></div>' + d.clients.map(function (c) {
+        return '<div class="card-b"><b>' + esc(c.name) + '</b> <span class="pill">' + (c.scope === 'full' ? 'Hosting, DNS and code' : 'Marketing site and DNS only') + '</span>' +
+          '<div class="small muted">' + esc(c.agreement) + '</div><div class="small">Zones: ' + esc(c.cloudflareZones.join(', ') || '—') + ' · Pages: ' + esc(c.pagesProjects.join(', ') || '—') +
+          ' · Repos: ' + esc(c.githubRepos.join(', ') || '—') + (c.awsAccount ? ' · AWS ' + esc(c.awsAccount) + ' ' + esc(c.awsRegion) + ' (' + esc(c.awsServices.join(', ')) + ')' : '') + '</div>' +
+          '<div class="small">Credentials: ' + (c.credentials.length ? c.credentials.map(function (k) { return esc(k.provider) + (k.note ? ' (' + esc(k.note) + ')' : '') + ' <button class="btn btn-s" data-rev="' + k.id + '">Revoke</button>'; }).join(' · ') : 'none') + '</div>' +
+          '<form class="row" data-cred="' + c.id + '"><select class="inline" aria-label="Provider">' + opt('cloudflare', 'Cloudflare API token') + opt('github', 'GitHub fine-grained token') + (c.scope === 'full' ? opt('aws', 'AWS access key (JSON)') : '') + '</select>' +
+          '<input class="inline grow" type="password" autocomplete="off" placeholder="Paste the token" aria-label="Token"><input class="inline" placeholder="What it can do" aria-label="Note"><button class="btn btn-s">Save credential</button></form></div>';
+      }).join('') + '<form id="ops-client" class="card-b" novalidate><h4>Add a client</h4><div class="form-grid">' +
+        '<div class="field"><label for="oc-n">Name</label><input id="oc-n"></div><div class="field"><label for="oc-ag">Written agreement</label><input id="oc-ag" placeholder="Name and date of the signed agreement"></div>' +
+        '<div class="field"><label for="oc-s">Scope</label><select id="oc-s">' + opt('full', 'Hosting, DNS and code') + opt('marketing_dns', 'Marketing site and DNS only') + '</select></div>' +
+        '<div class="field"><label for="oc-z">Cloudflare zones</label><input id="oc-z" placeholder="example.com"></div><div class="field"><label for="oc-pp">Pages projects</label><input id="oc-pp"></div>' +
+        '<div class="field"><label for="oc-g">GitHub repos</label><input id="oc-g" placeholder="owner/repo"></div><div class="field"><label for="oc-aa">AWS account</label><input id="oc-aa" placeholder="12 digits (full scope only)"></div>' +
+        '<div class="field"><label for="oc-ar">AWS region</label><input id="oc-ar" value="us-east-2"></div><div class="field"><label for="oc-as">AWS services</label><input id="oc-as" placeholder="lightsail, s3, ses"></div></div><button class="btn btn-s">Add client</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Agent tokens</h3><span class="small muted">An agent can look things up and propose; only staff approve</span></div><div class="card-b">' +
+        (d.tokens.map(function (t) { return '<div class="row">' + esc(t.name) + ' <span class="small muted">by ' + esc(t.createdBy) + '</span> <button class="btn btn-s" data-tok="' + t.id + '">Revoke</button></div>'; }).join('') || '<span class="muted">None</span>') +
+        '<form id="ops-tok" class="row"><input class="inline" placeholder="Name, e.g. Claude" aria-label="Token name"><button class="btn btn-s">Create token</button></form><div id="ops-tok-out"></div></div>' +
+        '<div class="card-b small muted">Never touched: ' + (d.forbidden.map(function (f) { return 'AWS ' + esc(f.account) + ' (' + esc(f.reason) + ')'; }).join(', ') || 'no AWS accounts listed yet') + '</div></div>';
+      shell(html);
+      var after = function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); if (x.data && x.data.status === 'failed') toast('Failed: ' + x.data.error); else if (x.data && x.data.status) toast(x.data.status === 'approved' ? 'Approved; confirm to run it' : 'Done'); loadOps(); };
+      var pres = root.querySelectorAll('pre.draft'); open.forEach(function (a, i) { pres[i].textContent = a.diff; });
+      root.querySelectorAll('[data-appr]').forEach(function (f) { f.addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/ops/actions/' + f.dataset.appr + '/approve', { code: f.querySelector('input').value }).then(after); }); });
+      root.querySelectorAll('[data-conf]').forEach(function (f) { f.addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/ops/actions/' + f.dataset.conf + '/confirm', { target: f.querySelector('input').value }).then(after); }); });
+      root.querySelectorAll('[data-rej]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/ops/actions/' + b.dataset.rej + '/reject', {}).then(after); }); });
+      root.querySelectorAll('[data-rev]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/ops/credentials/' + b.dataset.rev + '/revoke', {}).then(after); }); });
+      root.querySelectorAll('[data-tok]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/ops/tokens/' + b.dataset.tok + '/revoke', {}).then(after); }); });
+      root.querySelectorAll('[data-cred]').forEach(function (f) { f.addEventListener('submit', function (e) { e.preventDefault(); var i = f.querySelectorAll('select, input');
+        api('POST', '/api/ops/clients/' + f.dataset.cred + '/credentials', { provider: i[0].value, secret: i[1].value, note: i[2].value }).then(after); }); });
+      var json = function (v) { try { return v.trim() ? JSON.parse(v) : {}; } catch (e) { toast('Options must be JSON'); return null; } };
+      $('ops-read').addEventListener('submit', function (e) { e.preventDefault(); var w = $('or-w').value.split('|'), p = json($('or-p').value); if (!p) return;
+        api('POST', '/api/ops/read', { clientId: $('or-c').value, provider: w[0], what: w[1], target: $('or-t').value, params: p }).then(function (x) {
+          $('or-out').textContent = x.status === 200 ? (typeof x.data.text === 'string' ? x.data.text : JSON.stringify(x.data, null, 2)) : x.data.error; $('or-out').hidden = false; }); });
+      $('ops-prop').addEventListener('submit', function (e) { e.preventDefault(); var a = $('op-a').value.split('|'), p = json($('op-p').value); if (!p) return;
+        api('POST', '/api/ops/actions', { clientId: $('op-c').value, provider: a[0], action: a[1], target: $('op-t').value, params: p }).then(after); });
+      $('ops-client').addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/ops/clients', { name: $('oc-n').value, agreement: $('oc-ag').value, scope: $('oc-s').value, cloudflareZones: $('oc-z').value, pagesProjects: $('oc-pp').value,
+          githubRepos: $('oc-g').value, awsAccount: $('oc-aa').value, awsRegion: $('oc-ar').value, awsServices: $('oc-as').value }).then(after); });
+      $('ops-tok').addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/ops/tokens', { name: e.target.querySelector('input').value }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error);
+          $('ops-tok-out').innerHTML = '<p class="small">Copy it now; it isn’t shown again.</p><div class="secret"></div>'; $('ops-tok-out').querySelector('.secret').textContent = x.data.token; }); });
+    });
   }
 
   // Overview

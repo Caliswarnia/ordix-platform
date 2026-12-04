@@ -13,6 +13,7 @@ import { createConnections } from './connections.ts';
 import { createAiSearch, type Engines } from './aisearch.ts';
 import { createCompetitors } from './competitors.ts';
 import { createBacklinks } from './backlinks.ts';
+import { createOps, type OpsFetch } from './ops.ts';
 import type { CrawlOptions } from './crawl.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
@@ -42,6 +43,7 @@ export interface AppOptions {
   aiEngines?: Engines;                                    // answer-engine APIs (tests pass a fake)
   aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
   crawl?: CrawlOptions;                                   // crawler settings (tests pass a fake fetch)
+  opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -56,7 +58,8 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }) });
+  const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -79,6 +82,20 @@ export function createAppServer(o: AppOptions): Server {
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e4) throw new AuthError(413, 'Request too large'); }
         const params = new URLSearchParams(String(JSON.parse(raw || '{}').query ?? '').replace(/^\?/, ''));
         return send(200, { clientId: await connections.finish(fin[1] as 'google' | 'meta', auth.current(req), params) });
+      }
+      // The ops agent (a token, no session): read and propose only; approval stays with Ordix staff.
+      if (path.startsWith('/ops-agent/')) {
+        const actor = ops.agent(req.headers.authorization);
+        let raw = ''; if (req.method === 'POST') for await (const c of req) { raw += c; if (raw.length > 5e5) throw new AuthError(413, 'Request too large'); }
+        let b: Record<string, any> = {}; try { b = raw ? JSON.parse(raw) : {}; } catch { throw new AuthError(400, 'Body must be JSON'); }
+        const s = (k: string) => (typeof b[k] === 'string' ? b[k].trim() : '');
+        const params = b.params && typeof b.params === 'object' ? b.params : {};
+        const a = path.match(/^\/ops-agent\/actions\/([0-9a-f-]{36})$/);
+        if (req.method === 'GET' && path === '/ops-agent/clients') return send(200, ops.clientsForAgent());
+        if (req.method === 'GET' && a) return send(200, ops.action(a[1]));
+        if (req.method === 'POST' && path === '/ops-agent/read') return send(200, await ops.read(s('clientId'), s('provider'), s('what'), s('target'), params));
+        if (req.method === 'POST' && path === '/ops-agent/actions') return send(200, { id: await ops.propose(actor, s('clientId'), s('provider'), s('action'), s('target'), params), next: 'An Ordix staff member approves it in the app' });
+        return send(404, { error: 'Not found' });
       }
       if (path.startsWith('/api/')) return send(200, await api.handle(req, res, path, auth.require(req)));
       send(404, { error: 'Not found' });
