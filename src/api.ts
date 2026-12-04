@@ -17,6 +17,7 @@
 //   POST /api/properties/:id/select       which site/property feeds the dashboards      accounts: edit
 //   GET  /api/clients/:id/seo             Search Console and Analytics numbers          seo: view
 //   GET  /api/clients/:id/ads             Meta ad spend and results                     ads: view
+//   GET  /api/clients/:id/social          Facebook Page followers and recent posts       social: view
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -169,6 +170,7 @@ export function createApi(o: { db: DbConfig; connections: Connections }) {
         return { url: o.connections.start(m, clientId, parts[4]) };
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
+      if (method === 'GET' && parts[3] === 'social' && parts.length === 4) return o.connections.social(m, clientId);
     }
     if (method === 'POST' && parts[1] === 'connections' && UUID.test(parts[2] ?? '') && parts[3] === 'disconnect' && parts.length === 4) {
       await o.connections.disconnect(m, parts[2]); return { ok: true };

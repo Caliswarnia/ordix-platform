@@ -239,7 +239,7 @@
     var b = bodies[route.tab] || ['', ''];
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
-        (route.tab === 'seo' || route.tab === 'accounts' || route.tab === 'ads' ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
+        (route.tab === 'seo' || route.tab === 'accounts' || route.tab === 'ads' || route.tab === 'social' ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span><span class="pill p-warn">Waiting for connected accounts</span></div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -248,6 +248,7 @@
     if (route.tab === 'accounts') loadAccounts();
     if (route.tab === 'seo') loadSeo();
     if (route.tab === 'ads') loadAds();
+    if (route.tab === 'social') loadSocial();
   }
 
   // Connected accounts tab
@@ -362,6 +363,36 @@
       html += '<p class="muted small">Read-only from Meta. Budget changes and approvals arrive with the paid media tools.</p>';
       $('panel').innerHTML = html;
       wireChart();
+    });
+  }
+  function loadSocial() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/social').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
+      if (!d.connected) {
+        $('panel').innerHTML = '<div class="card"><div class="empty"><b>Facebook Page</b><span>' +
+          (d.pages ? 'Choose the client’s Page in Connected accounts.' : 'Connect the client’s Meta account to see Page followers and post engagement.') + '</span>' +
+          (can('accounts', 'view') ? '<button class="btn btn-p" data-tab-go="accounts">Go to Connected accounts</button>' : '') + '</div></div>';
+        var g = root.querySelector('[data-tab-go]'); if (g) g.addEventListener('click', function () { route.tab = 'accounts'; render(); });
+        return;
+      }
+      if (d.error) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b>' + (d.reconnect ? '<span>Reconnect the Meta account in Connected accounts.</span>' : '') + '</div></div>'; return; }
+      var html = '<div class="tiles">' +
+        '<div class="card tile"><span class="k">Followers</span><span class="v">' + num(d.followers) + '</span><span class="small muted">' + esc(d.page) + '</span></div>' +
+        '<div class="card tile"><span class="k">Posts, last 28 days</span><span class="v">' + num(d.posts28) + '</span><span class="small muted">' + (d.posts28 ? '' : 'Nothing posted recently') + '</span></div>' +
+        '<div class="card tile"><span class="k">Engagement, last 28 days</span><span class="v">' + num(d.engagement28) + '</span><span class="small muted">Reactions, comments and shares</span></div></div>';
+      if (d.posts && d.posts.length) {
+        var top = d.posts.slice().sort(function (a, b) { return b.engagement - a.engagement; }).slice(0, 10);
+        html += table('Top posts', ['Post', 'Date', 'Reactions', 'Comments', 'Shares'], top.map(function (p) {
+          var label = esc(p.text || '(photo or video)');
+          return [p.link ? '<a href="' + esc(p.link) + '" target="_blank" rel="noopener">' + label + '</a>' : label,
+                  esc(new Date(p.created).toLocaleDateString()), num(p.reactions), num(p.comments), num(p.shares)];
+        }));
+      } else html += '<div class="card"><div class="empty"><b>No posts yet</b><span>Posts on ' + esc(d.page) + ' will show here with their engagement.</span></div></div>';
+      html += '<p class="muted small">Read-only from Meta. Ordix never posts or comments as the Page.</p>';
+      $('panel').innerHTML = html;
     });
   }
   function table(title, cols, rows) {

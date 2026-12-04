@@ -82,6 +82,32 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
       const rows = await all('me/accounts', token, { fields: 'id,name' });   // page tokens are not requested or kept
       return rows.map((p: { id: string; name: string }) => ({ id: p.id, label: p.name }));
     },
+    /** A Page's followers and recent posts with reactions, comments and shares. The Page token is
+     *  fetched for this request only and never stored. */
+    async pageReport(token: string, pageId: string) {
+      const pages = await all('me/accounts', token, { fields: 'id,access_token' });
+      const page = pages.find((x: { id: string }) => x.id === pageId);
+      if (!page?.access_token) throw new MetaError(403, 'This Meta login no longer manages that Page. Reconnect with a Page admin.');
+      const pt = page.access_token as string;
+      const [info, posts] = await Promise.all([
+        get(pageId, pt, { fields: 'name,followers_count,fan_count,link' }),
+        get(`${pageId}/posts`, pt, { fields: 'message,created_time,permalink_url,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)', limit: '25' }),
+      ]);
+      const rows = (posts.data ?? []).map((x: any) => {
+        const reactions = Number(x.reactions?.summary?.total_count ?? 0), comments = Number(x.comments?.summary?.total_count ?? 0), shares = Number(x.shares?.count ?? 0);
+        return { created: x.created_time as string, text: String(x.message ?? '').slice(0, 140), link: x.permalink_url as string | undefined,
+                 reactions, comments, shares, engagement: reactions + comments + shares };
+      });
+      const since = Date.now() - 28 * 86400000;
+      const recent = rows.filter((r: { created: string }) => Date.parse(r.created) >= since);
+      return {
+        page: info.name as string, link: info.link as string | undefined,
+        followers: Number(info.followers_count ?? info.fan_count ?? 0),
+        posts28: recent.length,
+        engagement28: recent.reduce((a: number, r: { engagement: number }) => a + r.engagement, 0),
+        posts: rows,
+      };
+    },
     /** Spend and results for an ad account: weekly spend, totals and top campaigns. */
     async adReport(token: string, adAccountId: string, since: string, until: string, prevSince: string, prevUntil: string) {
       const fields = 'spend,impressions,clicks,actions,action_values,purchase_roas,account_currency';

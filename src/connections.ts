@@ -261,6 +261,24 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** The Social tab: the selected Facebook Page's followers and recent posts. */
+  async function social(m: Member, clientId: string) {
+    allowed(m, clientId, 'social');
+    const pg = selected(clientId, ['meta_page'])[0];
+    if (!pg) return { connected: false, pages: q<number>(`SELECT count(*) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
+      WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId }) };
+    try {
+      return await cached(`social|${clientId}|${pg.ext}`, async () => {
+        if (pg.status !== 'connected') throw new MetaError(409, 'Reconnect this Meta account', true);
+        const token = await accessToken(pg.conn);
+        return { connected: true, ...(await o.meta.pageReport(token, pg.ext)) };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, page: pg.label, error: (e as Error).message, reconnect: (e as MetaError).reconnect };
+      throw e;
+    }
+  }
+
   /** Agency owners can bring their own OAuth app; the secret goes to the secret store. */
   function saveAgencyApp(m: Member, provider: Provider, appClientId: string, appSecret: string): void {
     const isOwner = asMember<boolean>(o.db, m.workspace.membershipId, m.email, `SELECT to_json(coalesce((current_membership()).is_owner, false));`);
@@ -290,6 +308,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, ads, saveAgencyApp, accessToken, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, ads, social, saveAgencyApp, accessToken, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

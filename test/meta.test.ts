@@ -33,7 +33,15 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === 'me/permissions' && init?.method === 'DELETE') { revokedWith = q.get('access_token')!; return json(200, { success: true }); }
   if (p === 'me/permissions') return json(200, { data: [{ permission: 'ads_read', status: 'granted' }, { permission: 'pages_show_list', status: 'granted' }, { permission: 'email', status: 'declined' }] });
   if (p === 'me/adaccounts') return json(200, { data: [{ id: 'act_111', name: 'Desert Smiles', currency: 'USD', account_status: 1 }] });
-  if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Desert Smiles Dental' }, { id: '333', name: 'Desert Smiles Kids' }] });
+  if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Desert Smiles Dental', access_token: 'page-token-222' }, { id: '333', name: 'Desert Smiles Kids', access_token: 'page-token-333' }] });
+  if (p === '222' && q.get('access_token') === 'page-token-222') return json(200, { name: 'Desert Smiles Dental', followers_count: 1520, link: 'https://facebook.com/desertsmiles' });
+  if (p === '222/posts' && q.get('access_token') === 'page-token-222') {
+    const d = (n: number) => new Date(Date.now() - n * 86400000).toISOString();
+    return json(200, { data: [
+      { message: 'Saturday hours are back', created_time: d(3), permalink_url: 'https://facebook.com/p/1', reactions: { summary: { total_count: 40 } }, comments: { summary: { total_count: 5 } }, shares: { count: 2 } },
+      { message: 'Meet Dr. Ruiz', created_time: d(10), reactions: { summary: { total_count: 12 } }, comments: { summary: { total_count: 1 } } },
+      { message: 'Old post', created_time: d(60), reactions: { summary: { total_count: 99 } }, comments: { summary: { total_count: 0 } } } ] });
+  }
   if (p === 'act_111/insights') {
     if (q.get('time_increment') === '7') return json(200, { data: Array.from({ length: 12 }, (_, i) => ({ date_start: `w${i}`, date_stop: `2026-10-${String(i + 1).padStart(2, '0')}`, spend: String(100 + i * 10) })) });
     if (q.get('level') === 'campaign') return json(200, { data: [{ campaign_name: 'Saturday hours', spend: '420.50', clicks: '310', actions: [{ action_type: 'lead', value: '18' }] }] });
@@ -124,6 +132,20 @@ test('the Paid media tab shows spend, leads, return and campaigns', async () => 
   assert.equal(d.totals.leads, 36, 'lead and grouped lead actions are added; link clicks are not leads');
   assert.equal(d.totals.roas, 4);
   assert.deepEqual(d.campaigns, [{ name: 'Saturday hours', spend: 420.5, clicks: 310, leads: 18 }]);
+});
+
+test('the Social tab shows the chosen Page’s followers and top posts, read with a page token never stored', async () => {
+  assert.equal((await owner('GET', `/api/clients/${dental}/social`)).data.connected, false, 'two Pages came back, so one must be chosen first');
+  const pid = query<string>(cfg, `SELECT to_json(id) FROM connection_properties WHERE kind = 'meta_page' AND external_id = '222';`);
+  assert.equal((await owner('POST', `/api/properties/${pid}/select`, {})).status, 200);
+  const d = (await owner('GET', `/api/clients/${dental}/social`)).data;
+  assert.equal(d.connected, true, JSON.stringify(d));
+  assert.equal(d.followers, 1520);
+  assert.equal(d.posts28, 2, 'the 60-day-old post is outside the last 28 days');
+  assert.equal(d.engagement28, 47 + 13);
+  assert.equal(d.posts[0].engagement, 47);
+  assert.ok(!readFileSync(secretsFile, 'utf8').includes('page-token') && !query<string>(cfg, `SELECT to_json(string_agg(after::text, '')) FROM audit_log;`).includes('page-token'), 'page tokens are never stored');
+  assert.equal((await seo('GET', `/api/clients/${dental}/social`)).status, 403, 'roles without Social can’t see it');
 });
 
 test('people without paid media access, and other agencies, can’t see ad numbers', async () => {
