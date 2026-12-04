@@ -103,17 +103,19 @@ export function createConnections(o: ConnectionsConfig) {
           .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'search_console_site' : 'ga4_property' })))
       : (await Promise.all([o.meta.adAccounts(access).catch(() => []), o.meta.pages(access).catch(() => [])]))
           .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'meta_ad_account' : 'meta_page' })));
-    if (rows.length) {
-      q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+    // Store what came back, replace any earlier connection of the same login for this client (keeping its
+    // dashboard choices), then select the only one of a kind when the client still has none selected.
+    const replaced = q<string[]>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
         INSERT INTO connection_properties (connection_id, agency_id, client_id, kind, external_id, label)
           SELECT :'conn'::uuid, :'a'::uuid, :'c'::uuid, r->>'kind', r->>'id', r->>'label' FROM jsonb_array_elements(:'rows'::jsonb) r
           ON CONFLICT DO NOTHING;
-        -- When exactly one of a kind came back and the client has none selected yet, select it.
+        CREATE TEMP TABLE replaced ON COMMIT DROP AS SELECT supersede_connections(:'conn'::uuid) AS refs;
         UPDATE connection_properties p SET selected = true WHERE p.connection_id = :'conn'::uuid
           AND (SELECT count(*) FROM connection_properties x WHERE x.connection_id = p.connection_id AND x.kind = p.kind) = 1
           AND NOT EXISTS (SELECT 1 FROM connection_properties y WHERE y.client_id = p.client_id AND y.kind = p.kind AND y.selected);
-        SELECT 'null'::json; COMMIT;`, { actor: signedIn.email, conn: connectionId, a: s.agencyId, c: s.clientId, rows: JSON.stringify(rows) });
-    }
+        SELECT to_json(refs) FROM replaced; COMMIT;`, { actor: signedIn.email, conn: connectionId, a: s.agencyId, c: s.clientId, rows: JSON.stringify(rows) });
+    // The replaced tokens are only deleted here, never revoked: revoking would cut off the new connection too.
+    for (const ref of replaced ?? []) { try { o.secrets.delete(ref); } catch { /* already gone */ } }
     cache.clear();
     return s.clientId;
   }
@@ -164,6 +166,10 @@ export function createConnections(o: ConnectionsConfig) {
     catch (e) { throw new AuthError(/not found/i.test(dbMessage(e, '')) ? 404 : 403, dbMessage(e, 'You can’t disconnect this account')); }
     tokens.delete(connectionId); cache.clear();
     if (!ref) return;
+    // Revoking ends the provider's whole grant for that login and app, so skip it while another open
+    // connection (this or another client) still uses the same login; the local token is deleted either way.
+    const shared = q<boolean>(`SELECT to_json(grant_shared(:'c'::uuid));`, { c: connectionId });
+    if (shared) { o.secrets.delete(ref); return; }
     try {
       const stored = JSON.parse(o.secrets.get(ref));
       if (provider === 'meta') await o.meta.revoke(stored.accessToken); else await o.google.revoke(stored.refreshToken);
@@ -270,6 +276,20 @@ export function createConnections(o: ConnectionsConfig) {
     if (old) o.secrets.delete(old);
   }
 
-  return { start, finish, list, selectProperty, disconnect, seo, ads, saveAgencyApp, accessToken };
+  /** Folds duplicate connections made before reconnecting replaced them: the newest of each login stays. */
+  function tidyDuplicates(): number {
+    const refs = q<string[]>(`BEGIN; SELECT set_config('app.actor', 'ordix:tidy', true) \\g /dev/null
+      SELECT coalesce(to_json(array_agg(r)), '[]') FROM (
+        SELECT unnest(supersede_connections(id)) AS r FROM (
+          SELECT DISTINCT ON (client_id, provider, lower(account_email), via_agency_app) id
+            FROM connections WHERE status <> 'disconnected' AND account_email IS NOT NULL
+           ORDER BY client_id, provider, lower(account_email), via_agency_app, connected_at DESC) newest) x; COMMIT;`, {});
+    for (const ref of refs ?? []) { try { o.secrets.delete(ref); } catch { /* already gone */ } }
+    if (refs?.length) cache.clear();
+    return refs?.length ?? 0;
+  }
+  tidyDuplicates();
+
+  return { start, finish, list, selectProperty, disconnect, seo, ads, saveAgencyApp, accessToken, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

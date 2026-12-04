@@ -12,6 +12,7 @@ import { LocalEncryptedStore } from '../src/secrets.ts';
 import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createGoogle, type FetchFn } from '../src/google.ts';
+import { createConnections } from '../src/connections.ts';
 import { query, asMember } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -173,6 +174,49 @@ test('an expired Google sign-in marks the connection for reconnect', async () =>
   assert.equal(d.reconnect, true);
   const st = query<string[]>(cfg, `SELECT json_agg(status) FROM connections WHERE client_id = '${dental}';`);
   assert.ok(st.includes('needs_reconnect'));
+});
+
+test('reconnecting the same login replaces the old connection, keeps choices and revokes nothing', async () => {
+  const oldId = connId;
+  const secretsBefore = Object.keys(JSON.parse(readFileSync(secretsFile, 'utf8'))).length;
+  const r = await owner('POST', `/api/clients/${dental}/connections/google`, {});
+  assert.equal((await owner('POST', '/oauth/google/finish', { query: `?state=${stateFrom(r.data.url)}&code=good-code` })).status, 200);
+  const list = (await owner('GET', `/api/clients/${dental}/connections`)).data;
+  assert.equal(list.length, 1, 'still one Google connection for this login');
+  connId = list[0].id;
+  assert.notEqual(connId, oldId);
+  assert.equal(list[0].status, 'connected', 'reconnecting clears the needs-reconnect state');
+  assert.deepEqual(list[0].properties.map((p: { label: string; selected: boolean }) => [p.label, p.selected]),
+    [['Website (Desert Smiles)', true], ['desertsmiles.example', true]]);
+  assert.equal(query<string>(cfg, `SELECT to_json(status) FROM connections WHERE id = '${oldId}';`), 'disconnected');
+  assert.match(query<string>(cfg, `SELECT to_json(disconnected_by) FROM connections WHERE id = '${oldId}';`), /replaced by reconnect/);
+  assert.equal(revoked.length, 0, 'the shared Google grant is not revoked');
+  assert.equal(Object.keys(JSON.parse(readFileSync(secretsFile, 'utf8'))).length, secretsBefore, 'old token deleted, new token stored');
+  assert.equal((await owner('GET', `/api/clients/${dental}/seo`)).data.connected, true);
+});
+
+test('duplicates made before this fix are folded at startup, newest kept', async () => {
+  // Simulate an old duplicate: a second open connection for the same login on the same client.
+  const store = new LocalEncryptedStore(secretsFile, 'a'.repeat(64));
+  const ref = store.put(JSON.stringify({ refreshToken: 'old-dup' }));
+  const dup = query<string>(cfg, `INSERT INTO connections (agency_id, client_id, provider, account_email, token_ref, connected_by, connected_at)
+    SELECT agency_id, client_id, provider, account_email, '${ref}', 'test', now() - interval '1 day' FROM connections WHERE id = '${connId}' RETURNING to_json(id);`);
+  const conns = createConnections({ db: cfg, secrets: store, google: createGoogle({ fetchFn: fakeFetch }), googleApp: { clientId: 'ordix-client-id', clientSecret: 'ordix-secret' } } as any);
+  void conns;
+  assert.equal(query<string>(cfg, `SELECT to_json(status) FROM connections WHERE id = '${dup}';`), 'disconnected');
+  assert.equal(query<string>(cfg, `SELECT to_json(status) FROM connections WHERE id = '${connId}';`), 'connected');
+  assert.ok(!(ref in JSON.parse(readFileSync(secretsFile, 'utf8'))), 'the duplicate’s token is deleted');
+  assert.equal(revoked.length, 0);
+});
+
+test('disconnecting skips the revoke while another client still uses the same login', async () => {
+  const smile2 = (await owner('POST', '/api/clients', { name: 'Desert Smiles Kids' })).data.id;
+  const r = await owner('POST', `/api/clients/${smile2}/connections/google`, {});
+  assert.equal((await owner('POST', '/oauth/google/finish', { query: `?state=${stateFrom(r.data.url)}&code=good-code` })).status, 200);
+  const other = (await owner('GET', `/api/clients/${smile2}/connections`)).data[0].id;
+  assert.equal((await owner('POST', `/api/connections/${other}/disconnect`, {})).status, 200);
+  assert.equal(revoked.length, 0, 'not revoked: Desert Smiles Dental still uses this Google login');
+  assert.equal((await owner('GET', `/api/clients/${dental}/seo`)).data.connected, true);
 });
 
 test('disconnecting deletes the token, revokes it with Google and removes synced data', async () => {
