@@ -27,6 +27,16 @@ Same conventions as the Health Company Platform: TypeScript on Node 22.18+ (nati
 - Agencies may bring their own Google or Meta app (owner only); the secret goes to the secret store.
 - Ordix never manages client accounts; agencies are responsible for client authorizations, ad spend and site changes.
 
+## Live status (2026-12-03)
+- **Production:** https://app.ordixit.com on AWS Lightsail `ordix-app` (Ohio, Ubuntu 24.04, 2 GB) in the Ordix AWS account; repo cloned at `~/ordix` on the server; update with `bash ~/ordix/deploy/update.sh`. Owner's Mac copy: `~/ordix-platform`.
+- **Google:** OAuth client "Ordix web" in project "My First Project" owned by hello@ordixit.com (testing mode; test user echelongd@gmail.com). Redirect registered.
+- **Meta:** app "Ordix", App ID 1156221477087463, in the Ordix LLC business portfolio (development mode; business verification not offered yet).
+- **Echelon tenant:** client "Echelon Staffing Solutions" with Google (Search Console sc-domain:echelonstaffingsolutions.com, GA4 G-CM44TYLJ8N) and Meta (Page "Echelon Staffing Solutions", no ad spend) connected.
+- **Known bug:** reconnecting the same Google or Meta account adds a second connection instead of replacing the first, and disconnecting either revokes the shared grant (cutting off both). Fix before anyone disconnects.
+- **Next:** fix the reconnect bug; Google OAuth verification and Meta App Review submissions (demo videos); Stripe billing (Phase 1 step 5).
+- **Ideas from the Echelon SEO work:** AI-search prompt tracking (log whether a client is named/cited in ChatGPT, Perplexity, Gemini, AI Overviews for set buyer questions); referral tracking from AI tools; the site-health module can reuse the Echelon audit checks (titles ≤60, meta ≤155, sitemap lastmod, schema, indexing).
+- Cloudflare Zero Trust team "OrdixApps" (ordixapps.cloudflareaccess.com) guards the owner's private demo apps; not used by app.ordixit.com.
+
 ## Phase 1 plan
 1. Core: agencies, clients, people, access levels, audit log, isolation (done)
 2. Sign-in: password + authenticator code, sessions, lockout, workspace choice (done)
