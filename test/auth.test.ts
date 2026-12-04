@@ -163,9 +163,12 @@ test('writes without the request header are refused, and sign-out ends the sessi
   assert.equal((await c.call('GET', '/auth/me')).status, 401);
 });
 
-test('sessions end after 30 idle minutes and when sign-in is turned off', async () => {
+test('sessions end after 2 idle hours and when sign-in is turned off', async () => {
+  const { c: c0 } = await signIn('dana@brightline.example');
+  psql(cfg, `UPDATE sessions SET last_seen_at = now() - interval '90 minutes' WHERE ended_at IS NULL AND person_id = '${personId('dana@brightline.example')}';`);
+  assert.equal((await c0.call('GET', '/auth/me')).status, 200, 'still signed in after 90 idle minutes');
   const { c } = await signIn('dana@brightline.example');
-  psql(cfg, `UPDATE sessions SET last_seen_at = now() - interval '31 minutes' WHERE ended_at IS NULL AND person_id = '${personId('dana@brightline.example')}';`);
+  psql(cfg, `UPDATE sessions SET last_seen_at = now() - interval '121 minutes' WHERE ended_at IS NULL AND person_id = '${personId('dana@brightline.example')}';`);
   assert.equal((await c.call('GET', '/auth/me')).status, 401);
   const { c: c2 } = await signIn('dana@brightline.example');
   psql(cfg, `UPDATE person_sign_in SET enabled = false WHERE person_id = '${personId('dana@brightline.example')}';`);
