@@ -28,6 +28,9 @@
 //   GET  /api/clients/:id/competitors     competitor list                                competitors: view
 //   POST /api/clients/:id/competitors     { name, domain } (confirmed)                   competitors: edit
 //   POST /api/competitors/:id             { status: confirmed | rejected }               competitors: edit
+//   GET  /api/clients/:id/competitors/analysis  crawls, comparison and change queue      competitors: view
+//   POST /api/clients/:id/competitors/analyze   crawl and compare now (background)       competitors: edit
+//   POST /api/changes/:id                 { status: approved | rejected | done }         competitors: approve (done: edit)
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -36,6 +39,7 @@ import { AuthError, issueTemporaryPassword, type SignedIn, type Workspace } from
 import { addClient, addMember, setAccess, TEMPLATES, type Level, type Module } from './access.ts';
 import type { Connections } from './connections.ts';
 import type { AiSearch, Engine } from './aisearch.ts';
+import type { Competitors } from './competitors.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -54,7 +58,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -197,6 +201,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'GET') return o.ai.competitors(m, clientId);
         if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
       }
+      if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'competitors' && parts[4] === 'analyze' && parts.length === 5) { o.competitors.start(m, clientId); return { started: true }; }
     }
     if (method === 'POST' && parts[1] === 'connections' && UUID.test(parts[2] ?? '') && parts[3] === 'disconnect' && parts.length === 4) {
       await o.connections.disconnect(m, parts[2]); return { ok: true };
@@ -213,6 +219,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       const b = await body(req); const st = str(b, 'status');
       if (st !== 'confirmed' && st !== 'rejected') throw new AuthError(400, 'Choose confirmed or rejected');
       o.ai.decideCompetitor(m, parts[2], st); return { ok: true };
+    }
+    if (method === 'POST' && parts[1] === 'changes' && UUID.test(parts[2] ?? '') && parts.length === 3) {
+      const b = await body(req); const st = str(b, 'status');
+      if (st !== 'approved' && st !== 'rejected' && st !== 'done') throw new AuthError(400, 'Choose approved, rejected or done');
+      o.competitors.decide(m, parts[2], st); return { ok: true };
     }
     if (method === 'POST' && path === '/api/agency/ai-keys') {
       const b = await body(req);

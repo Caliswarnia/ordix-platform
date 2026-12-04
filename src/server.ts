@@ -11,6 +11,8 @@ import { createApi } from './api.ts';
 import { LocalEncryptedStore, type SecretStore } from './secrets.ts';
 import { createConnections } from './connections.ts';
 import { createAiSearch, type Engines } from './aisearch.ts';
+import { createCompetitors } from './competitors.ts';
+import type { CrawlOptions } from './crawl.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
 import type { DbConfig } from './db.ts';
@@ -38,6 +40,7 @@ export interface AppOptions {
   metaApp?: { clientId: string; clientSecret: string };   // Ordix's own Meta app
   aiEngines?: Engines;                                    // answer-engine APIs (tests pass a fake)
   aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
+  crawl?: CrawlOptions;                                   // crawler settings (tests pass a fake fetch)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -51,7 +54,8 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { ai.runDue().catch(() => {}); };
     setTimeout(tick, 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai });
+  const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
+  const api = createApi({ db: o.db, connections, ai, competitors });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

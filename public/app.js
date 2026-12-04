@@ -466,10 +466,41 @@
       })) : '<div class="card"><div class="empty"><b>No competitors yet</b><span>Add them below, or run AI search checks to get suggestions.</span></div></div>';
       if (edit) html += '<div class="card"><div class="card-h"><h3>Add a competitor</h3></div><form id="ccf" class="card-b" novalidate><div class="form-grid">' +
         '<div class="field"><label for="cc-n">Company</label><input id="cc-n"></div><div class="field"><label for="cc-d">Website</label><input id="cc-d" placeholder="example.com"></div></div><button class="btn btn-p">Add</button></form></div>';
+      html += '<div id="cmp-analysis"></div>';
       $('panel').innerHTML = html;
+      loadAnalysis(clientId, list.some(function (c) { return c.status === 'confirmed'; }));
       var after = function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work'); loadCompetitors(); };
       root.querySelectorAll('[data-cc]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/competitors/' + b.dataset.cc, { status: b.dataset.st }).then(after); }); });
       if ($('ccf')) $('ccf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/competitors', { name: $('cc-n').value, domain: $('cc-d').value }).then(after); });
+    });
+  }
+  var KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };
+  function loadAnalysis(clientId, hasConfirmed) {
+    api('GET', '/api/clients/' + clientId + '/competitors/analysis').then(function (r) {
+      var box = $('cmp-analysis'); if (!box || route.client !== clientId) return;
+      if (r.status !== 200) return;
+      var d = r.data, edit = can('competitors', 'edit'), appr = can('competitors', 'approve'), html = '';
+      html += '<div class="card"><div class="card-h"><h3>Site comparison</h3>' + (edit && hasConfirmed ? '<button class="btn btn-s" id="cmp-run"' + (d.running ? ' disabled' : '') + '>' + (d.running ? 'Analyzing…' : 'Analyze now') + '</button>' : '') + '</div>' +
+        (d.sites.length ? '<div class="tw"><table><thead><tr><th>Site</th><th class="num">Pages read</th><th class="num">Avg words</th><th class="num">Response</th><th>Structured data</th></tr></thead><tbody>' + d.sites.map(function (x) {
+          return '<tr><td>' + esc(x.domain) + (x.role === 'client' ? ' <span class="pill p-info">client</span>' : '') + (x.error ? '<div class="small muted">' + esc(x.error) + '</div>' : '') + '</td><td class="num">' + num(x.pages) +
+            (x.blocked ? '<div class="small muted">' + num(x.blocked) + ' blocked by robots.txt</div>' : '') + '</td><td class="num">' + (x.avgWords ? num(x.avgWords) : '—') + '</td><td class="num">' + (x.medianMs ? num(x.medianMs) + ' ms' : '—') +
+            '</td><td>' + esc((x.schemaTypes || []).join(', ') || 'none') + '</td></tr>'; }).join('') + '</tbody></table></div>'
+          : '<div class="empty"><span>' + (hasConfirmed ? 'Run an analysis to compare the client’s site with confirmed competitors. Only public pages are read, robots.txt is obeyed, and no text is copied.' : 'Confirm at least one competitor to compare sites.') + '</span></div>') + '</div>';
+      if (d.queue.length) html += '<div class="card"><div class="card-h"><h3>Proposed changes</h3><span class="small muted">Nothing changes on the site until it’s approved</span></div><div class="tw"><table><thead><tr><th>Change</th><th>Why</th><th>Status</th></tr></thead><tbody>' +
+        d.queue.map(function (c) {
+          var act = c.status === 'proposed' && appr ? '<button class="btn btn-s btn-p" data-chg="' + c.id + '" data-st="approved">Approve</button> <button class="btn btn-s" data-chg="' + c.id + '" data-st="rejected">Reject</button>'
+            : c.status === 'approved' && edit ? '<span class="pill p-good">approved</span> <button class="btn btn-s" data-chg="' + c.id + '" data-st="done">Mark done</button>'
+            : '<span class="pill ' + (c.status === 'done' ? 'p-good' : c.status === 'approved' ? 'p-info' : 'p-warn') + '">' + esc(c.status) + '</span>';
+          var ex = (c.evidence && c.evidence.examples || []).slice(0, 2).map(function (u) { return '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(u.replace(/^https?:\/\//, '')) + '</a>'; }).join('<br>');
+          return '<tr><td><span class="pill">' + esc(KIND[c.kind] || c.kind) + '</span> ' + esc(c.title) + '</td><td class="small">' + esc(c.detail) + (ex ? '<div class="muted">' + ex + '</div>' : '') + '</td><td>' + act + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+      box.innerHTML = html;
+      if ($('cmp-run')) $('cmp-run').addEventListener('click', function () {
+        api('POST', '/api/clients/' + clientId + '/competitors/analyze', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); toast('Analyzing; this takes a few minutes'); loadAnalysis(clientId, hasConfirmed); setTimeout(function () { loadAnalysis(clientId, hasConfirmed); }, 60000); });
+      });
+      box.querySelectorAll('[data-chg]').forEach(function (b) { b.addEventListener('click', function () {
+        api('POST', '/api/changes/' + b.dataset.chg, { status: b.dataset.st }).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); loadAnalysis(clientId, hasConfirmed); });
+      }); });
     });
   }
   function table(title, cols, rows) {
