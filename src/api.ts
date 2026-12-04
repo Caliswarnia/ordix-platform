@@ -18,6 +18,16 @@
 //   GET  /api/clients/:id/seo             Search Console and Analytics numbers          seo: view
 //   GET  /api/clients/:id/ads             Meta ad spend and results                     ads: view
 //   GET  /api/clients/:id/social          Facebook Page followers and recent posts       social: view
+//   GET  /api/clients/:id/ai              AI search: questions, trend, gaps              ai: view
+//   POST /api/clients/:id/ai/profile      industry, services, locations                  ai: edit
+//   POST /api/clients/:id/ai/questions    add questions { questions: [] }                ai: edit
+//   POST /api/clients/:id/ai/seed         starter questions from the profile             ai: edit
+//   POST /api/clients/:id/ai/run          check now (once a day)                         ai: edit
+//   POST /api/ai-questions/:id            { active?, question? }                         ai: edit
+//   POST /api/agency/ai-keys              { provider, key, model? }                      owner
+//   GET  /api/clients/:id/competitors     competitor list                                competitors: view
+//   POST /api/clients/:id/competitors     { name, domain } (confirmed)                   competitors: edit
+//   POST /api/competitors/:id             { status: confirmed | rejected }               competitors: edit
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -25,10 +35,11 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, issueTemporaryPassword, type SignedIn, type Workspace } from './auth.ts';
 import { addClient, addMember, setAccess, TEMPLATES, type Level, type Module } from './access.ts';
 import type { Connections } from './connections.ts';
+import type { AiSearch, Engine } from './aisearch.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
-const MODULES = ['seo', 'site', 'ads', 'social', 'reports', 'accounts', 'margins', 'team', 'branding'];
+const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function dbMessage(e: unknown, fallback: string): string {
@@ -43,7 +54,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -171,12 +182,41 @@ export function createApi(o: { db: DbConfig; connections: Connections }) {
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'social' && parts.length === 4) return o.connections.social(m, clientId);
+      // AI search
+      if (method === 'GET' && parts[3] === 'ai' && parts.length === 4) return o.ai.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'ai' && parts.length === 5) {
+        const b = await body(req);
+        const list = (k: string) => (Array.isArray(b[k]) ? (b[k] as unknown[]) : []).filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20);
+        if (parts[4] === 'profile') { o.ai.saveProfile(m, clientId, { industry: str(b, 'industry', 120), services: list('services'), locations: list('locations') }); return { ok: true }; }
+        if (parts[4] === 'questions') return { added: o.ai.addQuestions(m, clientId, (Array.isArray(b.questions) ? b.questions : [b.question]).filter((x): x is string => typeof x === 'string').slice(0, 50)) };
+        if (parts[4] === 'seed') return { added: o.ai.seed(m, clientId) };
+        if (parts[4] === 'run') return o.ai.runNow(m, clientId);
+      }
+      // Competitors
+      if (parts[3] === 'competitors' && parts.length === 4) {
+        if (method === 'GET') return o.ai.competitors(m, clientId);
+        if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
+      }
     }
     if (method === 'POST' && parts[1] === 'connections' && UUID.test(parts[2] ?? '') && parts[3] === 'disconnect' && parts.length === 4) {
       await o.connections.disconnect(m, parts[2]); return { ok: true };
     }
     if (method === 'POST' && parts[1] === 'properties' && UUID.test(parts[2] ?? '') && parts[3] === 'select' && parts.length === 4) {
       o.connections.selectProperty(m, parts[2]); return { ok: true };
+    }
+    if (method === 'POST' && parts[1] === 'ai-questions' && UUID.test(parts[2] ?? '') && parts.length === 3) {
+      const b = await body(req);
+      o.ai.setQuestion(m, parts[2], { active: typeof b.active === 'boolean' ? b.active : undefined, question: str(b, 'question', 300) || undefined });
+      return { ok: true };
+    }
+    if (method === 'POST' && parts[1] === 'competitors' && UUID.test(parts[2] ?? '') && parts.length === 3) {
+      const b = await body(req); const st = str(b, 'status');
+      if (st !== 'confirmed' && st !== 'rejected') throw new AuthError(400, 'Choose confirmed or rejected');
+      o.ai.decideCompetitor(m, parts[2], st); return { ok: true };
+    }
+    if (method === 'POST' && path === '/api/agency/ai-keys') {
+      const b = await body(req);
+      o.ai.saveKey(m, str(b, 'provider') as Engine, str(b, 'key', 500), str(b, 'model', 80)); return { ok: true };
     }
     if (path === '/api/agency/oauth-app') {
       if (method === 'GET') {

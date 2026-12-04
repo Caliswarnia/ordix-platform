@@ -7,9 +7,9 @@
   var clients = [];
   var route = { page: 'overview', client: null, tab: 'seo' };
   var LEVELS = ['none', 'view', 'edit', 'approve'];
-  var AREAS = [['seo', 'SEO'], ['site', 'Site health'], ['ads', 'Paid media'], ['social', 'Social'], ['reports', 'Reports'], ['accounts', 'Connected accounts'],
+  var AREAS = [['seo', 'SEO'], ['ai', 'AI search'], ['competitors', 'Competitors'], ['site', 'Site health'], ['ads', 'Paid media'], ['social', 'Social'], ['reports', 'Reports'], ['accounts', 'Connected accounts'],
                ['margins', 'Margins'], ['team', 'Team'], ['branding', 'Branding']];
-  var CLIENT_AREAS = AREAS.slice(0, 6);
+  var CLIENT_AREAS = AREAS.slice(0, 8);
   var AGENCY_ONLY = ['margins', 'team', 'branding'];
 
   // ---------- helpers ----------
@@ -239,7 +239,7 @@
     var b = bodies[route.tab] || ['', ''];
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
-        (route.tab === 'seo' || route.tab === 'accounts' || route.tab === 'ads' || route.tab === 'social' ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span><span class="pill p-warn">Waiting for connected accounts</span></div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -249,6 +249,8 @@
     if (route.tab === 'seo') loadSeo();
     if (route.tab === 'ads') loadAds();
     if (route.tab === 'social') loadSocial();
+    if (route.tab === 'ai') loadAi();
+    if (route.tab === 'competitors') loadCompetitors();
   }
 
   // Connected accounts tab
@@ -393,6 +395,81 @@
       } else html += '<div class="card"><div class="empty"><b>No posts yet</b><span>Posts on ' + esc(d.page) + ' will show here with their engagement.</span></div></div>';
       html += '<p class="muted small">Read-only from Meta. Ordix never posts or comments as the Page.</p>';
       $('panel').innerHTML = html;
+    });
+  }
+  // AI search: does the client show up when buyers ask AI tools?
+  var ENGINE_NAMES = { openai: 'ChatGPT', perplexity: 'Perplexity', gemini: 'Gemini' };
+  function loadAi() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/ai').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
+      var edit = can('ai', 'edit'), p = d.profile || { industry: '', services: [], locations: [] }, html = '';
+      // Results first
+      var months = {}; (d.trend || []).forEach(function (t) { (months[t.month] = months[t.month] || {})[t.engine] = t; });
+      var mk = Object.keys(months).sort().reverse();
+      if (mk.length) {
+        var latest = months[mk[0]], asked = 0, named = 0, linked = 0;
+        Object.keys(latest).forEach(function (e) { asked += latest[e].asked; named += latest[e].mentioned; linked += latest[e].linked; });
+        html += '<div class="tiles">' +
+          '<div class="card tile"><span class="k">Named in AI answers</span><span class="v">' + (asked ? Math.round(named / asked * 100) : 0) + '%</span><span class="small muted">' + num(named) + ' of ' + num(asked) + ' answers, ' + esc(mk[0].slice(0, 7)) + '</span></div>' +
+          '<div class="card tile"><span class="k">Linked as a source</span><span class="v">' + (asked ? Math.round(linked / asked * 100) : 0) + '%</span><span class="small muted">Answers citing the client’s site</span></div>' +
+          '<div class="card tile"><span class="k">Gaps to close</span><span class="v">' + num((d.gaps || []).length) + '</span><span class="small muted">Competitors named, client not</span></div></div>';
+        html += table('By month and AI tool', ['Month'].concat(['openai', 'perplexity', 'gemini'].map(function (e) { return ENGINE_NAMES[e]; })), mk.map(function (m) {
+          return [esc(m.slice(0, 7))].concat(['openai', 'perplexity', 'gemini'].map(function (e) { var t = months[m][e]; return t && t.asked ? Math.round(t.mentioned / t.asked * 100) + '% named' : '—'; }));
+        }));
+        if ((d.gaps || []).length) html += table('Where competitors show up and the client doesn’t', ['Question', 'Competitors named', 'What to do'], d.gaps.map(function (g) {
+          var fix = 'Publish a page or FAQ that answers this directly, with FAQ schema';
+          if (g.sources && g.sources.length) fix += '; get listed or quoted on ' + g.sources.slice(0, 3).map(esc).join(', ');
+          return [esc(g.question) + '<div class="small muted">' + (g.engines || []).map(function (e) { return ENGINE_NAMES[e]; }).join(', ') + '</div>', esc((g.competitors || []).join(', ')), fix];
+        }));
+      } else html += '<div class="card"><div class="empty"><b>No AI search results yet</b><span>' + ((d.engines || []).length ? 'Checks run monthly; use Check now for a first look.' : 'Add a ChatGPT, Perplexity or Gemini API key below to start.') + '</span></div></div>';
+      // Setup
+      html += '<div class="card"><div class="card-h"><h3>What the client sells</h3></div><form id="aip" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field full"><label for="ai-ind">Industry</label><input id="ai-ind" value="' + esc(p.industry) + '" ' + (edit ? '' : 'disabled') + ' placeholder="Staffing"></div>' +
+        '<div class="field"><label for="ai-svc">Services (comma separated)</label><input id="ai-svc" value="' + esc((p.services || []).join(', ')) + '" ' + (edit ? '' : 'disabled') + ' placeholder="travel nurse staffing, strike contingency staffing"></div>' +
+        '<div class="field"><label for="ai-loc">Locations (comma separated)</label><input id="ai-loc" value="' + esc((p.locations || []).join(', ')) + '" ' + (edit ? '' : 'disabled') + ' placeholder="Arizona, Texas, United States"></div></div>' +
+        (edit ? '<div class="row"><button class="btn btn-p">Save</button>' + ((p.services || []).length ? '<button type="button" class="btn" id="ai-seed">Write starter questions</button>' : '') +
+          ((d.engines || []).length ? '<button type="button" class="btn" id="ai-run">Check now</button>' : '') + '</div>' : '') + '</form></div>';
+      var qs = d.questions || [];
+      html += '<div class="card"><div class="card-h"><h3>Buyer questions (' + qs.filter(function (q) { return q.active; }).length + ' active)</h3></div><div class="card-b">' +
+        (qs.length ? qs.map(function (q) { return '<label class="row"><input type="checkbox" data-aiq="' + q.id + '"' + (q.active ? ' checked' : '') + (edit ? '' : ' disabled') + '> ' + esc(q.question) + '</label>'; }).join('') : '<p class="muted">No questions yet.</p>') +
+        (edit ? '<form id="aiq" class="row" novalidate><input id="aiq-t" class="grow" placeholder="Add a question buyers ask"><button class="btn">Add</button></form>' : '') + '</div></div>';
+      html += '<div class="card"><div class="card-h"><h3>AI tools</h3></div><div class="card-b"><p class="small">' + ['openai', 'perplexity', 'gemini'].map(function (e) {
+        return esc(ENGINE_NAMES[e]) + ' <span class="pill ' + ((d.engines || []).indexOf(e) >= 0 ? 'p-good">connected' : '">no key') + '</span>'; }).join(' · ') +
+        ' · Google AI Overviews <span class="pill">no official API</span></p>' +
+        '<form id="aik" class="form-grid" novalidate><div class="field"><label for="aik-p">Add or replace a key (owner)</label><select id="aik-p"><option value="openai">ChatGPT (OpenAI)</option><option value="perplexity">Perplexity</option><option value="gemini">Gemini (Google AI Studio)</option></select></div>' +
+        '<div class="field"><label for="aik-k">API key</label><input id="aik-k" type="password" autocomplete="off"></div><div class="full"><button class="btn">Save key</button></div></form></div></div>';
+      $('panel').innerHTML = html;
+      var csv = function (id) { return $(id).value.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
+      var after = function (msg) { return function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work'); if (msg) toast(msg); loadAi(); }; };
+      if ($('aip')) $('aip').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/ai/profile', { industry: $('ai-ind').value, services: csv('ai-svc'), locations: csv('ai-loc') }).then(after('Saved')); });
+      if ($('ai-seed')) $('ai-seed').addEventListener('click', function () { api('POST', '/api/clients/' + clientId + '/ai/seed', {}).then(function (r) { after(r.status === 200 ? r.data.added + ' questions added' : '')(r); }); });
+      if ($('ai-run')) $('ai-run').addEventListener('click', function () { toast('Checking… this takes a minute'); api('POST', '/api/clients/' + clientId + '/ai/run', {}).then(after('Check finished')); });
+      if ($('aiq')) $('aiq').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/ai/questions', { questions: [$('aiq-t').value] }).then(after('')); });
+      root.querySelectorAll('[data-aiq]').forEach(function (c) { c.addEventListener('change', function () { api('POST', '/api/ai-questions/' + c.dataset.aiq, { active: c.checked }).then(after('')); }); });
+      $('aik').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/agency/ai-keys', { provider: $('aik-p').value, key: $('aik-k').value }).then(after('Key saved')); });
+    });
+  }
+  function loadCompetitors() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/competitors').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var edit = can('competitors', 'edit'), list = r.data || [];
+      var src = { agency: 'Added', ai_search: 'From AI answers', search_console: 'From Search Console', serp: 'From search results' };
+      var html = list.length ? table('Competitors', ['Company', 'Website', 'Found by', 'Status'], list.map(function (c) {
+        return [esc(c.name), '<a href="https://' + esc(c.domain) + '" target="_blank" rel="noopener">' + esc(c.domain) + '</a>', esc(src[c.source] || c.source),
+          c.status === 'suggested' && edit ? '<button class="btn btn-s" data-cc="' + c.id + '" data-st="confirmed">Confirm</button> <button class="btn btn-s" data-cc="' + c.id + '" data-st="rejected">Not a competitor</button>'
+            : '<span class="pill ' + (c.status === 'confirmed' ? 'p-good' : c.status === 'rejected' ? '' : 'p-warn') + '">' + esc(c.status) + '</span>'];
+      })) : '<div class="card"><div class="empty"><b>No competitors yet</b><span>Add them below, or run AI search checks to get suggestions.</span></div></div>';
+      if (edit) html += '<div class="card"><div class="card-h"><h3>Add a competitor</h3></div><form id="ccf" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="cc-n">Company</label><input id="cc-n"></div><div class="field"><label for="cc-d">Website</label><input id="cc-d" placeholder="example.com"></div></div><button class="btn btn-p">Add</button></form></div>';
+      $('panel').innerHTML = html;
+      var after = function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work'); loadCompetitors(); };
+      root.querySelectorAll('[data-cc]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/competitors/' + b.dataset.cc, { status: b.dataset.st }).then(after); }); });
+      if ($('ccf')) $('ccf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/competitors', { name: $('cc-n').value, domain: $('cc-d').value }).then(after); });
     });
   }
   function table(title, cols, rows) {

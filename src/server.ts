@@ -10,6 +10,7 @@ import { createAuth, AuthError } from './auth.ts';
 import { createApi } from './api.ts';
 import { LocalEncryptedStore, type SecretStore } from './secrets.ts';
 import { createConnections } from './connections.ts';
+import { createAiSearch, type Engines } from './aisearch.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
 import type { DbConfig } from './db.ts';
@@ -35,6 +36,8 @@ export interface AppOptions {
   google?: Google; meta?: Meta;                           // injected in tests
   googleApp?: { clientId: string; clientSecret: string }; // Ordix's own Google OAuth app
   metaApp?: { clientId: string; clientSecret: string };   // Ordix's own Meta app
+  aiEngines?: Engines;                                    // answer-engine APIs (tests pass a fake)
+  aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -42,7 +45,13 @@ export function createAppServer(o: AppOptions): Server {
   const connections = createConnections({ db: o.db, secrets: o.secrets, google: o.google ?? createGoogle(), meta: o.meta ?? createMeta(),
     googleApp: o.googleApp, metaApp: o.metaApp,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
-  const api = createApi({ db: o.db, connections });
+  const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
+  if (o.aiSchedule) {
+    // Monthly AI search checks: look every hour for clients not yet checked this month.
+    const tick = () => { ai.runDue().catch(() => {}); };
+    setTimeout(tick, 60_000).unref(); setInterval(tick, 3600_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -86,6 +95,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET } : undefined;
   const metaApp = process.env.META_APP_ID && process.env.META_APP_SECRET
     ? { clientId: process.env.META_APP_ID, clientSecret: process.env.META_APP_SECRET } : undefined;
-  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp })
+  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, aiSchedule: process.env.AI_SCHEDULE !== '0' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

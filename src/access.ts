@@ -4,23 +4,23 @@
 import { query, asMember, type DbConfig } from './db.ts';
 
 export type Level = 'none' | 'view' | 'edit' | 'approve';
-export type Module = 'seo' | 'site' | 'ads' | 'social' | 'reports' | 'accounts' | 'margins' | 'team' | 'branding';
+export type Module = 'seo' | 'site' | 'ads' | 'social' | 'ai' | 'competitors' | 'backlinks' | 'reports' | 'accounts' | 'margins' | 'team' | 'branding';
 export type Access = Partial<Record<Module, Level>>;
 
 /** Starting points an agency picks from when adding someone; every area can be changed afterwards. */
 export const TEMPLATES: Record<string, { title: string; clientLevel: boolean; access: Access }> = {
   account_manager: { title: 'Account manager', clientLevel: false,
-    access: { seo: 'view', site: 'view', ads: 'view', social: 'approve', reports: 'edit', accounts: 'view', margins: 'view', team: 'view' } },
+    access: { seo: 'view', site: 'view', ads: 'view', social: 'approve', ai: 'view', competitors: 'approve', backlinks: 'approve', reports: 'edit', accounts: 'view', margins: 'view', team: 'view' } },
   seo_specialist: { title: 'SEO specialist', clientLevel: false,
-    access: { seo: 'edit', site: 'edit', reports: 'view', accounts: 'view' } },
+    access: { seo: 'edit', site: 'edit', ai: 'edit', competitors: 'edit', backlinks: 'edit', reports: 'view', accounts: 'view' } },
   media_buyer: { title: 'Media buyer', clientLevel: false,
     access: { ads: 'edit', social: 'edit', reports: 'view', accounts: 'view' } },
   analyst: { title: 'Analyst', clientLevel: false,
-    access: { seo: 'view', site: 'view', ads: 'view', social: 'view', reports: 'view' } },
+    access: { seo: 'view', site: 'view', ads: 'view', social: 'view', ai: 'view', competitors: 'view', backlinks: 'view', reports: 'view' } },
   client_admin: { title: 'Client admin', clientLevel: true,
-    access: { seo: 'view', site: 'approve', ads: 'view', social: 'approve', reports: 'view', accounts: 'edit' } },
+    access: { seo: 'view', site: 'approve', ads: 'view', social: 'approve', ai: 'view', competitors: 'approve', backlinks: 'view', reports: 'view', accounts: 'edit' } },
   client_viewer: { title: 'Client viewer', clientLevel: true,
-    access: { seo: 'view', ads: 'view', social: 'view', reports: 'view' } },
+    access: { seo: 'view', ads: 'view', social: 'view', ai: 'view', reports: 'view' } },
 };
 
 export interface NewAgency { name: string; slug: string; ownerEmail: string; ownerName: string; }
