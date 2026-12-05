@@ -90,14 +90,15 @@ before(async () => {
 });
 after(() => { server.close(); drop(); });
 
-test('connecting sends the browser to Meta with read-only permissions', async () => {
+test('connecting sends the browser to Meta with ad-management permissions', async () => {
   const r = await owner('POST', `/api/clients/${dental}/connections/meta`, {});
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const u = new URL(r.data.url);
   assert.equal(u.origin + u.pathname, 'https://www.facebook.com/v25.0/dialog/oauth');
   assert.equal(u.searchParams.get('redirect_uri'), 'https://app.ordixit.com/oauth/meta/callback');
   assert.match(u.searchParams.get('scope')!, /ads_read/);
-  assert.ok(!/ads_management|business_management/.test(u.searchParams.get('scope')!), 'never write access to ads');
+  assert.match(u.searchParams.get('scope')!, /ads_management/, 'the paid media builder can manage ads (owner decision 2026-12-05)');
+  assert.ok(!/business_management/.test(u.searchParams.get('scope')!), 'never business-wide access');
   assert.equal((await client()('GET', '/oauth/meta/callback?state=x')).status, 200);
 
   const done = await owner('POST', '/oauth/meta/finish', { query: `?state=${stateFrom(r.data.url)}&code=good` });

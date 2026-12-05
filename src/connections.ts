@@ -308,6 +308,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, ads, social, saveAgencyApp, accessToken, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, ads, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

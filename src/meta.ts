@@ -1,12 +1,16 @@
 // Meta (Facebook and Instagram): OAuth sign-in for a client's own account, then read-only ad reporting.
 // Every network call goes through `fetchFn`, so tests run against a simulated Meta.
 //
-// Permissions are read-only: ads_read (never ads_management) and page listing; Ordix never changes ads.
+// Permissions: ads_read and page listing for the dashboards, plus ads_management and pages_manage_ads so the
+// paid media builder can create, launch, pause and change campaigns (owner decision 2026-12-05). Set META_WRITE=0
+// to ask for read-only permissions again. Ordix asks only for what it uses; never business_management.
 // Meta has no refresh token: the short-lived token is exchanged for a long-lived one (about 60 days),
 // after which the person reconnects. Version: Marketing API v25.0 (released 2026-02-18); set META_API_VERSION to move.
 import type { FetchFn } from './google.ts';
 
-export const META_SCOPES = ['email', 'ads_read', 'pages_show_list', 'pages_read_engagement'];
+const READ_SCOPES = ['email', 'ads_read', 'pages_show_list', 'pages_read_engagement'];
+const WRITE_SCOPES = ['ads_management', 'pages_manage_ads'];
+export const META_SCOPES = process.env.META_WRITE === '0' ? READ_SCOPES : [...READ_SCOPES, ...WRITE_SCOPES];
 export const META_VERSION = process.env.META_API_VERSION ?? 'v25.0';
 
 export interface MetaApp { clientId: string; clientSecret: string; redirectUri: string }
@@ -41,6 +45,21 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
       if (code === 10 || code === 200 || r.status === 403) throw new MetaError(403, 'This Meta account doesn’t have access to that data');
       if (code === 4 || code === 17 || code === 80004) throw new MetaError(429, 'Meta is limiting requests right now. Try again in a few minutes.');
       throw new MetaError(502, `Meta returned an error (${r.status})`);
+    }
+    return d;
+  }
+  /** A write to the Graph API (form-encoded). Meta's own message is passed on, since it names the field to fix. */
+  async function post(path: string, token: string, params: Record<string, string>) {
+    const r = await f(`https://graph.facebook.com/${v}/${path}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ ...params, access_token: token }).toString() });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d?.error) {
+      const code = d?.error?.code;
+      if (code === 190 || r.status === 401) throw new MetaError(401, 'Meta sign-in expired. Reconnect the account.', true);
+      if (code === 200 || code === 10 || code === 294) throw new MetaError(403, 'This Meta login can’t manage ads here. Reconnect it and allow ad management, or check its role on the ad account and Page.', true);
+      if (code === 4 || code === 17 || code === 80004) throw new MetaError(429, 'Meta is limiting requests right now. Try again in a few minutes.');
+      const msg = d?.error?.error_user_msg || d?.error?.message;
+      throw new MetaError(400, msg ? `Meta: ${String(msg).slice(0, 300)}` : `Meta returned an error (${r.status})`);
     }
     return d;
   }
@@ -108,6 +127,37 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
         posts: rows,
       };
     },
+    // ---- Paid media builder (writes). Everything is created PAUSED, then switched on by setStatus. ----
+    async createCampaign(token: string, adAccountId: string, c: { name: string; objective: string; specialCategory: string }) {
+      const d = await post(`${adAccountId}/campaigns`, token, { name: c.name, objective: OBJECTIVES[c.objective].objective, status: 'PAUSED',
+        special_ad_categories: JSON.stringify(c.specialCategory === 'none' ? [] : [c.specialCategory.toUpperCase()]),
+        is_adset_budget_sharing_enabled: 'false' });
+      return String(d.id);
+    },
+    async createAdSet(token: string, adAccountId: string, a: { name: string; campaignId: string; objective: string; dailyBudget: number; countries: string[];
+      ageMin: number; ageMax: number; start?: string | null; end?: string | null; pageId: string }) {
+      const o = OBJECTIVES[a.objective];
+      const params: Record<string, string> = { name: a.name, campaign_id: a.campaignId, status: 'ACTIVE',
+        daily_budget: String(Math.round(a.dailyBudget * 100)), billing_event: 'IMPRESSIONS', optimization_goal: o.goal,
+        bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+        targeting: JSON.stringify({ geo_locations: { countries: a.countries }, age_min: a.ageMin, age_max: a.ageMax }) };
+      if (o.goal === 'POST_ENGAGEMENT') params.promoted_object = JSON.stringify({ page_id: a.pageId });
+      if (a.start) params.start_time = new Date(`${a.start}T00:00:00Z`).toISOString();
+      if (a.end) params.end_time = new Date(`${a.end}T23:59:00Z`).toISOString();
+      return String((await post(`${adAccountId}/adsets`, token, params)).id);
+    },
+    async createCreative(token: string, adAccountId: string, c: { name: string; pageId: string; link: string; message: string; headline: string; image?: string; cta: string }) {
+      const link: Record<string, unknown> = { link: c.link, message: c.message, name: c.headline, call_to_action: { type: c.cta, value: { link: c.link } } };
+      if (c.image) link.picture = c.image;
+      return String((await post(`${adAccountId}/adcreatives`, token, { name: c.name, object_story_spec: JSON.stringify({ page_id: c.pageId, link_data: link }) })).id);
+    },
+    async createAd(token: string, adAccountId: string, a: { name: string; adSetId: string; creativeId: string }) {
+      return String((await post(`${adAccountId}/ads`, token, { name: a.name, adset_id: a.adSetId, creative: JSON.stringify({ creative_id: a.creativeId }), status: 'ACTIVE' })).id);
+    },
+    /** Switches a campaign (and so everything under it) on or off. */
+    async setStatus(token: string, campaignId: string, on: boolean) { await post(campaignId, token, { status: on ? 'ACTIVE' : 'PAUSED' }); },
+    async setDailyBudget(token: string, adSetId: string, amount: number) { await post(adSetId, token, { daily_budget: String(Math.round(amount * 100)) }); },
+
     /** Spend and results for an ad account: weekly spend, totals and top campaigns. */
     async adReport(token: string, adAccountId: string, since: string, until: string, prevSince: string, prevUntil: string) {
       const fields = 'spend,impressions,clicks,actions,action_values,purchase_roas,account_currency';
@@ -132,5 +182,11 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
     },
   };
 }
+/** The builder's goals and what Meta calls them (ODAX objectives, v25). */
+export const OBJECTIVES: Record<string, { objective: string; goal: string; label: string }> = {
+  traffic: { objective: 'OUTCOME_TRAFFIC', goal: 'LINK_CLICKS', label: 'Website visits' },
+  awareness: { objective: 'OUTCOME_AWARENESS', goal: 'REACH', label: 'Reach and awareness' },
+  engagement: { objective: 'OUTCOME_ENGAGEMENT', goal: 'POST_ENGAGEMENT', label: 'Post engagement' },
+};
 function addDays(day: string, n: number): string { return new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10); }
 export type Meta = ReturnType<typeof createMeta>;

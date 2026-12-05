@@ -17,6 +17,13 @@
 //   POST /api/properties/:id/select       which site/property feeds the dashboards      accounts: edit
 //   GET  /api/clients/:id/seo             Search Console and Analytics numbers          seo: view
 //   GET  /api/clients/:id/ads             Meta ad spend and results                     ads: view
+//   GET  /api/clients/:id/paid            paid media builder: campaigns, ad account, Pages, live-action mode   ads: view
+//   POST /api/clients/:id/paid            { id?, ...fields } save a draft                ads: edit
+//   POST /api/paid/:id/launch|resume      run now, or wait for approval (approve_first)  ads: edit
+//   POST /api/paid/:id/budget             { dailyBudget }                                ads: edit
+//   POST /api/paid/:id/pause              always at once                                 ads: edit
+//   POST /api/paid/:id/approve|reject     the waiting live action                        ads: approve
+//   POST /api/agency/live-actions         { mode: immediate | approve_first }            owner
 //   GET  /api/clients/:id/social          Facebook Page followers and recent posts       social: view
 //   GET  /api/clients/:id/ai              AI search: questions, trend, gaps              ai: view
 //   POST /api/clients/:id/ai/profile      industry, services, locations                  ai: edit
@@ -48,6 +55,7 @@ import type { AiSearch, Engine } from './aisearch.ts';
 import type { Competitors } from './competitors.ts';
 import type { Backlinks, Kind } from './backlinks.ts';
 import type { Ops } from './ops.ts';
+import type { PaidMedia } from './paidmedia.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -67,7 +75,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -186,6 +194,16 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       return { ok: true };
     }
 
+    if (method === 'POST' && path === '/api/agency/live-actions') { o.paid.setMode(m, str(await body(req), 'mode')); return { ok: true }; }
+    if (parts[1] === 'paid' && UUID.test(parts[2] ?? '') && parts.length === 4 && method === 'POST') {
+      const b = await body(req), id = parts[2];
+      if (parts[3] === 'launch' || parts[3] === 'resume') return o.paid.live(m, id, parts[3]);
+      if (parts[3] === 'budget') return o.paid.live(m, id, 'budget', Number(b.dailyBudget));
+      if (parts[3] === 'pause') return { campaign: await o.paid.pause(m, id) };
+      if (parts[3] === 'approve' || parts[3] === 'reject') return { campaign: await o.paid.decide(m, id, parts[3] === 'approve') };
+      throw new AuthError(404, 'Not found');
+    }
+
     if (method === 'POST' && path === '/api/agency/branding') {
       need(m, 'branding', 'edit');
       const b = await body(req);
@@ -221,6 +239,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return { url: o.connections.start(m, clientId, parts[4]) };
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
+      if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'paid' && parts.length === 4) {
+        const b = await body(req);
+        return o.paid.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);
+      }
       if (method === 'GET' && parts[3] === 'social' && parts.length === 4) return o.connections.social(m, clientId);
       // AI search
       if (method === 'GET' && parts[3] === 'ai' && parts.length === 4) return o.ai.overview(m, clientId);

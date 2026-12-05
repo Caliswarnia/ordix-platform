@@ -318,11 +318,19 @@
   function viewClient() {
     var c = clients.find(function (x) { return x.id === route.client; });
     if (!c) return '<div class="empty"><b>Client not found</b></div>';
-    var tabs = CLIENT_AREAS.filter(function (a) { return can(a[0], 'view'); });
+    // Paid media lives inside SEO (paid search) and Social (paid social), so it has no tab of its own;
+    // either tab shows when the person can see its organic side or paid media.
+    var tabs = CLIENT_AREAS.filter(function (a) {
+      if (a[0] === 'ads') return false;
+      if (a[0] === 'seo' || a[0] === 'social') return can(a[0], 'view') || can('ads', 'view');
+      return can(a[0], 'view');
+    });
+    if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
     if (!tabs.some(function (t) { return t[0] === route.tab; })) route.tab = tabs.length ? tabs[0][0] : '';
     var bodies = {
       seo: ['Search rankings and traffic', 'Connect Google Search Console and Google Analytics to see clicks, rankings and leads.'],
-      site: ['Site audit and fix queue', 'The crawler runs once the site is connected' + (c.cms === 'other' ? '. On this platform fixes are sent as tasks.' : ' (' + cmsLabel(c.cms) + ' connector).')],
+      site: ['Site health isn’t built yet', 'The site audit (titles, descriptions, schema, sitemap, speed and broken links) with a fix queue is a coming module. ' +
+        (c.cms === 'other' ? 'On this site platform, fixes will be sent as tasks.' : 'Fixes will go through the ' + cmsLabel(c.cms) + ' connector after approval.')],
       ads: ['Ad spend and results', 'Connect Meta to track spend, leads and return.'],
       social: ['Content calendar', 'Connect Facebook, Instagram or Google Business Profile to plan and approve posts.'],
       reports: ['Monthly reports', 'Reports build from connected data and carry ' + S.agency.name + '’s brand.'],
@@ -331,16 +339,29 @@
     var b = bodies[route.tab] || ['', ''];
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div>'
-          : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span><span class="pill p-warn">Waiting for connected accounts</span></div></div>')
+        subTabs() +
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="paid"></div>'
+          : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
+  /** Organic | Paid under SEO and Social (paid needs Paid media access; organic needs the tab's own). */
+  function subTabs() {
+    if (route.tab !== 'seo' && route.tab !== 'social') return '';
+    var organic = can(route.tab, 'view'), paid = can('ads', 'view');
+    if (!paid) { route.sub = 'organic'; return ''; }
+    if (!organic) { route.sub = 'paid'; return ''; }
+    if (route.sub !== 'paid') route.sub = 'organic';
+    var names = route.tab === 'seo' ? ['Organic search', 'Paid search (Google Ads)'] : ['Organic social', 'Paid social (Meta ads)'];
+    return '<div class="subtabs" role="tablist">' + [['organic', names[0]], ['paid', names[1]]].map(function (s) {
+      return '<button class="subtab" role="tab" data-sub="' + s[0] + '" aria-selected="' + (route.sub === s[0]) + '">' + s[1] + '</button>'; }).join('') + '</div>';
+  }
   function wireClient() {
-    root.querySelectorAll('[data-tab]').forEach(function (b) { b.addEventListener('click', function () { route.tab = b.dataset.tab; render(); }); });
+    root.querySelectorAll('[data-tab]').forEach(function (b) { b.addEventListener('click', function () { route.tab = b.dataset.tab; route.sub = 'organic'; render(); }); });
+    root.querySelectorAll('[data-sub]').forEach(function (b) { b.addEventListener('click', function () { route.sub = b.dataset.sub; render(); }); });
+    var paid = route.sub === 'paid' && can('ads', 'view');
     if (route.tab === 'accounts') loadAccounts();
-    if (route.tab === 'seo') loadSeo();
-    if (route.tab === 'ads') loadAds();
-    if (route.tab === 'social') loadSocial();
+    if (route.tab === 'seo') { if (paid) loadGoogleAds(); else loadSeo(); }
+    if (route.tab === 'social') { if (paid) { loadAds(); loadPaid(); } else loadSocial(); }
     if (route.tab === 'ai') loadAi();
     if (route.tab === 'competitors') loadCompetitors();
     if (route.tab === 'backlinks') loadBacklinks();
@@ -438,7 +459,7 @@
       var d = r.data || {};
       if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
       if (!d.connected) {
-        $('panel').innerHTML = '<div class="card"><div class="empty"><b>Ad spend and results</b><span>Connect the client\u2019s Meta account to see spend, leads and return on ad spend. Google Ads comes later.</span>' +
+        $('panel').innerHTML = '<div class="card"><div class="empty"><b>Ad spend and results</b><span>Connect the client\u2019s Meta account to see spend, leads and return on ad spend. Google Ads is under SEO, Paid search.</span>' +
           (can('accounts', 'view') ? '<button class="btn btn-p" data-tab-go="accounts">Go to Connected accounts</button>' : '') + '</div></div>';
         var g = root.querySelector('[data-tab-go]'); if (g) g.addEventListener('click', function () { route.tab = 'accounts'; render(); });
         return;
@@ -455,11 +476,157 @@
       if (d.weeks && d.weeks.length > 1) html += '<div class="card"><div class="card-h"><h3>Meta ad spend by week</h3><span class="muted small">' + esc(d.account) + '</span></div><div class="card-b">' +
         lineChart(d.weeks.map(function (w) { return { weekEnding: w.weekEnding, clicks: w.spend }; }), { unit: 'spend', fmt: function (v) { return money(v, cur); } }) + '</div></div>';
       if (d.campaigns && d.campaigns.length) html += table('Campaigns, last 28 days', ['Campaign', 'Spend', 'Clicks', 'Leads'], d.campaigns.map(function (c) { return [esc(c.name), money(c.spend, cur), num(c.clicks), num(c.leads)]; }));
-      html += '<p class="muted small">Read-only from Meta. Budget changes and approvals arrive with the paid media tools.</p>';
+      html += '<p class="muted small">Results from Meta for the last 28 days. Build and run campaigns below.</p>';
       $('panel').innerHTML = html;
       wireChart();
     });
   }
+  // Paid search (Google Ads): campaign tools need a Google Ads developer token, which Google grants on application.
+  function loadGoogleAds() {
+    if (!$('panel')) return;
+    $('panel').innerHTML = '<div class="card"><div class="empty"><b>Google Ads campaigns</b>' +
+      '<span>Building and launching Google Ads campaigns needs a Google Ads API developer token for Ordix. Google approves it on application (Basic access); until then it only works on test accounts.</span>' +
+      '<span class="muted small">Meta campaigns already work: open Social, then Paid social.</span></div></div>';
+  }
+
+  // Paid social: the step-by-step campaign builder and the campaign list with live actions.
+  var STATUS = { draft: ['Draft', ''], waiting_approval: ['Waiting for approval', 'p-warn'], launching: ['Launching', 'p-info'], active: ['Running', 'p-good'],
+                 paused: ['Paused', ''], failed: ['Didn’t launch', 'p-bad'], rejected: ['Not approved', 'p-bad'] };
+  var CTAS = [['LEARN_MORE', 'Learn more'], ['APPLY_NOW', 'Apply now'], ['CONTACT_US', 'Contact us'], ['SIGN_UP', 'Sign up'], ['GET_QUOTE', 'Get quote'], ['BOOK_NOW', 'Book now']];
+  var CATS = [['none', 'None of these'], ['employment', 'Employment (job ads)'], ['housing', 'Housing'], ['credit', 'Credit or financial']];
+  var STEPS = ['Goal', 'Audience', 'Budget and dates', 'Ad', 'Review and launch'];
+  var wiz = null;   // { clientId, step, c: draft fields }
+
+  function loadPaid() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/paid').then(function (r) {
+      if (!$('paid') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('paid').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
+      if (wiz && wiz.clientId === clientId) return renderWizard(d);
+      var html = '<div class="card"><div class="card-h"><h3>Campaigns</h3><div class="row">' +
+        (d.owner ? '<label class="small muted" for="pm-mode">Live actions</label><select id="pm-mode" class="inline"><option value="immediate"' + (d.mode === 'immediate' ? ' selected' : '') + '>Run at once</option><option value="approve_first"' + (d.mode === 'approve_first' ? ' selected' : '') + '>Approve first</option></select>'
+          : '<span class="small muted">' + (d.mode === 'approve_first' ? 'Launches and budget changes need approval' : 'Launches run at once') + '</span>') +
+        (d.edit ? '<button class="btn btn-s btn-p" id="pm-new">New campaign</button>' : '') + '</div></div>';
+      if (!d.adAccount) html += '<div class="card-b"><p class="muted small">Choose this client’s Meta ad account in Connected accounts before launching. You can still build drafts.</p></div>';
+      if (!d.campaigns.length) html += '<div class="empty"><b>No campaigns yet</b><span>Build one step by step: goal, audience, budget, ad, then launch.</span></div>';
+      else html += '<div class="tw"><table><thead><tr><th>Campaign</th><th>Status</th><th>Daily budget</th><th></th></tr></thead><tbody>' + d.campaigns.map(function (c) {
+        var s = STATUS[c.status] || [c.status, ''], acts = '';
+        if (d.edit && ['draft', 'failed', 'rejected'].indexOf(c.status) >= 0) acts += '<button class="btn btn-s" data-pm-edit="' + c.id + '">Edit</button><button class="btn btn-s btn-p" data-pm="launch" data-id="' + c.id + '">Launch</button>';
+        if (d.edit && c.status === 'active') acts += '<button class="btn btn-s" data-pm="pause" data-id="' + c.id + '">Pause</button>';
+        if (d.edit && c.status === 'paused') acts += '<button class="btn btn-s btn-p" data-pm="resume" data-id="' + c.id + '">Resume</button>';
+        if (d.edit && (c.status === 'active' || c.status === 'paused')) acts += '<button class="btn btn-s" data-pm-budget="' + c.id + '" data-cur="' + esc(c.daily_budget) + '">Budget</button>';
+        if (d.approve && c.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-pm="approve" data-id="' + c.id + '">Approve</button><button class="btn btn-s" data-pm="reject" data-id="' + c.id + '">Reject</button>';
+        var wait = c.pending ? ' (' + (c.pending.action === 'budget' ? 'budget to ' + c.pending.budget : c.pending.action) + ')' : '';
+        return '<tr><td><b>' + esc(c.name) + '</b><div class="small muted">' + esc((d.objectives.find(function (o) { return o.key === c.objective; }) || {}).label || c.objective) +
+          (c.special_category !== 'none' ? ' · ' + esc(c.special_category) + ' ad' : '') + '</div>' + (c.error ? '<div class="small err">' + esc(c.error) + '</div>' : '') + '</td>' +
+          '<td><span class="pill ' + s[1] + '">' + esc(s[0] + wait) + '</span></td><td>' + esc(Number(c.daily_budget).toFixed(2)) + '</td><td><div class="row">' + acts + '</div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+      $('paid').innerHTML = html + '</div>';
+      if ($('pm-mode')) $('pm-mode').addEventListener('change', function () {
+        api('POST', '/api/agency/live-actions', { mode: this.value }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); loadPaid(); });
+      });
+      if ($('pm-new')) $('pm-new').addEventListener('click', function () {
+        wiz = { clientId: clientId, step: 0, c: { name: '', objective: 'traffic', special_category: 'none', countries: 'US', cities: '', age_min: 18, age_max: 65, daily_budget: 10,
+          start_date: '', end_date: '', page_id: d.pages.length === 1 ? d.pages[0].id : '', headline: '', primary_text: '', link_url: 'https://' + ((clients.find(function (x) { return x.id === clientId; }) || {}).domain || ''), image_url: '', call_to_action: 'LEARN_MORE' } };
+        renderWizard(d);
+      });
+      $('paid').querySelectorAll('[data-pm-edit]').forEach(function (b) { b.addEventListener('click', function () {
+        var c = d.campaigns.find(function (x) { return x.id === b.dataset.pmEdit; });
+        wiz = { clientId: clientId, step: 0, c: Object.assign({}, c, { countries: c.countries.join(', '), start_date: c.start_date || '', end_date: c.end_date || '' }) };
+        renderWizard(d);
+      }); });
+      $('paid').querySelectorAll('[data-pm]').forEach(function (b) { b.addEventListener('click', function () {
+        var act = b.dataset.pm;
+        if (act === 'launch' && !confirm('Launch this campaign on Meta? It starts spending its daily budget.')) return;
+        b.disabled = true;
+        api('POST', '/api/paid/' + b.dataset.id + '/' + act, {}).then(function (x) {
+          toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' : { launch: 'Campaign is running', pause: 'Paused', resume: 'Running again', approve: 'Approved and done', reject: 'Rejected' }[act]);
+          loadPaid();
+        });
+      }); });
+      $('paid').querySelectorAll('[data-pm-budget]').forEach(function (b) { b.addEventListener('click', function () {
+        var v = prompt('New daily budget', b.dataset.cur);
+        if (!v) return;
+        api('POST', '/api/paid/' + b.dataset.pmBudget + '/budget', { dailyBudget: Number(v) }).then(function (x) {
+          toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Budget change sent for approval' : 'Budget changed'); loadPaid();
+        });
+      }); });
+    });
+  }
+
+  function summary(rows) { return '<dl class="summary">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'; }
+  function renderWizard(d) {
+    var c = wiz.c, st = wiz.step;
+    var opt = function (list, cur) { return list.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(cur) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join(''); };
+    var f = function (id, label, html, hint) { return '<div class="field"><label for="w-' + id + '">' + esc(label) + '</label>' + html + (hint ? '<span class="small muted">' + esc(hint) + '</span>' : '') + '</div>'; };
+    var inp = function (id, type, extra) { return '<input id="w-' + id + '" type="' + (type || 'text') + '" value="' + esc(c[id]) + '"' + (extra || '') + '>'; };
+    var body = '';
+    if (st === 0) body = f('name', 'Campaign name', inp('name', 'text', ' maxlength="120"')) +
+      f('objective', 'Goal', '<select id="w-objective">' + opt(d.objectives.map(function (o) { return [o.key, o.label]; }), c.objective) + '</select>') +
+      f('special_category', 'Is this ad about jobs, housing or credit?', '<select id="w-special_category">' + opt(CATS, c.special_category) + '</select>', 'Meta requires these to be declared. They must target everyone 18 to 65 in the area.');
+    if (st === 1) body = f('countries', 'Countries', inp('countries'), 'Two-letter codes, separated by commas: US, CA') +
+      f('cities', 'Cities or areas (notes)', inp('cities'), 'For your notes; targeting uses the countries above.') +
+      (c.special_category !== 'none' ? '<p class="muted small">Ages are fixed at 18 to 65 for ' + esc(c.special_category) + ' ads.</p>'
+        : '<div class="form-grid">' + f('age_min', 'Youngest age', inp('age_min', 'number', ' min="18" max="65"')) + f('age_max', 'Oldest age', inp('age_max', 'number', ' min="18" max="65"')) + '</div>');
+    if (st === 2) body = f('daily_budget', 'Daily budget (ad account currency)', inp('daily_budget', 'number', ' min="1" step="1"')) +
+      '<div class="form-grid">' + f('start_date', 'Start date (optional)', inp('start_date', 'date')) + f('end_date', 'End date (optional)', inp('end_date', 'date')) + '</div>';
+    if (st === 3) body = (d.pages.length ? f('page_id', 'Facebook Page that runs the ad', '<select id="w-page_id"><option value="">Choose a Page</option>' + opt(d.pages.map(function (p) { return [p.id, p.label]; }), c.page_id) + '</select>')
+        : '<p class="err">Connect the client’s Meta account (with their Facebook Page) in Connected accounts first.</p>') +
+      f('headline', 'Headline', inp('headline', 'text', ' maxlength="255"')) +
+      f('primary_text', 'Ad text', '<textarea id="w-primary_text" rows="4" maxlength="2000">' + esc(c.primary_text) + '</textarea>') +
+      f('link_url', 'Website link', inp('link_url', 'url')) +
+      f('image_url', 'Image link (optional)', inp('image_url', 'url'), 'A public https link to the image. Without one, Meta uses the page’s preview image.') +
+      f('call_to_action', 'Button', '<select id="w-call_to_action">' + opt(CTAS, c.call_to_action) + '</select>');
+    if (st === 4) {
+      var page = (d.pages.find(function (p) { return p.id === c.page_id; }) || {}).label || 'No Page chosen';
+      body = '<div class="ad-preview"><div class="small muted">' + esc(page) + ' · Sponsored</div><p>' + esc(c.primary_text || 'Ad text') + '</p>' +
+        (c.image_url ? '<div class="ad-img small muted">Image: ' + esc(c.image_url) + '</div>' : '') +
+        '<div class="ad-foot"><div><div class="small muted mono">' + esc((c.link_url || '').replace(/^https:\/\//, '')) + '</div><b>' + esc(c.headline || 'Headline') + '</b></div>' +
+        '<span class="btn btn-s">' + esc((CTAS.find(function (x) { return x[0] === c.call_to_action; }) || [0, ''])[1]) + '</span></div></div>' +
+        summary([['Goal', esc((d.objectives.find(function (o) { return o.key === c.objective; }) || {}).label)], ['Special category', esc(c.special_category)],
+          ['Audience', esc(c.countries + ', ages ' + (c.special_category !== 'none' ? '18–65' : c.age_min + '–' + c.age_max))],
+          ['Daily budget', esc(c.daily_budget)], ['Dates', esc((c.start_date || 'Starts when launched') + (c.end_date ? ' to ' + c.end_date : ', no end date'))],
+          ['Ad account', esc(d.adAccount ? d.adAccount.label : 'None chosen yet')]]) +
+        '<p class="muted small">' + (d.mode === 'approve_first' && !d.approve ? 'Launching sends this for approval first.' : 'Launching creates the campaign on Meta and starts it right away.') + '</p>';
+    }
+    $('paid').innerHTML = '<div class="card"><div class="card-h"><h3>' + (c.id ? 'Edit campaign' : 'New campaign') + '</h3><button class="btn btn-s" id="w-cancel">Close</button></div>' +
+      '<ol class="wiz-steps">' + STEPS.map(function (s, i) { return '<li' + (i === st ? ' aria-current="step"' : '') + (i < st ? ' class="done"' : '') + '><button data-step="' + i + '">' + (i + 1) + '. ' + esc(s) + '</button></li>'; }).join('') + '</ol>' +
+      '<form id="wf" class="card-b" novalidate>' + body + '<p class="err" id="w-err"></p><div class="row">' +
+      (st > 0 ? '<button type="button" class="btn" id="w-back">Back</button>' : '') +
+      (st < 4 ? '<button class="btn btn-p" type="submit">Next</button>' : '<button type="button" class="btn" id="w-save">Save draft</button><button class="btn btn-p" type="submit">Launch</button>') +
+      '</div></form></div>';
+    function collect() {
+      Object.keys(c).forEach(function (k) { var el = $('w-' + k); if (el) c[k] = el.value; });
+      if (c.special_category !== 'none') { c.age_min = 18; c.age_max = 65; }
+    }
+    function save() {
+      collect();
+      return api('POST', '/api/clients/' + wiz.clientId + '/paid', Object.assign({}, c)).then(function (r) {
+        if (r.status !== 200) { $('w-err').textContent = r.data.error; return null; }
+        c.id = r.data.id; return r.data;
+      });
+    }
+    var first = $('wf').querySelector('input, select, textarea'); if (first) first.focus();
+    $('w-cancel').addEventListener('click', function () { wiz = null; loadPaid(); });
+    if ($('w-back')) $('w-back').addEventListener('click', function () { collect(); wiz.step--; renderWizard(d); });
+    root.querySelectorAll('[data-step]').forEach(function (b) { b.addEventListener('click', function () { collect(); wiz.step = Number(b.dataset.step); renderWizard(d); }); });
+    if ($('w-save')) $('w-save').addEventListener('click', function () { save().then(function (x) { if (x) { toast('Draft saved'); wiz = null; loadPaid(); } }); });
+    $('wf').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (st === 0) { collect(); if (!c.name.trim()) { $('w-err').textContent = 'Give the campaign a name'; return; } }
+      if (st < 4) { collect(); wiz.step++; return renderWizard(d); }
+      if (!confirm('Launch this campaign on Meta? It starts spending its daily budget.')) return;
+      save().then(function (x) {
+        if (!x) return;
+        api('POST', '/api/paid/' + x.id + '/launch', {}).then(function (r) {
+          if (r.status !== 200) { $('w-err').textContent = r.data.error; return; }
+          toast(r.data.waiting ? 'Sent for approval' : 'Campaign is running'); wiz = null; loadPaid();
+        });
+      });
+    });
+  }
+
   function loadSocial() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/social').then(function (r) {

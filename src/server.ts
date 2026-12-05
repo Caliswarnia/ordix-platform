@@ -17,6 +17,7 @@ import { createOps, type OpsFetch } from './ops.ts';
 import type { CrawlOptions } from './crawl.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
+import { createPaidMedia } from './paidmedia.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -48,7 +49,8 @@ export interface AppOptions {
 
 export function createAppServer(o: AppOptions): Server {
   const auth = createAuth({ db: o.db, secrets: o.secrets, secureCookies: o.secureCookies });
-  const connections = createConnections({ db: o.db, secrets: o.secrets, google: o.google ?? createGoogle(), meta: o.meta ?? createMeta(),
+  const metaApi = o.meta ?? createMeta();
+  const connections = createConnections({ db: o.db, secrets: o.secrets, google: o.google ?? createGoogle(), meta: metaApi,
     googleApp: o.googleApp, metaApp: o.metaApp,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
@@ -59,7 +61,8 @@ export function createAppServer(o: AppOptions): Server {
   }
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops });
+  const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops, paid });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
