@@ -24,6 +24,9 @@
 //   POST /api/paid/:id/pause              always at once                                 ads: edit
 //   POST /api/paid/:id/approve|reject     the waiting live action                        ads: approve
 //   POST /api/agency/live-actions         { mode: immediate | approve_first }            owner
+//   GET  /api/clients/:id/site            site health: score history, latest audit, fix queue   site: view
+//   POST /api/clients/:id/site/audit      audit now (background, once an hour)           site: edit
+//   POST /api/site-fixes/:id              { status: approved | rejected | done }         site: approve (done: edit)
 //   GET  /api/clients/:id/posts           social posts, Pages and the live-action mode   social: view
 //   POST /api/clients/:id/posts           { id?, page_id, networks, message, link_url, image_url, scheduled_at }  social: edit
 //   POST /api/posts/:id/submit            publish now or schedule (approve_first: waits)  social: edit
@@ -63,6 +66,7 @@ import type { Backlinks, Kind } from './backlinks.ts';
 import type { Ops } from './ops.ts';
 import type { PaidMedia } from './paidmedia.ts';
 import type { Social } from './social.ts';
+import type { SiteHealth } from './sitehealth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -82,7 +86,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -202,6 +206,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
 
     if (method === 'POST' && path === '/api/agency/live-actions') { o.paid.setMode(m, str(await body(req), 'mode')); return { ok: true }; }
+    if (parts[1] === 'site-fixes' && UUID.test(parts[2] ?? '') && parts.length === 3 && method === 'POST') {
+      const st = str(await body(req), 'status');
+      if (st !== 'approved' && st !== 'rejected' && st !== 'done') throw new AuthError(400, 'Choose approved, rejected or done');
+      o.site.decide(m, parts[2], st); return { ok: true };
+    }
     if (parts[1] === 'posts' && UUID.test(parts[2] ?? '') && parts.length === 4 && method === 'POST') {
       const id = parts[2];
       if (parts[3] === 'submit') return o.social.submit(m, id);
@@ -255,6 +264,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'site' && parts.length === 4) return o.site.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'audit' && parts.length === 5) { const { started } = o.site.start(m, clientId); return { started }; }
       if (method === 'POST' && parts[3] === 'posts' && parts.length === 4) {
         const b = await body(req);
         return o.social.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);

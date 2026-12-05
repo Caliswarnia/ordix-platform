@@ -57,6 +57,29 @@ export function propose(client: { domain: string; name: string; pages: PageFacts
   return out;
 }
 
+/** Crawls one site and stores the page facts (never page text). Errors are recorded on the crawl, not thrown. */
+export async function recordCrawl(db: DbConfig, opts: CrawlOptions | undefined,
+  c: { agencyId: string; clientId: string; domain: string; role: string; actor: string; purpose: 'competitors' | 'audit' }) {
+  const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(db, sql, vars);
+  const id = q<string>(`INSERT INTO site_crawls (agency_id, client_id, domain, role, started_by, purpose) VALUES (:'a'::uuid, :'c'::uuid, :'d', :'r', :'by', :'pu') RETURNING to_json(id);`,
+    { a: c.agencyId, c: c.clientId, d: c.domain, r: c.role, by: c.actor, pu: c.purpose });
+  try {
+    const { pages, blocked, site } = await crawlSite(c.domain, opts);
+    q(`INSERT INTO crawl_pages (crawl_id, agency_id, client_id, url, status, ms, title, description, h1, words, schema_types, internal_links, canonical, noindex, images, images_no_alt)
+         SELECT :'id'::uuid, :'a'::uuid, :'c'::uuid, p->>'url', (p->>'status')::int, (p->>'ms')::int, p->>'title', p->>'description', p->>'h1', (p->>'words')::int,
+                ARRAY(SELECT jsonb_array_elements_text(p->'schemaTypes')), (p->>'internalLinks')::int,
+                coalesce(p->>'canonical', ''), coalesce((p->>'noindex')::boolean, false), coalesce((p->>'images')::int, 0), coalesce((p->>'imagesNoAlt')::int, 0)
+         FROM jsonb_array_elements(:'p'::jsonb) p ON CONFLICT DO NOTHING;
+       UPDATE site_crawls SET finished_at = now(), pages = :'n'::int, blocked = :'b'::int, site = :'s'::jsonb WHERE id = :'id'::uuid; SELECT 'null'::json;`,
+      { id, a: c.agencyId, c: c.clientId, p: JSON.stringify(pages), n: String(pages.length), b: String(blocked), s: JSON.stringify(site) });
+    return { id, pages, site, error: null as string | null };
+  } catch (e) {
+    const msg = String((e as Error).message).slice(0, 300);
+    q(`UPDATE site_crawls SET finished_at = now(), error = :'e' WHERE id = :'id'::uuid; SELECT 'null'::json;`, { id, e: msg });
+    return { id, pages: [] as PageFacts[], site: null, error: msg };
+  }
+}
+
 export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
@@ -66,23 +89,8 @@ export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
   };
   const running = new Set<string>();
 
-  async function crawlOne(agencyId: string, clientId: string, domain: string, role: string, actor: string): Promise<PageFacts[]> {
-    const id = q<string>(`INSERT INTO site_crawls (agency_id, client_id, domain, role, started_by) VALUES (:'a'::uuid, :'c'::uuid, :'d', :'r', :'by') RETURNING to_json(id);`,
-      { a: agencyId, c: clientId, d: domain, r: role, by: actor });
-    try {
-      const { pages, blocked } = await crawlSite(domain, o.crawl);
-      q(`INSERT INTO crawl_pages (crawl_id, agency_id, client_id, url, status, ms, title, description, h1, words, schema_types, internal_links)
-           SELECT :'id'::uuid, :'a'::uuid, :'c'::uuid, p->>'url', (p->>'status')::int, (p->>'ms')::int, p->>'title', p->>'description', p->>'h1', (p->>'words')::int,
-                  ARRAY(SELECT jsonb_array_elements_text(p->'schemaTypes')), (p->>'internalLinks')::int
-           FROM jsonb_array_elements(:'p'::jsonb) p ON CONFLICT DO NOTHING;
-         UPDATE site_crawls SET finished_at = now(), pages = :'n'::int, blocked = :'b'::int WHERE id = :'id'::uuid; SELECT 'null'::json;`,
-        { id, a: agencyId, c: clientId, p: JSON.stringify(pages), n: String(pages.length), b: String(blocked) });
-      return pages;
-    } catch (e) {
-      q(`UPDATE site_crawls SET finished_at = now(), error = :'e' WHERE id = :'id'::uuid; SELECT 'null'::json;`, { id, e: String((e as Error).message).slice(0, 300) });
-      return [];
-    }
-  }
+  const crawlOne = async (agencyId: string, clientId: string, domain: string, role: string, actor: string) =>
+    (await recordCrawl(o.db, o.crawl, { agencyId, clientId, domain, role, actor, purpose: 'competitors' })).pages;
 
   /** Crawls the client and every confirmed competitor, then queues proposals. Returns how many were queued. */
   async function analyze(clientId: string, actor: string): Promise<number> {
@@ -143,13 +151,16 @@ export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
     const clientId = as<string | null>(m, `SELECT to_json(client_id) FROM change_queue WHERE id = :'i'::uuid;`, { i: changeId });
     if (!clientId) throw new AuthError(404, 'Change not found');
     need(m, clientId, status === 'done' ? 'edit' : 'approve');
+    let changed: string | null;
     try {
-      as(m, `UPDATE change_queue SET status = :'s', decided_by = coalesce(decided_by, :'by'), decided_at = coalesce(decided_at, now()) WHERE id = :'i'::uuid; SELECT 'null'::json;`,
+      changed = as<string | null>(m, `UPDATE change_queue SET status = :'s', decided_by = coalesce(decided_by, :'by'), decided_at = coalesce(decided_at, now()) WHERE id = :'i'::uuid RETURNING to_json(id);`,
         { i: changeId, s: status, by: m.email });
     } catch (e) {
       const msg = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/)?.[1];
       throw new AuthError(409, msg ?? 'That change can’t move to that state');
     }
+    // Row-level security hides rows a person can't change (e.g. marking a change done before it's approved).
+    if (!changed) throw new AuthError(409, status === 'done' ? 'A change has to be approved before it’s marked done' : 'That change can’t move to that state');
   }
 
   return { start, overview, decide, analyze };

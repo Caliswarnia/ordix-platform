@@ -7,7 +7,10 @@ import type { FetchFn } from './google.ts';
 
 export const USER_AGENT = 'OrdixBot/1.0 (+https://ordixit.com/bot)';
 
-export interface PageFacts { url: string; status: number; ms: number; title: string; description: string; h1: string; words: number; schemaTypes: string[]; internalLinks: number }
+export interface PageFacts { url: string; status: number; ms: number; title: string; description: string; h1: string; words: number; schemaTypes: string[]; internalLinks: number;
+  canonical: string; noindex: boolean; images: number; imagesNoAlt: number }
+/** Site-wide facts for the site health audit: robots.txt and sitemap. */
+export interface SiteFacts { robots: boolean; sitemap: boolean; sitemapUrls: number; sitemapNoLastmod: number; newestLastmod: string | null }
 
 /** Rules from robots.txt for our bot (or *): returns a function that says whether a path may be fetched. */
 export function robotsAllows(txt: string): (path: string) => boolean {
@@ -57,6 +60,10 @@ export function parsePage(html: string, url: string, status: number, ms: number)
       walk(JSON.parse(m[1]));
     } catch { /* ignore broken JSON-LD */ }
   }
+  const canonical = (head(/<link[^>]+rel=["']canonical["'][^>]*href=["']([^"']*)["']/i) || head(/<link[^>]+href=["']([^"']*)["'][^>]*rel=["']canonical["']/i)).slice(0, 500);
+  const robotsMeta = head(/<meta[^>]+name=["']robots["'][^>]*content=["']([^"']*)["']/i) || head(/<meta[^>]+content=["']([^"']*)["'][^>]*name=["']robots["']/i);
+  const imgs = [...body.matchAll(/<img\b[^>]*>/gi)].map(m => m[0]);
+  const imagesNoAlt = imgs.filter(t => !/\salt\s*=/i.test(t)).length;     // alt="" is fine (decorative); a missing alt isn't
   const origin = new URL(url);
   const links: string[] = [];
   for (const m of html.matchAll(/<a[^>]+href=["']([^"'#]+)["']/gi)) {
@@ -65,7 +72,8 @@ export function parsePage(html: string, url: string, status: number, ms: number)
       if ((u.protocol === 'https:' || u.protocol === 'http:') && u.hostname.replace(/^www\./, '') === origin.hostname.replace(/^www\./, '')) { u.hash = ''; links.push(u.toString()); }
     } catch { /* skip bad links */ }
   }
-  return { url, status, ms, title, description, h1, words, schemaTypes: [...schemaTypes].sort(), internalLinks: new Set(links).size, links };
+  return { url, status, ms, title, description, h1, words, schemaTypes: [...schemaTypes].sort(), internalLinks: new Set(links).size,
+    canonical, noindex: /noindex/i.test(robotsMeta), images: imgs.length, imagesNoAlt, links };
 }
 
 /** True when a host resolves only to public addresses (stops the crawler being pointed at private networks). */
@@ -79,7 +87,7 @@ export async function isPublicHost(host: string): Promise<boolean> {
 export interface CrawlOptions { fetchFn?: FetchFn; maxPages?: number; delayMs?: number; checkHost?: (h: string) => Promise<boolean> }
 
 /** Crawls up to maxPages HTML pages of one site, breadth-first from the home page and sitemap. */
-export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{ pages: PageFacts[]; blocked: number }> {
+export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{ pages: PageFacts[]; blocked: number; site: SiteFacts }> {
   // Redirects are followed by hand, and only within the same site, so a site can't bounce the crawler elsewhere.
   const f = o.fetchFn ?? ((u, i) => fetch(u, { ...(i as RequestInit), redirect: 'manual' }) as unknown as ReturnType<FetchFn>);
   const max = o.maxPages ?? 40, delay = o.delayMs ?? 1000;
@@ -101,12 +109,22 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
     return { status: r.status, ms: Date.now() - t, text, type: (r.headers?.get?.('content-type') ?? 'text/html') };
   };
   let allows = (_: string) => true;
-  try { const r = await get(`${base}/robots.txt`); if (r.status === 200) allows = robotsAllows(r.text); } catch { /* no robots.txt: everything allowed */ }
+  const site: SiteFacts = { robots: false, sitemap: false, sitemapUrls: 0, sitemapNoLastmod: 0, newestLastmod: null };
+  try { const r = await get(`${base}/robots.txt`); if (r.status === 200) { allows = robotsAllows(r.text); site.robots = true; } } catch { /* no robots.txt: everything allowed */ }
   const queue: string[] = [`${base}/`];
   try {
     await wait();
     const sm = await get(`${base}/sitemap.xml`);
-    if (sm.status === 200) for (const m of sm.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) queue.push(m[1]);
+    if (sm.status === 200 && /<(urlset|sitemapindex)/i.test(sm.text)) {
+      site.sitemap = true;
+      for (const m of sm.text.matchAll(/<url>([\s\S]*?)<\/url>/gi)) {
+        site.sitemapUrls++;
+        const lm = m[1].match(/<lastmod>\s*([^<\s]+)\s*<\/lastmod>/i)?.[1];
+        if (!lm) site.sitemapNoLastmod++;
+        else if (!site.newestLastmod || lm > site.newestLastmod) site.newestLastmod = lm.slice(0, 25);
+      }
+      for (const m of sm.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) queue.push(m[1]);
+    }
   } catch { /* no sitemap */ }
   const seen = new Set<string>(), pages: PageFacts[] = [];
   let blocked = 0;
@@ -116,6 +134,7 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
     if (u.hostname.replace(/^www\./, '') !== domain || seen.has(u.toString())) continue;
     seen.add(u.toString());
     if (/\.(pdf|jpe?g|png|gif|webp|svg|zip|docx?|xlsx?|mp4|mp3|css|js|xml)$/i.test(u.pathname)) continue;
+    if (u.pathname.startsWith('/cdn-cgi/')) continue;      // Cloudflare's own endpoints (e.g. email protection), not site pages
     if (!allows(u.pathname + u.search)) { blocked++; continue; }
     await wait();
     try {
@@ -127,5 +146,5 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
       for (const l of links) if (!seen.has(l)) queue.push(l);
     } catch { /* unreachable page: skip */ }
   }
-  return { pages, blocked };
+  return { pages, blocked, site };
 }

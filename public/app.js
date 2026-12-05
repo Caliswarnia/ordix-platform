@@ -340,7 +340,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -360,6 +360,7 @@
     root.querySelectorAll('[data-sub]').forEach(function (b) { b.addEventListener('click', function () { route.sub = b.dataset.sub; render(); }); });
     var paid = route.sub === 'paid' && can('ads', 'view');
     if (route.tab === 'accounts') loadAccounts();
+    if (route.tab === 'site') loadSite();
     if (route.tab === 'seo') { if (paid) loadGoogleAds(); else loadSeo(); }
     if (route.tab === 'social') { if (paid) { loadAds(); loadPaid(); } else { loadSocial(); if (can('social', 'view')) loadPosts(); } }
     if (route.tab === 'ai') loadAi();
@@ -481,6 +482,73 @@
       wireChart();
     });
   }
+  // Site health: score and trend, the latest audit, and the fix queue (approve, then mark done).
+  var SEV = { high: ['High', 'p-bad'], medium: ['Medium', 'p-warn'], low: ['Low', ''] };
+  var siteTimer = null;
+  function loadSite() {
+    var clientId = route.client;
+    clearTimeout(siteTimer);
+    api('GET', '/api/clients/' + clientId + '/site').then(function (r) {
+      if (!$('panel') || route.client !== clientId || route.tab !== 'site') return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
+      var c = clients.find(function (x) { return x.id === clientId; }) || {};
+      var runBtn = d.edit ? '<button class="btn btn-s btn-p" id="site-run"' + (d.running ? ' disabled' : '') + '>' + (d.running ? 'Auditing…' : 'Run audit') + '</button>' : '';
+      if (!d.domain) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>No website set</b><span>Add the client’s website to audit it.</span></div></div>'; return; }
+      if (!d.history.length) {
+        $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + (d.running ? 'Auditing ' + esc(d.domain) + '…' : d.latest && d.latest.error ? 'The last audit couldn’t read the site' : 'No audit yet') + '</b><span>' +
+          (d.running ? 'Ordix reads up to 80 public pages, one a second, and obeys robots.txt. This takes a minute or two.'
+            : d.latest && d.latest.error ? esc(d.latest.error) : 'The audit checks titles, descriptions, headings, broken pages, speed, schema, image alt text, internal links, robots.txt and the sitemap, then queues fixes for approval. It also runs weekly on its own.') +
+          '</span>' + runBtn + '</div></div>';
+        wireSite(clientId, d); return;
+      }
+      var h = d.history[0], prev = d.history[1], site = (d.latest && d.latest.site) || {};
+      var tone = h.score >= 85 ? 'p-good' : h.score >= 60 ? 'p-warn' : 'p-bad';
+      var html = '<div class="card"><div class="card-h"><h3>Site health</h3><div class="row"><span class="small muted">Last audit ' + esc(when(h.at)) + ' · ' + h.pages + ' pages</span>' + runBtn + '</div></div>' +
+        '<div class="card-b site-top"><div class="score ' + tone + '"><span class="score-v">' + h.score + '</span><span class="small">of 100</span></div>' +
+        '<div class="tiles tiles-sm site-tiles"><div class="card tile"><span class="k">High</span><span class="v">' + h.counts.high + '</span></div>' +
+        '<div class="card tile"><span class="k">Medium</span><span class="v">' + h.counts.medium + '</span></div>' +
+        '<div class="card tile"><span class="k">Low</span><span class="v">' + h.counts.low + '</span></div>' +
+        '<div class="card tile"><span class="k">Change</span><span class="v small">' + (prev ? (h.score - prev.score >= 0 ? '+' : '') + (h.score - prev.score) + ' since ' + esc(new Date(prev.at).toLocaleDateString([], { month: 'short', day: 'numeric' })) : 'First audit') + '</span></div></div>' +
+        '<div class="small muted">robots.txt: ' + (site.robots ? 'found' : 'missing') + ' · sitemap: ' + (site.sitemap ? site.sitemapUrls + ' pages' : 'missing') + (d.latest && d.latest.blocked ? ' · ' + d.latest.blocked + ' pages skipped by robots.txt' : '') + '</div></div>';
+      if (d.history.length > 1) html += '<div class="card-b">' + lineChart(d.history.slice().reverse().map(function (x) { return { weekEnding: x.at.slice(0, 10), clicks: x.score }; }), { unit: 'score', fmt: function (v) { return String(Math.round(v)); } }) + '</div>';
+      html += '</div>';
+      var groups = [['proposed', 'Needs a decision'], ['approved', 'Approved, to do'], ['done', 'Fixed in the last 30 days'], ['rejected', 'Not doing']];
+      html += '<div class="notice"><b>How fixes get made</b><span class="muted">' + (c.cms === 'wordpress' || c.cms === 'webflow'
+        ? 'Approved fixes are tasks for now; applying them through the ' + esc(cmsLabel(c.cms)) + ' connector is coming.'
+        : 'This site is on another platform, so approved fixes are tasks for whoever edits the site. Mark each done when it’s live; the next audit confirms it.') + '</span></div>';
+      groups.forEach(function (g) {
+        var list = d.fixes.filter(function (f) { return f.status === g[0]; });
+        if (!list.length) return;
+        html += '<div class="card"><div class="card-h"><h3>' + esc(g[1]) + ' (' + list.length + ')</h3></div><div class="fix-list">' + list.map(function (f) {
+          var sv = SEV[f.severity] || [f.severity, ''], acts = '';
+          if (f.status === 'proposed' && d.approve) acts = '<button class="btn btn-s btn-p" data-fix="approved" data-id="' + f.id + '">Approve</button><button class="btn btn-s" data-fix="rejected" data-id="' + f.id + '">Not doing</button>';
+          if (f.status === 'approved' && d.edit) acts = '<button class="btn btn-s btn-p" data-fix="done" data-id="' + f.id + '">Mark done</button>';
+          return '<div class="fix"><div class="fix-h"><span class="pill ' + sv[1] + '">' + sv[0] + '</span><b>' + esc(f.title) + '</b>' + (f.url ? '<span class="mono small muted">' + esc(f.url.replace(/^https?:\/\/[^/]+/, '') || '/') + '</span>' : '') + '</div>' +
+            '<p class="small">' + esc(f.detail) + '</p>' + (f.suggestion ? '<p class="small"><span class="muted">Suggested:</span> <span class="mono">' + esc(f.suggestion) + '</span></p>' : '') +
+            (f.status === 'done' ? '<p class="small muted">Done by ' + esc(f.doneBy === 'system:audit' ? 'the audit (no longer found)' : f.doneBy) + '</p>' : '') +
+            (acts ? '<div class="row">' + acts + '</div>' : '') + '</div>';
+        }).join('') + '</div></div>';
+      });
+      $('panel').innerHTML = html;
+      wireChart();
+      wireSite(clientId, d);
+    });
+  }
+  function wireSite(clientId, d) {
+    if (d.running) siteTimer = setTimeout(function () { if (route.tab === 'site' && route.client === clientId) loadSite(); }, 3000);
+    if ($('site-run')) $('site-run').addEventListener('click', function () {
+      this.disabled = true;
+      api('POST', '/api/clients/' + clientId + '/site/audit', {}).then(function (x) { if (x.status !== 200) toast(x.data.error); else toast('Audit started'); loadSite(); });
+    });
+    $('panel').querySelectorAll('[data-fix]').forEach(function (b) { b.addEventListener('click', function () {
+      b.disabled = true;
+      api('POST', '/api/site-fixes/' + b.dataset.id, { status: b.dataset.fix }).then(function (x) {
+        toast(x.status !== 200 ? x.data.error : { approved: 'Approved', rejected: 'Marked not doing', done: 'Marked done' }[b.dataset.fix]); loadSite();
+      });
+    }); });
+  }
+
   // Paid search (Google Ads): campaign tools need a Google Ads developer token, which Google grants on application.
   function loadGoogleAds() {
     if (!$('panel')) return;

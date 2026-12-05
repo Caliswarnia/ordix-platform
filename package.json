@@ -9,7 +9,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "db:init": "psql -v ON_ERROR_STOP=1 -f db/001_core.sql -f db/002_sign_in.sql -f db/003_connections.sql -f db/004_meta.sql -f db/005_idle_limit.sql -f db/006_reconnect.sql -f db/007_ai_search.sql -f db/008_competitors.sql -f db/009_backlinks.sql -f db/010_ops.sql -f db/011_paid_media.sql -f db/012_social_posts.sql",
+    "db:init": "psql -v ON_ERROR_STOP=1 -f db/001_core.sql -f db/002_sign_in.sql -f db/003_connections.sql -f db/004_meta.sql -f db/005_idle_limit.sql -f db/006_reconnect.sql -f db/007_ai_search.sql -f db/008_competitors.sql -f db/009_backlinks.sql -f db/010_ops.sql -f db/011_paid_media.sql -f db/012_social_posts.sql -f db/013_site_health.sql",
     "start": "bash start.sh",
     "admin": "node src/admin.ts",
     "migrate": "node src/migrate.ts"

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { DbConfig } from '../src/db.ts';
 
-export const MIGRATIONS = ['001_core.sql', '002_sign_in.sql', '003_connections.sql', '004_meta.sql', '005_idle_limit.sql', '006_reconnect.sql', '007_ai_search.sql', '008_competitors.sql', '009_backlinks.sql', '010_ops.sql', '011_paid_media.sql', '012_social_posts.sql'];
+export const MIGRATIONS = ['001_core.sql', '002_sign_in.sql', '003_connections.sql', '004_meta.sql', '005_idle_limit.sql', '006_reconnect.sql', '007_ai_search.sql', '008_competitors.sql', '009_backlinks.sql', '010_ops.sql', '011_paid_media.sql', '012_social_posts.sql', '013_site_health.sql'];
 
 export function psql(c: DbConfig, sql: string): string {
   return execFileSync('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-h', c.host, '-p', String(c.port), '-U', c.user, '-d', c.database],
@@ -19,6 +19,9 @@ export function freshDb(tag: string): { cfg: DbConfig; drop: () => void } {
   };
   const admin = { ...cfg, database: 'postgres' };
   psql(admin, `CREATE DATABASE ${cfg.database};`);
+  // The role is cluster-wide and test files run in parallel: create it here, tolerating a race, so the
+  // migration's IF NOT EXISTS check finds it (two files creating it at once made runs fail now and then).
+  psql(admin, `DO $$ BEGIN CREATE ROLE ordix_member NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;`);
   for (const f of MIGRATIONS) psql(cfg, readFileSync(new URL(`../db/${f}`, import.meta.url), 'utf8'));
   return { cfg, drop: () => { psql(admin, `DROP DATABASE IF EXISTS ${cfg.database} WITH (FORCE);`); } };
 }

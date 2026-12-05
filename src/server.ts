@@ -19,6 +19,7 @@ import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
 import { createPaidMedia } from './paidmedia.ts';
 import { createSocial } from './social.ts';
+import { createSiteHealth } from './sitehealth.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -46,7 +47,8 @@ export interface AppOptions {
   aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
   crawl?: CrawlOptions;                                   // crawler settings (tests pass a fake fetch)
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
-  socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
+  socialSchedule?: boolean;
+  siteSchedule?: boolean;                                 // weekly site health audits (off in tests)                               // publish scheduled posts when due (off in tests)
   opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
 }
 
@@ -71,7 +73,13 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { social.runDue().catch(e => console.error(e)); };
     setInterval(tick, 60_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops, paid, social });
+  const site = createSiteHealth({ db: o.db, crawl: o.crawl });
+  if (o.siteSchedule) {
+    // Weekly site audits: look every hour for clients not audited in the last 7 days (a few at a time).
+    const tick = () => { site.runDue().catch(e => console.error(e)); };
+    setTimeout(tick, 5 * 60_000).unref(); setInterval(tick, 3600_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops, paid, social, site });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -138,6 +146,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const metaApp = process.env.META_APP_ID && process.env.META_APP_SECRET
     ? { clientId: process.env.META_APP_ID, clientSecret: process.env.META_APP_SECRET } : undefined;
   createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
-    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
+    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }
