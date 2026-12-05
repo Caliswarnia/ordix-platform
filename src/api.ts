@@ -120,8 +120,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
 
     if (method === 'GET' && path === '/api/clients') {
-      return as(m, `SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'domain', domain, 'cms', cms) ORDER BY name), '[]')
-                    FROM clients WHERE archived_at IS NULL;`);
+      return as(m, `SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name, 'domain', c.domain, 'cms', c.cms,
+                      'connected', (SELECT count(*) FROM connections x WHERE x.client_id = c.id AND x.status = 'connected')) ORDER BY c.name), '[]')
+                    FROM clients c WHERE c.archived_at IS NULL;`);
     }
     if (method === 'POST' && path === '/api/clients') {
       need(m, 'team', 'edit');

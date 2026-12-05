@@ -83,6 +83,26 @@ select.inline { min-height: 32px; padding: 4px 8px; width: auto; font-size: 13px
 .tile { padding: 16px 18px; display: grid; gap: 4px; }
 .tile .k { font-size: 13px; color: var(--muted); }
 .tile .v { font: 600 28px/1.1 var(--display); font-variant-numeric: tabular-nums; }
+/* Dashboard: compact tiles in the page head, top right */
+.tiles-sm { grid-template-columns: repeat(3, minmax(120px, 160px)); gap: 10px; margin-left: auto; align-self: start; }
+.tiles-sm .tile { padding: 8px 12px; gap: 2px; }
+.tiles-sm .tile .k { font-size: 11px; }
+.tiles-sm .tile .v { font-size: 20px; }
+.tiles-sm .tile .v.small { font-size: 13px; font-family: inherit; }
+@media (max-width: 640px) { .tiles-sm { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-left: 0; width: 100%; } }
+/* Account menu (top right) */
+.acct { position: relative; }
+.acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font: 600 13px var(--display); cursor: pointer; display: grid; place-items: center; }
+.acct-btn:hover, .acct-btn[aria-expanded="true"] { border-color: var(--ink); }
+.acct-menu { position: absolute; right: 0; top: calc(100% + 8px); min-width: 250px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.14); z-index: 40; overflow: hidden; }
+.acct-menu[hidden] { display: none; }
+.acct-h { padding: 12px 14px; display: grid; gap: 2px; border-bottom: 1px solid var(--line); }
+.acct-sec { padding: 6px; display: grid; border-bottom: 1px solid var(--line); }
+.acct-sec:last-child { border-bottom: 0; }
+.acct-k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 6px 8px 4px; }
+.acct-i { text-align: left; border: 0; background: transparent; padding: 8px; border-radius: 6px; cursor: pointer; font-size: 14px; color: var(--ink); }
+.acct-i:hover { background: var(--surface-2); }
+.acct-i[aria-current="true"] { font-weight: 600; }
 .tw { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }

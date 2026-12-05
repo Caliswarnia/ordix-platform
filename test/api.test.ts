@@ -79,6 +79,7 @@ test('owners add clients, and domains are cleaned up', async () => {
   clientId = r.data.id;
   const list = (await owner('GET', '/api/clients')).data;
   assert.deepEqual(list.map((c: { domain: string }) => c.domain), ['desertsmiles.example']);
+  assert.equal(list[0].connected, 0, 'each client carries its count of live connections');
   assert.equal((await owner('POST', '/api/clients', { name: '' })).status, 400);
 });
 

@@ -141,7 +141,7 @@
     var w = S.workspace, isClient = !!w.clientId;
     var nav = '';
     if (!isClient) {
-      nav += '<h4>Agency</h4>' + navBtn('overview', 'Overview') + navBtn('clients', 'Clients');
+      nav += '<h4>Agency</h4>' + navBtn('overview', 'Dashboard') + navBtn('clients', 'Clients');
       nav += '<h4>Clients</h4>' + clients.map(function (c) { return navBtn('client', c.name, c.id); }).join('');
       if (can('team', 'view') || can('branding', 'edit')) nav += '<h4>Admin</h4>';
       if (can('team', 'view')) nav += navBtn('team', 'Team and access');
@@ -151,16 +151,34 @@
       nav += '<h4>' + esc(w.client) + '</h4>' + navBtn('client', 'Workspace', w.clientId);
     }
     if (S.staff) nav += '<h4>Ordix</h4>' + navBtn('ops', 'Ops');
-    var switcher = S.workspaces.length > 1 ? '<label class="small muted" for="ws">Workspace</label> <select id="ws" class="inline">' +
-      S.workspaces.map(function (x) { return '<option value="' + esc(x.membershipId) + '"' + (x.membershipId === w.membershipId ? ' selected' : '') + '>' +
-        esc(x.agency) + (x.client ? ' · ' + esc(x.client) : '') + '</option>'; }).join('') + '</select>' : '';
+    // Account menu (top right): who you are, workspace switch, admin links and sign out, behind one icon.
+    var menu = '<div class="acct-h"><b>' + esc(S.person.fullName) + '</b><span class="muted small">' + esc(S.person.email) + '</span>' +
+      '<span class="muted small">' + esc(w.title) + ' · ' + esc(S.agency.name) + '</span></div>';
+    if (S.workspaces.length > 1) menu += '<div class="acct-sec"><span class="acct-k">Switch workspace</span>' + S.workspaces.map(function (x) {
+      return '<button class="acct-i" role="menuitem" data-ws="' + esc(x.membershipId) + '"' + (x.membershipId === w.membershipId ? ' aria-current="true"' : '') + '>' +
+        esc(x.agency) + (x.client ? ' · ' + esc(x.client) : '') + '</button>'; }).join('') + '</div>';
+    var links = '';
+    if (!isClient && can('branding', 'edit')) links += '<button class="acct-i" role="menuitem" data-go="branding">Branding</button>';
+    if (!isClient && can('team', 'view')) links += '<button class="acct-i" role="menuitem" data-go="team">Team and access</button>';
+    if (S.staff) links += '<button class="acct-i" role="menuitem" data-go="ops">Ordix ops</button>';
+    if (links) menu += '<div class="acct-sec">' + links + '</div>';
+    menu += '<div class="acct-sec"><button class="acct-i" role="menuitem" id="signout">Sign out</button></div>';
+    var initials = (S.person.fullName || S.person.email || '?').trim().split(/\s+/).map(function (p) { return p.charAt(0); }).slice(0, 2).join('').toUpperCase();
     root.innerHTML = '<header class="topbar"><div class="topbar-in"><div class="brand"><span class="brand-mark">' + esc((S.agency.name || 'A').trim().charAt(0).toUpperCase()) +
-      '</span><span>' + esc(S.agency.name) + '</span></div><span class="spacer"></span>' + switcher +
-      '<div class="who"><b>' + esc(S.person.fullName) + '</b><br><span class="muted">' + esc(w.title) + '</span></div>' +
-      '<button class="btn btn-s" id="signout">Sign out</button></div></header>' +
+      '</span><span>' + esc(S.agency.name) + '</span></div><span class="spacer"></span>' +
+      (isClient ? '' : '<button class="btn btn-s" data-page="overview">Dashboard</button>') +
+      '<div class="acct"><button class="acct-btn" id="acct" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">' + esc(initials) + '</button>' +
+      '<div class="acct-menu" id="acct-menu" role="menu" hidden>' + menu + '</div></div></div></header>' +
       '<div class="shell"><nav class="rail" aria-label="Sections">' + nav + '</nav><main class="main" id="main">' + inner + '</main></div>';
+    var acct = $('acct'), acctMenu = $('acct-menu');
+    function closeMenu() { acctMenu.hidden = true; acct.setAttribute('aria-expanded', 'false'); }
+    acct.addEventListener('click', function (e) { e.stopPropagation(); acctMenu.hidden = !acctMenu.hidden; acct.setAttribute('aria-expanded', String(!acctMenu.hidden)); });
+    acctMenu.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.onclick = closeMenu;
+    document.onkeydown = function (e) { if (e.key === 'Escape') closeMenu(); };
     $('signout').addEventListener('click', function () { api('POST', '/auth/sign-out', {}).then(function () { S = null; setBrand(); showSignIn(); }); });
-    if ($('ws')) $('ws').addEventListener('change', function () { chooseWorkspace(this.value); });
+    acctMenu.querySelectorAll('[data-ws]').forEach(function (b) { b.addEventListener('click', function () { closeMenu(); chooseWorkspace(b.dataset.ws); }); });
+    acctMenu.querySelectorAll('[data-go]').forEach(function (b) { b.addEventListener('click', function () { closeMenu(); route.page = b.dataset.go; route.client = null; render(); window.scrollTo(0, 0); }); });
     root.querySelectorAll('[data-page]').forEach(function (b) {
       b.addEventListener('click', function () { route.page = b.dataset.page; route.client = b.dataset.client || null; route.tab = 'seo'; render(); window.scrollTo(0, 0); });
     });
@@ -256,16 +274,15 @@
 
   // Overview
   function viewOverview() {
-    var connected = 0;
-    return '<div class="page-head"><div><h1>' + esc(S.agency.name) + '</h1><p>Your agency workspace</p></div></div>' +
-      '<div class="tiles"><div class="card tile"><span class="k">Clients</span><span class="v">' + clients.length + '</span></div>' +
+    var connected = clients.reduce(function (n, c) { return n + (c.connected || 0); }, 0);
+    return '<div class="page-head"><div><h1>Dashboard</h1></div>' +
+      '<div class="tiles tiles-sm"><div class="card tile"><span class="k">Clients</span><span class="v">' + clients.length + '</span></div>' +
       '<div class="card tile"><span class="k">Connected accounts</span><span class="v">' + connected + '</span></div>' +
-      '<div class="card tile"><span class="k">Your access</span><span class="v small">' + esc(S.workspace.isOwner ? 'Owner, full access' : S.workspace.title) + '</span></div></div>' +
+      '<div class="card tile"><span class="k">Your access</span><span class="v small">' + esc(S.workspace.isOwner ? 'Owner, full access' : S.workspace.title) + '</span></div></div></div>' +
       (clients.length ? '<div class="card"><div class="card-h"><h3>Clients</h3></div><div class="tw"><table><thead><tr><th>Client</th><th>Website</th><th>Site platform</th><th>Data</th></tr></thead><tbody>' +
         clients.map(function (c) { return '<tr class="row-link" data-open="' + esc(c.id) + '" tabindex="0"><td><b>' + esc(c.name) + '</b></td><td class="mono">' + esc(c.domain || '—') +
-          '</td><td>' + esc(cmsLabel(c.cms)) + '</td><td><span class="pill p-warn">No accounts connected</span></td></tr>'; }).join('') + '</tbody></table></div></div>'
-        : emptyClients()) +
-      '<div class="notice"><b>Next for your workspace</b><span class="muted">Add your clients and team now. Connecting each client’s Google and ad accounts comes next, and their dashboards fill in from there.</span></div>';
+          '</td><td>' + esc(cmsLabel(c.cms)) + '</td><td>' + (c.connected ? '<span class="pill p-good">' + c.connected + ' connected</span>' : '<span class="pill p-warn">No accounts connected</span>') + '</td></tr>'; }).join('') + '</tbody></table></div></div>'
+        : emptyClients());
   }
   function emptyClients() {
     return '<div class="card"><div class="empty"><b>No clients yet</b><span>' + (can('team', 'edit') ? 'Add your first client to create their workspace.' : 'Your agency hasn’t added clients yet.') + '</span>' +
