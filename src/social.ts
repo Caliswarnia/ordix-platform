@@ -1,0 +1,207 @@
+// Social posting: drafts for a client's Facebook Page and linked Instagram account, published now or on a
+// schedule (Ordix publishes due posts itself), with the agency's live-actions setting deciding whether a post
+// needs approval first. Images can be uploaded; they're served at /media/<random name> so Meta can fetch them.
+//
+// Drafts are written as the member (row-level security: social edit). Scheduling, approval and publishing run
+// after the access checks with the member (or the scheduler) as the recorded actor.
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { query, asMember, type DbConfig } from './db.ts';
+import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { MetaError, type Meta } from './meta.ts';
+import type { Connections } from './connections.ts';
+
+type Member = SignedIn & { workspace: Workspace };
+type Network = 'facebook' | 'instagram';
+export interface Post {
+  id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
+  scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string }>>;
+  created_by: string; created_at: string; published_at: string | null;
+}
+const dbMessage = (e: unknown, fallback: string) => {
+  const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
+  if (!m) return fallback;
+  const msg = m[1].trim();
+  if (/instagram_needs_image/.test(msg)) return 'Instagram posts need an image';
+  if (/something_to_post/.test(msg)) return 'Write something or add an image';
+  if (/link_url_check|image_url_check/.test(msg)) return 'Links and images must start with https://';
+  if (/networks_check/.test(msg)) return 'Choose Facebook, Instagram or both';
+  if (/message_check/.test(msg)) return 'Posts can be up to 2,200 characters';
+  if (/row-level security|permission denied/.test(msg)) return 'Your role doesn’t allow this';
+  if (/violates (check|not-null|foreign key|unique)/.test(msg)) return fallback;
+  return msg;
+};
+const MEDIA_TYPES: Record<string, { ext: string; magic: number[] }> = {
+  'image/jpeg': { ext: 'jpg', magic: [0xff, 0xd8, 0xff] },
+  'image/png': { ext: 'png', magic: [0x89, 0x50, 0x4e, 0x47] },
+};
+export const MEDIA_NAME = /^[0-9a-f]{32}\.(jpg|png)$/;
+
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; mediaDir: string; publicUrl: string; now?: () => Date }) {
+  const now = o.now ?? (() => new Date());
+  const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
+  const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
+  const sys = (actor: string, id: string, set: string, vars: Record<string, string> = {}) =>
+    q<Post>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE social_posts SET ${set} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*); COMMIT;`, { ...vars, actor, id });
+
+  function context(m: Member, id: string) {
+    const c = as<{ edit: boolean; approve: boolean; mode: string; post: Post | null }>(m, `
+      SELECT json_build_object('edit', current_can('social', 'edit'), 'approve', current_can('social', 'approve'),
+        'mode', (SELECT live_actions FROM agencies WHERE id = current_agency_id()),
+        'post', (SELECT to_json(p) FROM social_posts p WHERE p.id = :'id'::uuid));`, { id });
+    if (!c.post) throw new AuthError(404, 'Post not found');
+    return c as { edit: boolean; approve: boolean; mode: string; post: Post };
+  }
+
+  function overview(m: Member, clientId: string) {
+    const d = as<{ ok: boolean; edit: boolean; approve: boolean; mode: string; posts: Post[] }>(m, `
+      SELECT json_build_object('ok', can_reach_client(:'c'::uuid) AND current_can('social', 'view'),
+        'edit', current_can('social', 'edit'), 'approve', current_can('social', 'approve'),
+        'mode', (SELECT live_actions FROM agencies WHERE id = current_agency_id()),
+        'posts', (SELECT coalesce(json_agg(to_json(p) ORDER BY coalesce(p.scheduled_at, p.published_at, p.created_at) DESC), '[]')
+                  FROM social_posts p WHERE p.client_id = :'c'::uuid));`, { c: clientId });
+    if (!d.ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
+    const pages = q<{ id: string; label: string }[]>(`
+      SELECT coalesce(json_agg(DISTINCT jsonb_build_object('id', p.external_id, 'label', p.label)), '[]')
+      FROM connection_properties p JOIN connections c ON c.id = p.connection_id
+      WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
+    return { ...d, pages };
+  }
+
+  function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
+    const s = (k: string, max = 2200) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
+    const nets = (Array.isArray(b.networks) ? b.networks : ['facebook']).map(String).filter(n => n === 'facebook' || n === 'instagram');
+    if (!nets.length) throw new AuthError(400, 'Choose Facebook, Instagram or both');
+    const at = s('scheduled_at', 40);
+    if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
+    const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), link: s('link_url', 500), img: s('image_url', 500),
+                at: at ? new Date(at).toISOString() : '' };
+    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz`;
+    try {
+      if (id) {
+        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, id, c: clientId });
+        if (!r) throw new AuthError(403, 'Only drafts can be edited, by someone with Social edit access');
+        return r;
+      }
+      return as<Post>(m, `
+        INSERT INTO social_posts (client_id) VALUES (:'c'::uuid) RETURNING id \\gset
+        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, c: clientId });
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      throw new AuthError(400, dbMessage(e, 'Check the post'));
+    }
+  }
+
+  function ready(p: Post) {
+    if (!p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
+    if (!p.message && !p.image_url) throw new AuthError(400, 'Write something or add an image');
+    if (p.networks.includes('instagram') && !p.image_url) throw new AuthError(400, 'Instagram posts need an image');
+  }
+  const future = (p: Post) => !!p.scheduled_at && Date.parse(p.scheduled_at) > now().getTime() + 30_000;
+
+  /** Publishes to each chosen network; one failing doesn't stop the other. */
+  async function publish(actor: string, p: Post): Promise<Post> {
+    sys(actor, p.id, `status = 'publishing'`);
+    const conn = q<string | null>(`
+      SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+      WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND pr.external_id = :'pg' AND c.status = 'connected'
+      ORDER BY c.connected_at DESC LIMIT 1;`, { c: p.client_id, pg: p.page_id });
+    const results: Post['results'] = {};
+    try {
+      if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected. Reconnect it in Connected accounts.');
+      const token = await o.connections.accessToken(conn);
+      for (const n of p.networks) {
+        try {
+          results[n] = n === 'facebook'
+            ? await o.meta.publishToPage(token, p.page_id, { message: p.message, link: p.link_url || undefined, image: p.image_url || undefined })
+            : await o.meta.publishToInstagram(token, p.page_id, { caption: [p.message, p.link_url].filter(Boolean).join('\n\n'), image: p.image_url });
+        } catch (e) {
+          if (!(e instanceof MetaError) && !(e instanceof AuthError)) throw e;
+          results[n] = { error: e.message };
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof MetaError || e instanceof AuthError ? e.message : 'Publishing failed. Try again.';
+      for (const n of p.networks) results[n] = { error: msg };
+    }
+    const ok = p.networks.filter(n => results[n]?.id).length;
+    const status = ok === p.networks.length ? 'published' : ok ? 'partly_published' : 'failed';
+    return sys(actor, p.id, `status = :'s', results = :'r'::jsonb, published_at = CASE WHEN :'s' = 'failed' THEN published_at ELSE now() END`,
+      { s: status, r: JSON.stringify(results) });
+  }
+
+  /** Publish now or schedule; with approve-first, someone without approve access sends it for approval instead. */
+  async function submit(m: Member, id: string): Promise<{ post: Post; waiting: boolean }> {
+    const { edit, approve, mode, post } = context(m, id);
+    if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    if (!['draft', 'failed', 'rejected'].includes(post.status)) throw new AuthError(409, `This post is ${post.status.replace('_', ' ')}`);
+    ready(post);
+    if (post.scheduled_at && !future(post) && Date.parse(post.scheduled_at) < now().getTime() - 60_000)
+      throw new AuthError(400, 'That time has passed. Pick a new time, or clear it to post now.');
+    if (mode === 'approve_first' && !approve) return { post: sys(m.email, id, `status = 'waiting_approval', results = '{}'`), waiting: true };
+    if (future(post)) return { post: sys(m.email, id, `status = 'scheduled', results = '{}'`), waiting: false };
+    return { post: await publish(m.email, post), waiting: false };
+  }
+
+  async function decide(m: Member, id: string, ok: boolean): Promise<Post> {
+    const { approve, post } = context(m, id);
+    if (!approve) throw new AuthError(403, 'Only someone with Social approve access can decide this');
+    if (post.status !== 'waiting_approval') throw new AuthError(409, 'This post isn’t waiting for approval');
+    if (!ok) return sys(m.email, id, `status = 'rejected'`);
+    if (future(post)) return sys(m.email, id, `status = 'scheduled'`);
+    return publish(m.email, post);
+  }
+
+  /** Takes a scheduled or waiting post back to a draft. */
+  function unschedule(m: Member, id: string): Post {
+    const { edit, post } = context(m, id);
+    if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    if (post.status !== 'scheduled' && post.status !== 'waiting_approval') throw new AuthError(409, 'Only scheduled or waiting posts can go back to drafts');
+    return sys(m.email, id, `status = 'draft'`);
+  }
+
+  /** Publishes scheduled posts that are due. Each is claimed first, so two runs never publish the same post. */
+  async function runDue(): Promise<number> {
+    const due = q<Post[]>(`BEGIN; SELECT set_config('app.actor', 'system:scheduler', true) \\g /dev/null
+      WITH p AS (UPDATE social_posts SET status = 'publishing' WHERE id IN (
+          SELECT id FROM social_posts WHERE status = 'scheduled' AND scheduled_at <= now() ORDER BY scheduled_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+        RETURNING *)
+      SELECT coalesce(json_agg(to_json(p)), '[]') FROM p; COMMIT;`);
+    for (const p of due ?? []) await publish('system:scheduler', p);
+    return due?.length ?? 0;
+  }
+
+  /** Saves an uploaded JPEG or PNG (a data: URL from the browser) and returns its public address. */
+  function upload(m: Member, clientId: string, dataUrl: string, originalName: string): { url: string } {
+    const mt = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!mt) throw new AuthError(400, 'Upload a JPEG or PNG image');
+    const t = MEDIA_TYPES[mt[1]], bytes = Buffer.from(mt[2], 'base64');
+    if (!bytes.length || bytes.length > 8 * 1024 * 1024) throw new AuthError(400, 'Images can be up to 8 MB');
+    if (!t.magic.every((x, i) => bytes[i] === x)) throw new AuthError(400, 'That file isn’t a JPEG or PNG image');
+    const name = `${randomBytes(16).toString('hex')}.${t.ext}`;
+    mkdirSync(o.mediaDir, { recursive: true });
+    const path = join(o.mediaDir, name);
+    writeFileSync(path, bytes, { flag: 'wx' });
+    try {
+      as(m, `INSERT INTO media_files (client_id, file_name, content_type, bytes, original_name) VALUES (:'c'::uuid, :'n', :'t', :'b'::int, :'o'); SELECT 'null'::json;`,
+        { c: clientId, n: name, t: mt[1], b: String(bytes.length), o: originalName.slice(0, 200) });
+    } catch (e) {
+      unlinkSync(path);
+      throw new AuthError(403, dbMessage(e, 'Your role doesn’t allow uploading for this client'));
+    }
+    return { url: `${o.publicUrl.replace(/\/$/, '')}/media/${name}` };
+  }
+
+  /** The file behind /media/<name>, if Ordix has it on record. */
+  function media(name: string): { body: Buffer; type: string } | null {
+    if (!MEDIA_NAME.test(name)) return null;
+    const type = q<string | null>(`SELECT to_json(content_type) FROM media_files WHERE file_name = :'n';`, { n: name });
+    if (!type) return null;
+    try { return { body: readFileSync(join(o.mediaDir, name)), type }; } catch { return null; }
+  }
+
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media };
+}
+export type Social = ReturnType<typeof createSocial>;

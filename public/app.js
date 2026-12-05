@@ -340,7 +340,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="paid"></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -361,7 +361,7 @@
     var paid = route.sub === 'paid' && can('ads', 'view');
     if (route.tab === 'accounts') loadAccounts();
     if (route.tab === 'seo') { if (paid) loadGoogleAds(); else loadSeo(); }
-    if (route.tab === 'social') { if (paid) { loadAds(); loadPaid(); } else loadSocial(); }
+    if (route.tab === 'social') { if (paid) { loadAds(); loadPaid(); } else { loadSocial(); if (can('social', 'view')) loadPosts(); } }
     if (route.tab === 'ai') loadAi();
     if (route.tab === 'competitors') loadCompetitors();
     if (route.tab === 'backlinks') loadBacklinks();
@@ -622,6 +622,153 @@
         api('POST', '/api/paid/' + x.id + '/launch', {}).then(function (r) {
           if (r.status !== 200) { $('w-err').textContent = r.data.error; return; }
           toast(r.data.waiting ? 'Sent for approval' : 'Campaign is running'); wiz = null; loadPaid();
+        });
+      });
+    });
+  }
+
+  // Organic social: compose posts for Facebook and Instagram, publish now or schedule, and a content calendar.
+  var POST_STATUS = { draft: ['Draft', ''], waiting_approval: ['Waiting for approval', 'p-warn'], scheduled: ['Scheduled', 'p-info'], publishing: ['Publishing', 'p-info'],
+                      published: ['Published', 'p-good'], partly_published: ['Partly published', 'p-warn'], failed: ['Didn’t publish', 'p-bad'], rejected: ['Not approved', 'p-bad'] };
+  var composer = null;           // { clientId, p: post fields }
+  var calMonth = null;           // first day of the month shown
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function localInput(iso) { if (!iso) return ''; var d = new Date(iso); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function postWhen(p) { return p.scheduled_at || p.published_at || p.created_at; }
+
+  function loadPosts() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/posts').then(function (r) {
+      if (!$('posts') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('posts').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
+      if (composer && composer.clientId === clientId) return renderComposer(d);
+      if (!calMonth) { var t = new Date(); calMonth = new Date(t.getFullYear(), t.getMonth(), 1); }
+      var html = '<div class="card"><div class="card-h"><h3>Posts</h3><div class="row"><span class="small muted">' +
+        (d.mode === 'approve_first' ? (d.approve ? 'Your posts go out directly' : 'Posts need approval before they go out') : 'Posts go out directly') + '</span>' +
+        (d.edit ? '<button class="btn btn-s btn-p" id="ps-new">New post</button>' : '') + '</div></div>';
+      if (!d.pages.length) html += '<div class="card-b"><p class="muted small">Connect the client’s Meta account (a Facebook Page admin) in Connected accounts to post. Instagram posts go to the professional account linked to the Page.</p></div>';
+      html += calendar(d.posts) + '</div>';
+      var waiting = d.posts.filter(function (p) { return ['draft', 'waiting_approval', 'scheduled', 'failed', 'rejected', 'partly_published'].indexOf(p.status) >= 0; });
+      var recent = d.posts.filter(function (p) { return p.status === 'published'; }).slice(0, 10);
+      html += postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      $('posts').innerHTML = html;
+      wirePosts(d, clientId);
+    });
+  }
+  function calendar(list) {
+    var y = calMonth.getFullYear(), mo = calMonth.getMonth(), first = new Date(y, mo, 1), days = new Date(y, mo + 1, 0).getDate();
+    var lead = (first.getDay() + 6) % 7, cells = '', today = new Date().toDateString();
+    for (var i = 0; i < lead; i++) cells += '<div class="cal-d cal-x"></div>';
+    for (var dd = 1; dd <= days; dd++) {
+      var day = new Date(y, mo, dd), items = list.filter(function (p) { return new Date(postWhen(p)).toDateString() === day.toDateString() && p.status !== 'draft'; });
+      cells += '<div class="cal-d' + (day.toDateString() === today ? ' cal-today' : '') + '"><span class="cal-n">' + dd + '</span>' + items.slice(0, 3).map(function (p) {
+        var st = POST_STATUS[p.status] || ['', ''];
+        return '<button class="cal-p ' + st[1] + '" data-post="' + p.id + '" title="' + esc(st[0]) + '">' + esc(new Date(postWhen(p)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + ' ' + esc((p.message || 'Image post').slice(0, 24)) + '</button>';
+      }).join('') + (items.length > 3 ? '<span class="small muted">+' + (items.length - 3) + ' more</span>' : '') + '</div>';
+    }
+    return '<div class="card-b"><div class="row cal-nav"><button class="btn btn-s" id="cal-prev" aria-label="Previous month">‹</button><b>' +
+      esc(first.toLocaleDateString([], { month: 'long', year: 'numeric' })) + '</b><button class="btn btn-s" id="cal-next" aria-label="Next month">›</button></div>' +
+      '<div class="cal">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(function (w) { return '<div class="cal-h">' + w + '</div>'; }).join('') + cells + '</div></div>';
+  }
+  function postList(title, list, d) {
+    if (!list.length) return '';
+    return '<div class="card"><div class="card-h"><h3>' + esc(title) + '</h3></div><div class="tw"><table><thead><tr><th>Post</th><th>Where</th><th>When</th><th>Status</th><th></th></tr></thead><tbody>' +
+      list.map(function (p) {
+        var st = POST_STATUS[p.status] || [p.status, ''], acts = '';
+        if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
+        if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
+        if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
+        var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
+          return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(n) + '</a>' : x.error ? '<span class="err small">' + esc(n) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
+        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + '</td><td>' + esc(p.networks.join(', ')) + '</td>' +
+          '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
+      }).join('') + '</tbody></table></div></div>';
+  }
+  function wirePosts(d, clientId) {
+    var nav = function (n) { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + n, 1); loadPosts(); };
+    if ($('cal-prev')) $('cal-prev').addEventListener('click', function () { nav(-1); });
+    if ($('cal-next')) $('cal-next').addEventListener('click', function () { nav(1); });
+    var open = function (p) { composer = { clientId: clientId, p: p }; renderComposer(d); };
+    if ($('ps-new')) $('ps-new').addEventListener('click', function () {
+      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: ['facebook'], message: '', link_url: '', image_url: '', scheduled_at: '' });
+    });
+    $('posts').querySelectorAll('[data-post]').forEach(function (b) { b.addEventListener('click', function () {
+      var p = d.posts.find(function (x) { return x.id === b.dataset.post; });
+      if (p && d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) open(Object.assign({}, p));
+      else if (p) toast((POST_STATUS[p.status] || [p.status])[0] + ': ' + (p.message || 'image post').slice(0, 80));
+    }); });
+    $('posts').querySelectorAll('[data-ps]').forEach(function (b) { b.addEventListener('click', function () {
+      var act = b.dataset.ps; b.disabled = true;
+      api('POST', '/api/posts/' + b.dataset.id + '/' + act, {}).then(function (x) {
+        var st = x.data.post ? x.data.post.status : '';
+        toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' : act === 'reject' ? 'Rejected' : act === 'unschedule' ? 'Back to drafts' :
+          st === 'scheduled' ? 'Scheduled' : st === 'published' ? 'Published' : st === 'partly_published' ? 'Published on some networks; see the error' : 'Didn’t publish; see the error');
+        loadPosts();
+      });
+    }); });
+  }
+  function renderComposer(d) {
+    var p = composer.p, has = function (n) { return p.networks.indexOf(n) >= 0; };
+    $('posts').innerHTML = '<div class="card"><div class="card-h"><h3>' + (p.id ? 'Edit post' : 'New post') + '</h3><button class="btn btn-s" id="pc-close">Close</button></div>' +
+      '<form id="pc" class="card-b" novalidate>' +
+      (d.pages.length ? '<div class="field"><label for="pc-page">Post as</label><select id="pc-page"><option value="">Choose a Page</option>' + d.pages.map(function (x) {
+        return '<option value="' + esc(x.id) + '"' + (x.id === p.page_id ? ' selected' : '') + '>' + esc(x.label) + '</option>'; }).join('') + '</select></div>'
+        : '<p class="err">Connect the client’s Meta account in Connected accounts first.</p>') +
+      '<fieldset class="field nets"><legend class="small"><b>Where</b></legend><label class="row small"><input type="checkbox" id="pc-fb"' + (has('facebook') ? ' checked' : '') + '> Facebook Page</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label></fieldset>' +
+      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span></div>' +
+      '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
+      '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
+        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden></div>' +
+        '<img id="pc-thumb" class="thumb" alt="" hidden></div>' +
+      '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
+      '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
+    var thumb = function () { var u = $('pc-img').value, t = $('pc-thumb'); var same = u.indexOf(location.origin + '/media/') === 0; t.hidden = !same; if (same) t.src = u; };
+    var label = function () { var v = $('pc-at').value; $('pc-go').textContent = v && new Date(v).getTime() > Date.now() ? 'Schedule' : 'Post now'; $('pc-count').textContent = $('pc-msg').value.length + ' / 2,200'; };
+    thumb(); label();
+    $('pc-img').addEventListener('input', thumb); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label);
+    $('pc-close').addEventListener('click', function () { composer = null; loadPosts(); });
+    $('pc-file').addEventListener('change', function () {
+      var f = this.files[0]; if (!f) return;
+      if (f.size > 8 * 1024 * 1024) { $('pc-err').textContent = 'Images can be up to 8 MB'; return; }
+      var rd = new FileReader();
+      rd.onload = function () {
+        $('pc-err').textContent = 'Uploading…';
+        api('POST', '/api/clients/' + composer.clientId + '/media', { data: rd.result, name: f.name }).then(function (r) {
+          if (r.status !== 200) { $('pc-err').textContent = r.data.error; return; }
+          $('pc-err').textContent = ''; $('pc-img').value = r.data.url; thumb();
+        });
+      };
+      rd.readAsDataURL(f);
+    });
+    function collect() {
+      p.page_id = $('pc-page') ? $('pc-page').value : '';
+      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram'].filter(Boolean);
+      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim();
+      var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
+    }
+    function save() {
+      collect();
+      if (!p.networks.length) { $('pc-err').textContent = 'Choose Facebook, Instagram or both'; return Promise.resolve(null); }
+      return api('POST', '/api/clients/' + composer.clientId + '/posts', p).then(function (r) {
+        if (r.status !== 200) { $('pc-err').textContent = r.data.error; return null; }
+        p.id = r.data.id; return r.data;
+      });
+    }
+    $('pc-save').addEventListener('click', function () { save().then(function (x) { if (x) { toast('Draft saved'); composer = null; loadPosts(); } }); });
+    $('pc').addEventListener('submit', function (e) {
+      e.preventDefault();
+      save().then(function (x) {
+        if (!x) return;
+        $('pc-go').disabled = true;
+        api('POST', '/api/posts/' + x.id + '/submit', {}).then(function (r) {
+          $('pc-go').disabled = false;
+          if (r.status !== 200) { $('pc-err').textContent = r.data.error; return; }
+          var st = r.data.post.status;
+          if (st === 'failed') { $('pc-err').textContent = Object.keys(r.data.post.results).map(function (n) { return n + ': ' + r.data.post.results[n].error; }).join(' · '); return; }
+          toast(r.data.waiting ? 'Sent for approval' : st === 'scheduled' ? 'Scheduled' : st === 'published' ? 'Published' : 'Published on some networks; see the error');
+          composer = null; loadPosts();
         });
       });
     });

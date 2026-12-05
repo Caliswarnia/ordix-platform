@@ -18,6 +18,7 @@ import type { CrawlOptions } from './crawl.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
 import { createPaidMedia } from './paidmedia.ts';
+import { createSocial } from './social.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -44,6 +45,8 @@ export interface AppOptions {
   aiEngines?: Engines;                                    // answer-engine APIs (tests pass a fake)
   aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
   crawl?: CrawlOptions;                                   // crawler settings (tests pass a fake fetch)
+  mediaDir?: string;                                      // uploaded images (served at /media/<name>)
+  socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
   opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
 }
 
@@ -62,7 +65,13 @@ export function createAppServer(o: AppOptions): Server {
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops, paid });
+  const social = createSocial({ db: o.db, connections, meta: metaApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  if (o.socialSchedule) {
+    // Scheduled posts: look every minute for posts that are due.
+    const tick = () => { social.runDue().catch(e => console.error(e)); };
+    setInterval(tick, 60_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops, paid, social });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -76,6 +85,14 @@ export function createAppServer(o: AppOptions): Server {
     try {
       const f = files.get(path);
       if (f && req.method === 'GET') { res.writeHead(200, { 'content-type': f.type, 'cache-control': 'no-cache' }); res.end(f.body); return; }
+      // Uploaded images, public so Facebook and Instagram can fetch them (random 128-bit names).
+      const md = path.match(/^\/media\/([^/]+)$/);
+      if (md && req.method === 'GET') {
+        const file = social.media(md[1]);
+        if (!file) return send(404, { error: 'Not found' });
+        res.writeHead(200, { 'content-type': file.type, 'cache-control': 'public, max-age=31536000, immutable', 'content-security-policy': "default-src 'none'" });
+        res.end(file.body); return;
+      }
       if (await auth.handle(req, res, path)) return;
       // The provider sends the browser back to /oauth/<provider>/callback (a page that needs no session, because
       // SameSite=Strict cookies aren't sent on that cross-site return); its script then posts here, same-site.
@@ -120,6 +137,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET } : undefined;
   const metaApp = process.env.META_APP_ID && process.env.META_APP_SECRET
     ? { clientId: process.env.META_APP_ID, clientSecret: process.env.META_APP_SECRET } : undefined;
-  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, aiSchedule: process.env.AI_SCHEDULE !== '0' })
+  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
+    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

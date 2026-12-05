@@ -10,6 +10,6 @@ WORKDIR /app
 COPY . .
 RUN mkdir -p /data && chown node:node /data
 USER node
-ENV HOST=0.0.0.0 PORT=8800 SECRETS_FILE=/data/secrets.json TRUST_PROXY=1 SECURE_COOKIES=1
+ENV HOST=0.0.0.0 PORT=8800 SECRETS_FILE=/data/secrets.json MEDIA_DIR=/data/media TRUST_PROXY=1 SECURE_COOKIES=1
 EXPOSE 8800
 CMD ["sh", "-c", "node src/migrate.ts && exec node src/server.ts"]

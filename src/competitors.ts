@@ -92,9 +92,13 @@ export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
       FROM clients c WHERE id = :'c'::uuid;`, { c: clientId });
     if (!c.domain) throw new AuthError(400, 'Add the client’s website first');
     if (!c.rivals.length) throw new AuthError(400, 'Confirm at least one competitor first');
-    const own = await crawlOne(c.agencyId, clientId, c.domain, 'client', actor);
-    const rivals = [];
-    for (const d of c.rivals.slice(0, 8)) rivals.push({ domain: d, pages: await crawlOne(c.agencyId, clientId, d, 'competitor', actor) });
+    // Sites are crawled side by side; politeness (robots.txt, 1 second between requests) is per site, so each
+    // site still sees one request a second. About 40 seconds for a full run instead of minutes.
+    const [own, ...rivalPages] = await Promise.all([
+      crawlOne(c.agencyId, clientId, c.domain, 'client', actor),
+      ...c.rivals.slice(0, 8).map(d => crawlOne(c.agencyId, clientId, d, 'competitor', actor)),
+    ]);
+    const rivals = c.rivals.slice(0, 8).map((d, i) => ({ domain: d, pages: rivalPages[i] }));
     if (!own.length) return 0;
     const props = propose({ domain: c.domain, name: c.name, pages: own }, rivals.filter(r => r.pages.length));
     if (!props.length) return 0;

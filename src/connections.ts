@@ -92,7 +92,7 @@ export function createConnections(o: ConnectionsConfig) {
     try {
       connectionId = q<string>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
         INSERT INTO connections (agency_id, client_id, provider, account_email, scopes, token_ref, via_agency_app, connected_by, token_expires_at)
-          VALUES (:'a'::uuid, :'c'::uuid, :'p', nullif(:'email', ''), string_to_array(nullif(:'scopes', ''), ' '), :'ref', :'via'::boolean, :'actor', nullif(:'exp', '')::timestamptz)
+          VALUES (:'a'::uuid, :'c'::uuid, :'p', nullif(:'email', ''), coalesce(string_to_array(nullif(:'scopes', ''), ' '), '{}'), :'ref', :'via'::boolean, :'actor', nullif(:'exp', '')::timestamptz)
           RETURNING to_json(id); COMMIT;`,
         { actor: signedIn.email, a: s.agencyId, c: s.clientId, p, email: email ?? '', scopes: scopes.join(' '), ref: tokenRef, via: String(app.viaAgency), exp: expiresAt ?? '' });
     } catch (e) { o.secrets.delete(tokenRef); throw e; }

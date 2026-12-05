@@ -24,6 +24,12 @@
 //   POST /api/paid/:id/pause              always at once                                 ads: edit
 //   POST /api/paid/:id/approve|reject     the waiting live action                        ads: approve
 //   POST /api/agency/live-actions         { mode: immediate | approve_first }            owner
+//   GET  /api/clients/:id/posts           social posts, Pages and the live-action mode   social: view
+//   POST /api/clients/:id/posts           { id?, page_id, networks, message, link_url, image_url, scheduled_at }  social: edit
+//   POST /api/posts/:id/submit            publish now or schedule (approve_first: waits)  social: edit
+//   POST /api/posts/:id/unschedule        back to a draft                                 social: edit
+//   POST /api/posts/:id/approve|reject                                                    social: approve
+//   POST /api/clients/:id/media           { data: data:image/...;base64, name } -> { url }  social or ads: edit
 //   GET  /api/clients/:id/social          Facebook Page followers and recent posts       social: view
 //   GET  /api/clients/:id/ai              AI search: questions, trend, gaps              ai: view
 //   POST /api/clients/:id/ai/profile      industry, services, locations                  ai: edit
@@ -56,6 +62,7 @@ import type { Competitors } from './competitors.ts';
 import type { Backlinks, Kind } from './backlinks.ts';
 import type { Ops } from './ops.ts';
 import type { PaidMedia } from './paidmedia.ts';
+import type { Social } from './social.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -75,7 +82,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -195,6 +202,13 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
 
     if (method === 'POST' && path === '/api/agency/live-actions') { o.paid.setMode(m, str(await body(req), 'mode')); return { ok: true }; }
+    if (parts[1] === 'posts' && UUID.test(parts[2] ?? '') && parts.length === 4 && method === 'POST') {
+      const id = parts[2];
+      if (parts[3] === 'submit') return o.social.submit(m, id);
+      if (parts[3] === 'unschedule') return { post: o.social.unschedule(m, id) };
+      if (parts[3] === 'approve' || parts[3] === 'reject') return { post: await o.social.decide(m, id, parts[3] === 'approve') };
+      throw new AuthError(404, 'Not found');
+    }
     if (parts[1] === 'paid' && UUID.test(parts[2] ?? '') && parts.length === 4 && method === 'POST') {
       const b = await body(req), id = parts[2];
       if (parts[3] === 'launch' || parts[3] === 'resume') return o.paid.live(m, id, parts[3]);
@@ -240,6 +254,15 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'posts' && parts.length === 4) {
+        const b = await body(req);
+        return o.social.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);
+      }
+      if (method === 'POST' && parts[3] === 'media' && parts.length === 4) {
+        const b = await body(req, 12e6);
+        return o.social.upload(m, clientId, typeof b.data === 'string' ? b.data : '', str(b, 'name'));
+      }
       if (method === 'POST' && parts[3] === 'paid' && parts.length === 4) {
         const b = await body(req);
         return o.paid.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);

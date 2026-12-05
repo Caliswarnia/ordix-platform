@@ -1,0 +1,185 @@
+// Social posting against a simulated Meta: publish now to Facebook and Instagram (Page token per request,
+// Instagram container then publish with a retry), schedule and the due-post run, approve-first, one network
+// failing, back to draft, image uploads served at /media, isolation and audit.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAppServer } from '../src/server.ts';
+import { LocalEncryptedStore } from '../src/secrets.ts';
+import { createAgency } from '../src/access.ts';
+import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
+import { createMeta } from '../src/meta.ts';
+import { createGoogle, type FetchFn } from '../src/google.ts';
+import { createSocial } from '../src/social.ts';
+import { createConnections } from '../src/connections.ts';
+import { query } from '../src/db.ts';
+import { freshDb, psql } from './helpers.ts';
+
+const { cfg, drop } = freshDb('social');
+let server: Server, base = '';
+const posts: { path: string; body: URLSearchParams }[] = [];
+let igNotReadyOnce = true;
+
+const fakeMeta: FetchFn = async (url, init) => {
+  const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
+  const u = new URL(url), p = u.pathname.replace(/^\/v\d+\.\d+\//, ''), q = u.searchParams;
+  if (init?.method === 'POST') {
+    const body = new URLSearchParams(init.body ?? ''); posts.push({ path: p, body });
+    const tok = body.get('access_token');
+    if (p === '222/feed' || p === '222/photos' || p === '333/feed' || p === '333/photos')
+      return tok === `page-token-${p.slice(0, 3)}` ? json(200, p.endsWith('photos') ? { id: 'photo-1', post_id: `${p.slice(0, 3)}_9001` } : { id: `${p.slice(0, 3)}_9002` }) : json(400, { error: { code: 190 } });
+    if (p === 'ig-777/media') return json(200, { id: 'container-1' });
+    if (p === 'ig-777/media_publish') {
+      if (igNotReadyOnce) { igNotReadyOnce = false; return json(400, { error: { code: 9007, message: 'Media ID is not available' } }); }
+      return json(200, { id: 'ig-media-1' });
+    }
+    return json(404, { error: { message: 'unknown' } });
+  }
+  if (p === 'oauth/access_token' && q.get('code')) return json(200, { access_token: 'short-token' });
+  if (p === 'oauth/access_token') return json(200, { access_token: 'long-token', expires_in: 60 * 86400 });
+  if (p === 'me') return json(200, { id: '1', name: 'Lena Ruiz', email: 'lena@echelon.example' });
+  if (p === 'me/permissions') return json(200, { data: [] });
+  if (p === 'me/adaccounts') return json(200, { data: [] });
+  if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Echelon Staffing Solutions', access_token: 'page-token-222' }, { id: '333', name: 'Echelon Careers', access_token: 'page-token-333' }] });
+  if (p === '222') return json(200, { instagram_business_account: { id: 'ig-777' } });
+  if (p === '333') return json(200, {});
+  if (p === 'ig-media-1') return json(200, { permalink: 'https://www.instagram.com/p/abc/' });
+  return json(404, { error: { message: 'unknown' } });
+};
+
+function client() {
+  let cookie = '';
+  return async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'ordix', cookie }, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, data: (r.headers.get('content-type') ?? '').includes('json') ? await r.json() as any : await r.text() };
+  };
+}
+const personId = (email: string) => query<string>(cfg, `SELECT to_json(id) FROM people WHERE email = '${email}';`);
+async function onboard(email: string) {
+  const temp = issueTemporaryPassword(cfg, personId(email), { resetMfa: false }, 't').temporaryPassword;
+  const call = client();
+  const r = await call('POST', '/auth/sign-in', { email, password: temp });
+  psql(cfg, `UPDATE person_sign_in SET last_totp_step = NULL WHERE person_id = '${personId(email)}';`);
+  await call('POST', '/auth/verify', { challenge: r.data.challenge, code: totp(fromBase32(r.data.secret), Math.floor(Date.now() / 30000)) });
+  await call('POST', '/auth/password', { current: temp, next: `${email}-passphrase` });
+  return call;
+}
+
+const secrets = new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'c'.repeat(64));
+const mediaDir = mkdtempSync(join(tmpdir(), 'ordix-media-'));
+const meta = createMeta({ fetchFn: fakeMeta, version: 'v25.0', sleep: async () => {} });
+let owner: ReturnType<typeof client>, buyer: ReturnType<typeof client>, other: ReturnType<typeof client>;
+let echelon = '';
+const later = () => new Date(Date.now() + 3 * 86400000).toISOString();
+const PNG = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
+
+before(async () => {
+  createAgency(cfg, { name: 'Ordix', slug: 'ordix', ownerEmail: 'owner@ordix.example', ownerName: 'Pat Owner' }, 't');
+  createAgency(cfg, { name: 'Copperline Marketing', slug: 'copperline', ownerEmail: 'kim@copperline.example', ownerName: 'Kim Lee' }, 't');
+  server = createAppServer({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta, mediaDir,
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  owner = await onboard('owner@ordix.example');
+  other = await onboard('kim@copperline.example');
+  echelon = (await owner('POST', '/api/clients', { name: 'Echelon Staffing Solutions', domain: 'echelonstaffingsolutions.com' })).data.id;
+  await owner('POST', '/api/team', { fullName: 'Max Buyer', email: 'max@ordix.example', template: 'media_buyer' });   // social: edit, not approve
+  buyer = await onboard('max@ordix.example');
+  const start = await owner('POST', `/api/clients/${echelon}/connections/meta`, {});
+  const fin = await owner('POST', '/oauth/meta/finish', { query: `?state=${new URL(start.data.url).searchParams.get('state')}&code=good` });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data) + JSON.stringify(start.data));
+});
+after(() => { server.close(); drop(); });
+
+test('the posting screen lists the client’s Pages; another agency can’t open it', async () => {
+  const r = await owner('GET', `/api/clients/${echelon}/posts`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.mode, 'immediate');
+  assert.deepEqual(r.data.pages.map((p: { id: string }) => p.id).sort(), ['222', '333']);
+  assert.equal((await other('GET', `/api/clients/${echelon}/posts`)).status, 403);
+});
+
+test('images upload as JPEG or PNG only and are served publicly at a random address', async () => {
+  const up = await buyer('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'hiring.png' });
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  assert.match(up.data.url, /^https:\/\/app\.ordixit\.com\/media\/[0-9a-f]{32}\.png$/);
+  const r = await fetch(base + new URL(up.data.url).pathname);            // no session: Meta fetches it
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'image/png');
+  assert.equal(Buffer.from(await r.arrayBuffer()).length, 11);
+  assert.equal((await fetch(`${base}/media/${'0'.repeat(32)}.png`)).status, 404);
+  assert.equal((await fetch(`${base}/media/..%2Fs.json`)).status, 404);
+  assert.match((await buyer('POST', `/api/clients/${echelon}/media`, { data: 'data:image/png;base64,' + Buffer.from('<svg/>').toString('base64') })).data.error, /isn.t a JPEG or PNG/);
+  assert.equal((await other('POST', `/api/clients/${echelon}/media`, { data: PNG })).status, 403, 'not for another agency’s client');
+});
+
+test('publishing now goes to Facebook and Instagram as the Page; Instagram is retried while the image is processed', async () => {
+  const bad = await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['instagram'], message: 'Hi', link_url: 'http://x.example' });
+  assert.match(bad.data.error, /https/);
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], message: 'We’re hiring forklift drivers in Phoenix.',
+    link_url: 'https://echelonstaffingsolutions.com/jobs' })).data;
+  assert.equal(d.status, 'draft');
+  assert.match((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.error, /Instagram posts need an image/);
+  await buyer('POST', `/api/clients/${echelon}/posts`, { ...d, image_url: 'https://app.ordixit.com/media/a.jpg' });
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.deepEqual(r.data.post.results.facebook, { id: '222_9001', url: 'https://www.facebook.com/222_9001' });
+  assert.deepEqual(r.data.post.results.instagram, { id: 'ig-media-1', url: 'https://www.instagram.com/p/abc/' });
+  const photo = posts.find(x => x.path === '222/photos')!.body;
+  assert.equal(photo.get('access_token'), 'page-token-222', 'posted with the Page’s own token');
+  assert.match(photo.get('caption')!, /hiring forklift drivers[\s\S]*\/jobs/);
+  assert.equal(posts.filter(x => x.path === 'ig-777/media_publish').length, 2, 'retried once while not ready');
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { ...d, id: d.id, message: 'edit' })).data.error, /Only drafts/);
+});
+
+test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {
+  const d = (await owner('POST', `/api/clients/${echelon}/posts`, { page_id: '333', networks: ['facebook', 'instagram'], message: 'Careers fair Saturday',
+    image_url: 'https://app.ordixit.com/media/b.jpg' })).data;
+  const r = await owner('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'partly_published');
+  assert.ok(r.data.post.results.facebook.id);
+  assert.match(r.data.post.results.instagram.error, /no linked Instagram/);
+});
+
+test('scheduled posts wait, then the due run publishes them as the scheduler; they can go back to drafts', async () => {
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Open interviews Monday', scheduled_at: later() })).data;
+  const s = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(s.data.post.status, 'scheduled');
+  const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' }), meta, mediaDir, publicUrl: 'https://app.ordixit.com' });
+  assert.equal(await social.runDue(), 0, 'not due yet');
+  psql(cfg, `UPDATE social_posts SET scheduled_at = now() - interval '1 minute' WHERE id = '${d.id}';`);
+  assert.equal(await social.runDue(), 1);
+  assert.equal(await social.runDue(), 0, 'never published twice');
+  const row = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((p: { id: string }) => p.id === d.id);
+  assert.equal(row.status, 'published');
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_posts' AND actor = 'system:scheduler';`) >= 1);
+
+  const e = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Later', scheduled_at: later() })).data;
+  await buyer('POST', `/api/posts/${e.id}/submit`, {});
+  assert.equal((await buyer('POST', `/api/posts/${e.id}/unschedule`, {})).data.post.status, 'draft');
+});
+
+test('approve first: posts from someone without approve access wait; an approver publishes or rejects', async () => {
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Shift bonus this week' })).data;
+  const before = posts.length;
+  const w = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(w.data.waiting, true);
+  assert.equal(posts.length, before, 'nothing reaches Meta before approval');
+  assert.equal((await buyer('POST', `/api/posts/${d.id}/approve`, {})).status, 403);
+  assert.equal((await owner('POST', `/api/posts/${d.id}/approve`, {})).data.post.status, 'published');
+
+  const x = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Off-brand' })).data;
+  await buyer('POST', `/api/posts/${x.id}/submit`, {});
+  assert.equal((await owner('POST', `/api/posts/${x.id}/reject`, {})).data.post.status, 'rejected');
+  await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+  assert.throws(() => psql(cfg, `DELETE FROM social_posts WHERE id = '${x.id}';`), 'posts are never deleted');
+  assert.equal((await other('POST', `/api/posts/${x.id}/submit`, {})).status, 404);
+});

@@ -131,6 +131,24 @@ tr:last-child td { border-bottom: 0; }
 .summary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: 14px; }
 .summary dt { color: var(--muted); }
 .summary dd { margin: 0; }
+/* Social posts: content calendar and composer */
+.cal-nav { justify-content: space-between; max-width: 320px; }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-h { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 4px 6px; }
+.cal-d { min-height: 86px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 5px; display: grid; gap: 3px; align-content: start; background: var(--surface); min-width: 0; }
+.cal-x { border-color: transparent; background: transparent; }
+.cal-today { border-color: var(--accent); }
+.cal-n { font-size: 12px; color: var(--muted); }
+.cal-p { border: 0; border-radius: 5px; padding: 2px 5px; font-size: 11px; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--surface-2); color: var(--ink); }
+.cal-p.p-good { background: var(--good-soft); color: var(--good); } .cal-p.p-info { background: var(--info-soft); color: var(--info); }
+.cal-p.p-warn { background: var(--warn-soft); color: var(--warn); } .cal-p.p-bad { background: var(--bad-soft); color: var(--bad); }
+@media (max-width: 640px) { .cal-d { min-height: 54px; } .cal-p { font-size: 0; padding: 4px; } }
+.post-txt { max-width: 420px; white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.nets { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.nets label { flex-wrap: nowrap; }
+.field .nets input[type="checkbox"], .nets input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); }
+.thumb { max-width: 220px; max-height: 220px; border-radius: 8px; border: 1px solid var(--line); margin-top: 6px; object-fit: cover; }
+.thumb[hidden] { display: none; }
 .empty { padding: 28px; text-align: center; color: var(--muted); display: grid; gap: 8px; justify-items: center; }
 .empty b { color: var(--ink); font-size: 16px; }
 .notice { border: 1px solid var(--line); border-left: 4px solid var(--accent); background: var(--surface); border-radius: 10px; padding: 14px 16px; display: grid; gap: 8px; }

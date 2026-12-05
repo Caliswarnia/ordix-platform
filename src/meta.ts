@@ -2,14 +2,15 @@
 // Every network call goes through `fetchFn`, so tests run against a simulated Meta.
 //
 // Permissions: ads_read and page listing for the dashboards, plus ads_management and pages_manage_ads so the
-// paid media builder can create, launch, pause and change campaigns (owner decision 2026-12-05). Set META_WRITE=0
+// paid media builder can create, launch, pause and change campaigns, plus pages_manage_posts, instagram_basic and
+// instagram_content_publish for social posting (owner decisions 2026-12-05). Set META_WRITE=0
 // to ask for read-only permissions again. Ordix asks only for what it uses; never business_management.
 // Meta has no refresh token: the short-lived token is exchanged for a long-lived one (about 60 days),
 // after which the person reconnects. Version: Marketing API v25.0 (released 2026-02-18); set META_API_VERSION to move.
 import type { FetchFn } from './google.ts';
 
 const READ_SCOPES = ['email', 'ads_read', 'pages_show_list', 'pages_read_engagement'];
-const WRITE_SCOPES = ['ads_management', 'pages_manage_ads'];
+const WRITE_SCOPES = ['ads_management', 'pages_manage_ads', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'];
 export const META_SCOPES = process.env.META_WRITE === '0' ? READ_SCOPES : [...READ_SCOPES, ...WRITE_SCOPES];
 export const META_VERSION = process.env.META_API_VERSION ?? 'v25.0';
 
@@ -31,7 +32,8 @@ function actionTotal(list: { action_type: string; value: string }[] | undefined,
 const LEAD_TYPES = ['lead', 'onsite_conversion.lead_grouped', 'offsite_conversion.fb_pixel_lead'];
 const PURCHASE_TYPES = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
 
-export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
+export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms: number) => Promise<void> } = {}) {
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const f: FetchFn = o.fetchFn ?? ((url, init) => fetch(url, init) as unknown as ReturnType<FetchFn>);
   const v = o.version ?? META_VERSION;
   const graph = (path: string, params: Record<string, string>) => `https://graph.facebook.com/${v}/${path}?${new URLSearchParams(params)}`;
@@ -58,10 +60,18 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
       if (code === 190 || r.status === 401) throw new MetaError(401, 'Meta sign-in expired. Reconnect the account.', true);
       if (code === 200 || code === 10 || code === 294) throw new MetaError(403, 'This Meta login can’t manage ads here. Reconnect it and allow ad management, or check its role on the ad account and Page.', true);
       if (code === 4 || code === 17 || code === 80004) throw new MetaError(429, 'Meta is limiting requests right now. Try again in a few minutes.');
+      if (code === 9007) throw new MetaError(409, 'Instagram media not ready (9007)');
       const msg = d?.error?.error_user_msg || d?.error?.message;
       throw new MetaError(400, msg ? `Meta: ${String(msg).slice(0, 300)}` : `Meta returned an error (${r.status})`);
     }
     return d;
+  }
+  /** The Page's own token, for this request only (never stored). */
+  async function pageToken(token: string, pageId: string): Promise<string> {
+    const pages = await all('me/accounts', token, { fields: 'id,access_token' });
+    const page = pages.find((x: { id: string }) => x.id === pageId);
+    if (!page?.access_token) throw new MetaError(403, 'This Meta login no longer manages that Page. Reconnect with a Page admin.');
+    return page.access_token as string;
   }
   async function all(path: string, token: string, params: Record<string, string>) {
     const out: any[] = [];
@@ -100,6 +110,34 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string } = {}) {
     async pages(token: string): Promise<{ id: string; label: string }[]> {
       const rows = await all('me/accounts', token, { fields: 'id,name' });   // page tokens are not requested or kept
       return rows.map((p: { id: string; name: string }) => ({ id: p.id, label: p.name }));
+    },
+    /** Publishes to a Facebook Page as the Page (its token is fetched for this request and never stored).
+     *  With an image it's a photo post (the link goes in the text); otherwise a text or link post. */
+    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string }) {
+      const pt = await pageToken(token, pageId);
+      const d = p.image
+        ? await post(`${pageId}/photos`, pt, { url: p.image, caption: [p.message, p.link].filter(Boolean).join('\n\n') })
+        : await post(`${pageId}/feed`, pt, { message: p.message, ...(p.link ? { link: p.link } : {}) });
+      const id = String(d.post_id ?? d.id);
+      return { id, url: `https://www.facebook.com/${id}` };
+    },
+    /** Publishes an image post to the Instagram professional account linked to the Page: a media container,
+     *  then media_publish (retried briefly while Instagram is still fetching the image). */
+    async publishToInstagram(token: string, pageId: string, p: { caption: string; image: string }) {
+      const pt = await pageToken(token, pageId);
+      const ig = (await get(pageId, pt, { fields: 'instagram_business_account' })).instagram_business_account?.id;
+      if (!ig) throw new MetaError(409, 'This Page has no linked Instagram professional account. Link one in the Page’s settings, then reconnect Meta.');
+      const container = String((await post(`${ig}/media`, pt, { image_url: p.image, caption: p.caption })).id);
+      for (let i = 0; ; i++) {
+        try {
+          const id = String((await post(`${ig}/media_publish`, pt, { creation_id: container })).id);
+          const link = await get(id, pt, { fields: 'permalink' }).catch(() => ({}));
+          return { id, url: (link.permalink as string | undefined) ?? '' };
+        } catch (e) {
+          if (i >= 4 || !(e instanceof MetaError) || !/not ready|9007|being processed/i.test(e.message)) throw e;
+          await sleep(3000);
+        }
+      }
     },
     /** A Page's followers and recent posts with reactions, comments and shares. The Page token is
      *  fetched for this request only and never stored. */
