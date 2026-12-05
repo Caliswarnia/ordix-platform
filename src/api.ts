@@ -24,6 +24,9 @@
 //   POST /api/paid/:id/pause              always at once                                 ads: edit
 //   POST /api/paid/:id/approve|reject     the waiting live action                        ads: approve
 //   POST /api/agency/live-actions         { mode: immediate | approve_first }            owner
+//   GET  /api/assistant                   whether the assistant has a key; whether you're the owner
+//   POST /api/assistant/key               { key } the agency's Anthropic API key           owner
+//   POST /api/assistant/chat              { messages: [{ role, text }], clientId?, page? } -> { answer }   (reads as you)
 //   GET  /api/clients/:id/site            site health: score history, latest audit, fix queue   site: view
 //   POST /api/clients/:id/site/audit      audit now (background, once an hour)           site: edit
 //   POST /api/site-fixes/:id              { status: approved | rejected | done }         site: approve (done: edit)
@@ -67,6 +70,7 @@ import type { Ops } from './ops.ts';
 import type { PaidMedia } from './paidmedia.ts';
 import type { Social } from './social.ts';
 import type { SiteHealth } from './sitehealth.ts';
+import type { Assistant } from './assistant.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -86,7 +90,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -206,6 +210,15 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
 
     if (method === 'POST' && path === '/api/agency/live-actions') { o.paid.setMode(m, str(await body(req), 'mode')); return { ok: true }; }
+    if (parts[1] === 'assistant') {
+      if (method === 'GET' && parts.length === 2) return o.assistant.status(m);
+      if (method === 'POST' && parts[2] === 'key' && parts.length === 3) { o.assistant.saveKey(m, str(await body(req), 'key', 300)); return { ok: true }; }
+      if (method === 'POST' && parts[2] === 'chat' && parts.length === 3) {
+        const b = await body(req, 2e5);
+        return o.assistant.chat(m, Array.isArray(b.messages) ? b.messages as { role: string; text: string }[] : [], { clientId: str(b, 'clientId', 40) || undefined, page: str(b, 'page', 40) || undefined });
+      }
+      throw new AuthError(404, 'Not found');
+    }
     if (parts[1] === 'site-fixes' && UUID.test(parts[2] ?? '') && parts.length === 3 && method === 'POST') {
       const st = str(await body(req), 'status');
       if (st !== 'approved' && st !== 'rejected' && st !== 'done') throw new AuthError(400, 'Choose approved, rejected or done');

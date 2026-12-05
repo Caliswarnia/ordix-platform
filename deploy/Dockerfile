@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && apt-get update && apt-get install -y --no-install-recommends postgresql-client-16 \
  && apt-get purge -y curl gnupg && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+# The Anthropic SDK (the assistant) is the one npm dependency; install exactly what package-lock.json lists.
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-fund --no-audit
 COPY . .
 RUN mkdir -p /data && chown node:node /data
 USER node

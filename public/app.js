@@ -166,10 +166,12 @@
     var initials = (S.person.fullName || S.person.email || '?').trim().split(/\s+/).map(function (p) { return p.charAt(0); }).slice(0, 2).join('').toUpperCase();
     root.innerHTML = '<header class="topbar"><div class="topbar-in"><div class="brand"><span class="brand-mark">' + esc((S.agency.name || 'A').trim().charAt(0).toUpperCase()) +
       '</span><span>' + esc(S.agency.name) + '</span></div><span class="spacer"></span>' +
+      '<button class="ask-btn" id="ask-open" aria-haspopup="dialog" aria-controls="ask"><span class="ask-spark" aria-hidden="true">\u2726</span>Ask Ordix</button>' +
       (isClient ? '' : '<button class="btn btn-s" data-page="overview">Dashboard</button>') +
       '<div class="acct"><button class="acct-btn" id="acct" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">' + esc(initials) + '</button>' +
       '<div class="acct-menu" id="acct-menu" role="menu" hidden>' + menu + '</div></div></div></header>' +
       '<div class="shell"><nav class="rail" aria-label="Sections">' + nav + '</nav><main class="main" id="main">' + inner + '</main></div>';
+    $('ask-open').addEventListener('click', function () { openAsk(); });
     var acct = $('acct'), acctMenu = $('acct-menu');
     function closeMenu() { acctMenu.hidden = true; acct.setAttribute('aria-expanded', 'false'); }
     acct.addEventListener('click', function (e) { e.stopPropagation(); acctMenu.hidden = !acctMenu.hidden; acct.setAttribute('aria-expanded', String(!acctMenu.hidden)); });
@@ -482,6 +484,89 @@
       wireChart();
     });
   }
+  // The assistant: a panel on every page that answers questions from the data this person can see.
+  // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
+  var ask = { open: false, msgs: [], busy: false, status: null };
+  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', reports: 'Reports', accounts: 'Connected accounts' };
+  function askContext() {
+    return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
+      : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', ops: 'Ordix ops' }[route.page] || route.page };
+  }
+  function md(t) {   // a little formatting for answers: bold, bullet lists and line breaks (text is escaped first)
+    return esc(t).split(/\n{2,}/).map(function (para) {
+      var lines = para.split('\n');
+      if (lines.every(function (l) { return /^\s*([-*•]|\d+\.)\s+/.test(l); }))
+        return '<ul>' + lines.map(function (l) { return '<li>' + l.replace(/^\s*([-*•]|\d+\.)\s+/, '') + '</li>'; }).join('') + '</ul>';
+      return '<p>' + lines.join('<br>') + '</p>';
+    }).join('').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  }
+  function askEl() {
+    var el = $('ask');
+    if (el) return el;
+    el = document.createElement('aside');
+    el.id = 'ask'; el.className = 'ask'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Ask Ordix'); el.hidden = true;
+    document.body.appendChild(el);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && ask.open) closeAsk(); });
+    return el;
+  }
+  function openAsk() {
+    ask.open = true; askEl().hidden = false; document.body.classList.add('ask-on');
+    if (!ask.status) api('GET', '/api/assistant').then(function (r) { ask.status = r.data || {}; renderAsk(); });
+    renderAsk();
+  }
+  function closeAsk() { ask.open = false; askEl().hidden = true; document.body.classList.remove('ask-on'); var b = $('ask-open'); if (b) b.focus(); }
+  function renderAsk() {
+    var el = askEl(), st = ask.status, ctx = askContext();
+    var c = ctx.clientId ? (clients.find(function (x) { return x.id === ctx.clientId; }) || {}).name : '';
+    var sugg = c ? ['How is ' + c + '’s search traffic trending?', 'What site fixes are waiting for ' + c + '?', 'Which ' + c + ' posts are scheduled?']
+                 : ['Which client needs attention this week?', 'Summarize paid media across my clients', 'Where are competitors beating us in AI search?'];
+    var body;
+    if (!st) body = '<div class="ask-empty muted">Loading…</div>';
+    else if (!st.ready) body = st.owner
+      ? '<div class="ask-empty"><b>Turn on the assistant</b><p class="small muted">It uses Claude with your agency’s own Anthropic API key, kept in the secret store. Create a key at console.anthropic.com (API keys), then paste it here. Usage is billed to your Anthropic account.</p>' +
+        '<form id="ask-key" class="field"><input id="ask-key-v" type="password" autocomplete="off" placeholder="sk-ant-…" aria-label="Anthropic API key"><p class="err" id="ask-key-err"></p><button class="btn btn-p" type="submit">Save key</button></form></div>'
+      : '<div class="ask-empty"><b>Not turned on yet</b><p class="small muted">Ask your agency owner to add an Anthropic API key in this panel.</p></div>';
+    else body = '<div class="ask-log" id="ask-log" aria-live="polite">' + (ask.msgs.length ? ask.msgs.map(function (m) {
+        return '<div class="ask-m ask-' + m.role + (m.error ? ' ask-err' : '') + '">' + (m.role === 'assistant' ? md(m.text) : '<p>' + esc(m.text) + '</p>') + '</div>'; }).join('')
+        : '<div class="ask-hello"><span class="ask-spark big" aria-hidden="true">✦</span><b>Ask anything about your clients</b><p class="small muted">Traffic, ads, posts, site health, AI search, competitors and backlinks, from the data you can see. It reads only; it won’t change anything.</p>' +
+          '<div class="ask-sugg">' + sugg.map(function (q) { return '<button class="ask-chip" data-q="' + esc(q) + '">' + esc(q) + '</button>'; }).join('') + '</div></div>') +
+        (ask.busy ? '<div class="ask-m ask-assistant ask-typing"><span></span><span></span><span></span></div>' : '') + '</div>' +
+        '<form class="ask-in" id="ask-form"><textarea id="ask-q" rows="2" placeholder="Ask about ' + esc(c || 'your clients') + '…" aria-label="Your question"' + (ask.busy ? ' disabled' : '') + '></textarea>' +
+        '<button class="btn btn-p btn-s" type="submit"' + (ask.busy ? ' disabled' : '') + '>Send</button></form>';
+    el.innerHTML = '<div class="ask-h"><div><b><span class="ask-spark" aria-hidden="true">✦</span> Ask Ordix</b><div class="small muted">' + esc(c ? c + ' · ' + ctx.page : ctx.page || '') + '</div></div>' +
+      '<div class="row">' + (ask.msgs.length ? '<button class="btn btn-s" id="ask-new">New chat</button>' : '') + '<button class="btn btn-s" id="ask-close" aria-label="Close">✕</button></div></div>' + body;
+    $('ask-close').addEventListener('click', closeAsk);
+    if ($('ask-new')) $('ask-new').addEventListener('click', function () { ask.msgs = []; renderAsk(); });
+    if ($('ask-key')) $('ask-key').addEventListener('submit', function (e) {
+      e.preventDefault();
+      api('POST', '/api/assistant/key', { key: $('ask-key-v').value }).then(function (r) {
+        if (r.status !== 200) { $('ask-key-err').textContent = r.data.error; return; }
+        ask.status.ready = true; toast('Assistant turned on'); renderAsk();
+      });
+    });
+    el.querySelectorAll('[data-q]').forEach(function (b) { b.addEventListener('click', function () { send(b.dataset.q); }); });
+    var form = $('ask-form'), qEl = $('ask-q');
+    if (form) {
+      form.addEventListener('submit', function (e) { e.preventDefault(); send(qEl.value); });
+      qEl.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(qEl.value); } });
+      if (!ask.busy) qEl.focus();
+    }
+    var log = $('ask-log'); if (log) log.scrollTop = log.scrollHeight;
+  }
+  function send(text) {
+    text = (text || '').trim();
+    if (!text || ask.busy) return;
+    ask.msgs.push({ role: 'user', text: text }); ask.busy = true; renderAsk();
+    var ctx = askContext();
+    api('POST', '/api/assistant/chat', { messages: ask.msgs.filter(function (m) { return !m.error; }).map(function (m) { return { role: m.role, text: m.text }; }), clientId: ctx.clientId, page: ctx.page })
+      .then(function (r) {
+        ask.busy = false;
+        if (r.status === 200) ask.msgs.push({ role: 'assistant', text: r.data.answer });
+        else { ask.msgs.push({ role: 'assistant', text: r.data.error || 'Something went wrong. Try again.', error: true }); if (r.status === 409) ask.status = null; }
+        if (ask.open) renderAsk();
+      });
+  }
+
   // Site health: score and trend, the latest audit, and the fix queue (approve, then mark done).
   var SEV = { high: ['High', 'p-bad'], medium: ['Medium', 'p-warn'], low: ['Low', ''] };
   var siteTimer = null;

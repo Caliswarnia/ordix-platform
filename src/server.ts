@@ -20,6 +20,7 @@ import { createMeta, type Meta } from './meta.ts';
 import { createPaidMedia } from './paidmedia.ts';
 import { createSocial } from './social.ts';
 import { createSiteHealth } from './sitehealth.ts';
+import { createAssistant } from './assistant.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -49,7 +50,8 @@ export interface AppOptions {
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
   socialSchedule?: boolean;
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)                               // publish scheduled posts when due (off in tests)
-  opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
+  opsFetch?: OpsFetch;
+  assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -79,7 +81,9 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { site.runDue().catch(e => console.error(e)); };
     setTimeout(tick, 5 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks: createBacklinks({ db: o.db }), ops, paid, social, site });
+  const backlinks = createBacklinks({ db: o.db });
+  const assistant = createAssistant({ db: o.db, secrets: o.secrets, connections, ai, competitors, backlinks, paid, social, site, fetchFn: o.assistantFetch });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
