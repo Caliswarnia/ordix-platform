@@ -29,7 +29,7 @@ const files: Record<string, string> = {
   'node_modules/x/index.js': `"${DESC}"`,
 };
 const writes: { method: string; path: string; body: any }[] = [];
-const prs = new Map<number, { state: string; merged_at: string | null; merged_by?: { login: string } }>();
+const prs = new Map<number, { state: string; merged_at: string | null; merged_by?: { login: string }; mergeable?: boolean | null; mergeable_state?: string; head?: { sha: string }; title?: string }>();
 const fakeGitHub = (async (url: string | URL | Request, init?: RequestInit) => {
   const u = new URL(String(url)), method = init?.method ?? 'GET', body = init?.body ? JSON.parse(String(init.body)) : undefined;
   const auth = new Headers(init?.headers as HeadersInit).get('authorization');
@@ -46,7 +46,10 @@ const fakeGitHub = (async (url: string | URL | Request, init?: RequestInit) => {
   if (p.startsWith('/repos/acme/site/git/blobs/sha-')) return json(200, { content: Buffer.from(files[p.slice('/repos/acme/site/git/blobs/sha-'.length)]).toString('base64') });
   if (p === '/repos/acme/site/git/refs' && method === 'POST') return json(201, { ref: body.ref });
   if (p.startsWith('/repos/acme/site/contents/') && method === 'PUT') return json(body.sha ? 200 : 201, { content: {} });
-  if (p === '/repos/acme/site/pulls' && method === 'POST') { const n = prs.size + 7; prs.set(n, { state: 'open', merged_at: null }); return json(201, { number: n, html_url: `https://github.com/acme/site/pull/${n}` }); }
+  if (p === '/repos/acme/site/pulls' && method === 'POST') { const n = prs.size + 7; prs.set(n, { state: 'open', merged_at: null, mergeable: true, mergeable_state: 'clean', head: { sha: `head-${n}` }, title: body.title }); return json(201, { number: n, html_url: `https://github.com/acme/site/pull/${n}` }); }
+  const mg = p.match(/^\/repos\/acme\/site\/pulls\/(\d+)\/merge$/);
+  if (mg && method === 'PUT') { const x = prs.get(Number(mg[1]))!; x.state = 'closed'; x.merged_at = '2026-12-05T12:00:00Z'; x.merged_by = { login: 'ordix-token-owner' }; return json(200, { sha: 'merged-sha', merged: true }); }
+  if (p.startsWith('/repos/acme/site/git/refs/heads/') && method === 'DELETE') return new Response(null, { status: 204 });
   const pr = p.match(/^\/repos\/acme\/site\/pulls\/(\d+)$/);
   if (pr && prs.has(Number(pr[1]))) return json(200, prs.get(Number(pr[1])));
   return json(404, { message: 'Not Found' });
@@ -143,9 +146,9 @@ test('one pull request on a new branch with the exact edits; the rest are listed
   assert.ok(!puts.some(w => w.path.includes('node_modules')), 'dependency folders aren’t searched');
   const pull = writes.find(w => w.path === '/repos/acme/site/pulls')!.body;
   assert.equal(pull.base, 'main');
-  assert.match(pull.body, /Ordix never merges/);
+  assert.match(pull.body, /merge here or from Ordix/);
   assert.match(pull.body, /Not included[\s\S]*appears in 2 places/);
-  assert.ok(!writes.some(w => /merge/.test(w.path)), 'Ordix never merges');
+  assert.ok(!writes.some(w => /merge/.test(w.path)), 'opening a pull request doesn\u2019t merge it');
 
   const fixes = (await seo('GET', `/api/clients/${echelon}/site`)).data.fixes;
   assert.equal(fixes.filter((x: { prUrl: string | null }) => x.prUrl === 'https://github.com/acme/site/pull/7').length, 3);
@@ -171,4 +174,37 @@ test('a merged pull request marks its fixes done; a closed one frees them to sen
   assert.equal(second.prUrl, null, 'closed without merging: ready to send again');
   assert.equal((await owner('POST', `/api/clients/${echelon}/repo/disconnect`, {})).status, 200);
   assert.equal((await owner('GET', `/api/clients/${echelon}/repo`)).data.repo, null);
+});
+
+test('merging from Ordix follows the agency\u2019s live-actions setting, checks GitHub can merge, then cleans up', async () => {
+  await owner('POST', `/api/clients/${echelon}/repo`, { repo: 'acme/site', branch: 'main', root: 'site', token: TOKEN });
+  fix('desc_long', 'https://e.example/c/', 'Third description', DESC, 'Shorter still');
+  const pr = await seo('POST', `/api/clients/${echelon}/site/pr`, {});
+  const n = Number(pr.data.url.split('/').pop());
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  assert.equal((await seo('GET', `/api/clients/${echelon}/site`)).data.mayMerge, false);
+  assert.match((await seo('POST', `/api/clients/${echelon}/site/pr/${n}/merge`, {})).data.error, /approve access/);
+  prs.get(n)!.mergeable = false;
+  assert.match((await owner('POST', `/api/clients/${echelon}/site/pr/${n}/merge`, {})).data.error, /can\u2019t merge this pull request cleanly/);
+  prs.get(n)!.mergeable = true;
+  assert.equal((await owner('POST', `/api/clients/${echelon}/site/pr/999/merge`, {})).status, 404, 'only pull requests Ordix opened for this client');
+  const ok = await owner('POST', `/api/clients/${echelon}/site/pr/${n}/merge`, {});
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  const put = writes.find(w => w.path === `/repos/acme/site/pulls/${n}/merge`)!;
+  assert.deepEqual([put.body.merge_method, put.body.sha], ['squash', `head-${n}`], 'squash, and only the commit Ordix saw');
+  assert.ok(writes.some(w => w.method === 'DELETE' && w.path.startsWith('/repos/acme/site/git/refs/heads/ordix/site-fixes-')), 'the branch is deleted');
+  const merged = (await owner('GET', `/api/clients/${echelon}/site`)).data.fixes.filter((x: { prNumber: number }) => x.prNumber === n);
+  assert.ok(merged.length >= 1);
+  assert.ok(merged.every((x: { status: string; doneBy: string }) => x.status === 'done' && x.doneBy === 'owner@ordix.example'), JSON.stringify(merged));
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'site_fixes' AND actor = 'owner@ordix.example';`) >= 1);
+
+  await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+  fix('desc_long', 'https://e.example/d/', 'Fourth description', DESC, 'Shortest');
+  const both = await seo('POST', `/api/clients/${echelon}/site/pr`, { publish: true });
+  assert.equal(both.status, 200, JSON.stringify(both.data));
+  assert.equal(both.data.merged, true, 'Fix and publish opens and merges in one step when live actions run at once');
+  const m2 = Number(both.data.url.split('/').pop());
+  const published = (await seo('GET', `/api/clients/${echelon}/site`)).data.fixes.filter((x: { prNumber: number }) => x.prNumber === m2);
+  assert.ok(published.length >= 1);
+  assert.ok(published.every((x: { status: string; doneBy: string }) => x.status === 'done' && x.doneBy === 'sam@ordix.example'));
 });

@@ -427,8 +427,8 @@
       var repo = (r.data || {}).repo;
       var html = '<div class="card"><div class="card-h"><h3>Website repository (GitHub)</h3>' + (repo && edit ? '<button class="btn btn-s" id="repo-off">Disconnect</button>' : '') + '</div><div class="card-b">';
       if (repo) html += '<p><b class="mono">' + esc(repo.repo) + '</b> <span class="muted small">branch ' + esc(repo.branch) + (repo.root ? ' · site files in ' + esc(repo.root) : '') + '</span></p>' +
-        '<p class="muted small">Approved site health fixes can go here as a pull request. Ordix works on a new branch and never merges; you review and merge in GitHub. Connected by ' + esc(repo.addedBy) + ' · ' + esc(when(repo.addedAt)) + '</p>';
-      else if (edit) html += '<p class="muted small">Connect the repository the website is built from, so approved site fixes arrive as a pull request you review and merge. Ordix never pushes to the main branch and never merges.</p>' +
+        '<p class="muted small">Approved site health fixes can go here as a pull request. Ordix works on a new branch; merging (from Site health or in GitHub) publishes them. Connected by ' + esc(repo.addedBy) + ' · ' + esc(when(repo.addedAt)) + '</p>';
+      else if (edit) html += '<p class="muted small">Connect the repository the website is built from, so approved site fixes arrive as a pull request that Ordix can also merge for you (“Fix and publish”). Ordix never pushes to the main branch directly.</p>' +
         '<ol class="steps small"><li>In GitHub, open Settings → Developer settings → Fine-grained tokens → Generate new token.</li>' +
         '<li>Repository access: <b>Only select repositories</b> → this site’s repository.</li><li>Permissions: <b>Contents</b> read and write, <b>Pull requests</b> read and write. Nothing else.</li><li>Paste the token below.</li></ol>' +
         '<form id="repo-f" class="form-grid"><div class="field"><label for="repo-r">Repository</label><input id="repo-r" placeholder="owner/name"></div>' +
@@ -633,7 +633,7 @@
       html += '</div>';
       var groups = [['proposed', 'Needs a decision'], ['approved', 'Approved, to do'], ['done', 'Fixed in the last 30 days'], ['rejected', 'Not doing']];
       html += '<div class="notice"><b>How fixes get made</b><span class="muted">' + (d.repo
-        ? 'Approved titles, descriptions, canonical links and robots.txt go to ' + esc(d.repo.repo) + ' as a pull request you review and merge in GitHub (Ordix never merges); merged fixes are marked done. Other fixes are tasks: mark each done when it\u2019s live.'
+        ? 'Approved titles, descriptions, canonical links and robots.txt go to ' + esc(d.repo.repo) + ' as a pull request. ' + (d.mayMerge ? '\u201cFix and publish\u201d opens it and merges it in one step; you can also merge here or in GitHub.' : 'Someone with Site health approve access merges it, here or in GitHub.') + ' Merged fixes are marked done. Other fixes are tasks: mark each done when it\u2019s live.'
         : c.cms === 'wordpress' || c.cms === 'webflow'
         ? 'Approved fixes are tasks for now; applying them through the ' + esc(cmsLabel(c.cms)) + ' connector is coming.'
         : 'This site is on another platform, so approved fixes are tasks for whoever edits the site. Mark each done when it’s live; the next audit confirms it.') + '</span></div>';
@@ -641,15 +641,18 @@
         var list = d.fixes.filter(function (f) { return f.status === g[0]; });
         if (!list.length) return;
         var sendable = g[0] === 'approved' ? list.filter(function (f) { return f.canPr && !f.prUrl; }).length : 0;
-        var prBtn = sendable && d.edit ? (d.repo ? '<button class="btn btn-s btn-p" id="site-pr">Open a pull request (' + sendable + ')</button>'
+        var prBtn = sendable && d.edit ? (d.repo ? '<div class="row">' + (d.mayMerge ? '<button class="btn btn-s btn-p" id="site-publish">Fix and publish (' + sendable + ')</button><button class="btn btn-s" id="site-pr">Open a pull request</button>'
+            : '<button class="btn btn-s btn-p" id="site-pr">Open a pull request (' + sendable + ')</button>') + '</div>'
           : '<span class="small muted">Connect the site’s GitHub repository in Connected accounts to send ' + sendable + ' of these as a pull request</span>') : '';
+        var mergeShown = {};
         html += '<div class="card"><div class="card-h"><h3>' + esc(g[1]) + ' (' + list.length + ')</h3>' + prBtn + '</div>' + (g[0] === 'approved' && prNote && prNote.clientId === clientId ? prNote.html : '') + '<div class="fix-list">' + list.map(function (f) {
           var sv = SEV[f.severity] || [f.severity, ''], acts = '';
           if (f.status === 'proposed' && d.approve) acts = '<button class="btn btn-s btn-p" data-fix="approved" data-id="' + f.id + '">Approve</button><button class="btn btn-s" data-fix="rejected" data-id="' + f.id + '">Not doing</button>';
           if (f.status === 'approved' && d.edit && !f.prUrl) acts = '<button class="btn btn-s' + (f.canPr && d.repo ? '' : ' btn-p') + '" data-fix="done" data-id="' + f.id + '">Mark done</button>';
           return '<div class="fix"><div class="fix-h"><span class="pill ' + sv[1] + '">' + sv[0] + '</span><b>' + esc(f.title) + '</b>' + (f.url ? '<span class="mono small muted">' + esc(f.url.replace(/^https?:\/\/[^/]+/, '') || '/') + '</span>' : '') + '</div>' +
             '<p class="small">' + esc(f.detail) + '</p>' + (f.suggestion ? '<p class="small"><span class="muted">Suggested:</span> <span class="mono">' + esc(f.suggestion) + '</span></p>' : '') +
-            (f.prUrl ? '<p class="small"><a href="' + esc(f.prUrl) + '" target="_blank" rel="noopener">' + (f.status === 'done' ? 'Merged in pull request #' : 'In pull request #') + esc(f.prNumber) + '</a>' + (f.status === 'approved' ? ' <span class="muted">· review and merge it in GitHub</span>' : '') + '</p>' : '') +
+            (f.prUrl ? '<p class="small"><a href="' + esc(f.prUrl) + '" target="_blank" rel="noopener">' + (f.status === 'done' ? 'Merged in pull request #' : 'In pull request #') + esc(f.prNumber) + '</a>' + (f.status === 'approved' && d.mayMerge && !mergeShown[f.prNumber] && (mergeShown[f.prNumber] = 1) ? ' <button class="btn btn-s btn-p" data-merge="' + esc(f.prNumber) + '">Merge and publish</button>'
+              : f.status === 'approved' ? ' <span class="muted">· review and merge it in GitHub</span>' : '') + '</p>' : '') +
             (f.status === 'done' ? '<p class="small muted">Done by ' + esc(f.doneBy === 'system:audit' ? 'the audit (no longer found)' : /^github:/.test(f.doneBy) ? f.doneBy.slice(7) + ' (merged in GitHub)' : f.doneBy) + '</p>' : '') +
             (acts ? '<div class="row">' + acts + '</div>' : '') + '</div>';
         }).join('') + '</div></div>';
@@ -661,16 +664,27 @@
     });
   }
   function wireSite(clientId, d) {
-    if ($('site-pr')) $('site-pr').addEventListener('click', function () {
-      var b = this; b.disabled = true; b.textContent = 'Opening…';
-      api('POST', '/api/clients/' + clientId + '/site/pr', {}).then(function (x) {
+    $('panel').querySelectorAll('[data-merge]').forEach(function (b) { b.addEventListener('click', function () {
+      if (!confirm('Merge pull request #' + b.dataset.merge + '? This publishes the changes to the live site.')) return;
+      b.disabled = true; b.textContent = 'Merging…';
+      api('POST', '/api/clients/' + clientId + '/site/pr/' + b.dataset.merge + '/merge', {}).then(function (x) {
+        toast(x.status === 200 ? 'Merged. The site updates when its host finishes building (about a minute on Cloudflare Pages).' : x.data.error); loadSite();
+      });
+    }); });
+    var send = function (publish, b) {
+      if (publish && !confirm('Open a pull request with these fixes and merge it now? This publishes them to the live site.')) return;
+      b.disabled = true; b.textContent = publish ? 'Publishing…' : 'Opening…';
+      api('POST', '/api/clients/' + clientId + '/site/pr', { publish: publish }).then(function (x) {
         if (x.status !== 200) { toast(x.data.error); loadSite(); return; }
         var skipped = (x.data.skipped || []).map(function (s) { return '<li>' + esc(s.title) + ': ' + esc(s.why) + '</li>'; }).join('');
-        prNote = { clientId: clientId, html: '<div class="card-b notice">' + (x.data.url ? '<b>Pull request opened with ' + x.data.applied + ' fix' + (x.data.applied === 1 ? '' : 'es') + '.</b> <a href="' + esc(x.data.url) + '" target="_blank" rel="noopener">Review it in GitHub</a>'
+        prNote = { clientId: clientId, html: '<div class="card-b notice">' + (x.data.url ? '<b>' + (x.data.merged ? 'Published ' : 'Pull request opened with ') + x.data.applied + ' fix' + (x.data.applied === 1 ? '' : 'es') + (x.data.merged ? ' (merged).' : '.') + '</b> <a href="' + esc(x.data.url) + '" target="_blank" rel="noopener">' + (x.data.merged ? 'See the pull request' : 'Review it in GitHub') + '</a>' +
+            (x.data.merged ? '<span class="muted small">The site updates when its host finishes building (about a minute on Cloudflare Pages).</span>' : '') + (x.data.mergeError ? '<span class="err small">Not merged: ' + esc(x.data.mergeError) + '</span>' : '')
             : '<b>No pull request opened.</b>') + (skipped ? '<span class="muted small">Not included (change by hand):</span><ul class="small">' + skipped + '</ul>' : '') + '</div>' };
         loadSite();
       });
-    });
+    };
+    if ($('site-pr')) $('site-pr').addEventListener('click', function () { send(false, this); });
+    if ($('site-publish')) $('site-publish').addEventListener('click', function () { send(true, this); });
     if (d.running) siteTimer = setTimeout(function () { if (route.tab === 'site' && route.client === clientId) loadSite(); }, 3000);
     if ($('site-run')) $('site-run').addEventListener('click', function () {
       this.disabled = true;

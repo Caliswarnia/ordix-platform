@@ -30,7 +30,8 @@
 //   GET  /api/clients/:id/repo            the website's connected GitHub repository       site or accounts: view
 //   POST /api/clients/:id/repo            { repo, branch, root, token }                   accounts: edit
 //   POST /api/clients/:id/repo/disconnect                                                  accounts: edit
-//   POST /api/clients/:id/site/pr         one pull request for approved fixes Ordix can make   site: edit
+//   POST /api/clients/:id/site/pr         { publish? } one pull request for approved fixes (publish: and merge it)   site: edit (publish: as merge)
+//   POST /api/clients/:id/site/pr/:n/merge   squash-merge it (publishes)   site: approve, or site: edit when live actions run at once
 //   GET  /api/clients/:id/site            site health: score history, latest audit, fix queue   site: view
 //   POST /api/clients/:id/site/audit      audit now (background, once an hour)           site: edit
 //   POST /api/site-fixes/:id              { status: approved | rejected | done }         site: approve (done: edit)
@@ -285,9 +286,14 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
         o.site.overview(m, clientId);                                     // checks access before anything reaches GitHub
         await o.sitePrs.sync(clientId).catch(e => console.error(e));      // merged pull requests mark their fixes done
-        return { ...o.site.overview(m, clientId), repo: o.sitePrs.info(m, clientId) };
+        return { ...o.site.overview(m, clientId), repo: o.sitePrs.info(m, clientId), mayMerge: o.sitePrs.mayMerge(m, clientId) };
       }
-      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'pr' && parts.length === 5) return o.sitePrs.open(m, clientId);
+      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'pr' && parts.length === 5) {
+        const b = await body(req);
+        return b.publish === true ? o.sitePrs.openAndMerge(m, clientId) : o.sitePrs.open(m, clientId);
+      }
+      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'pr' && /^\d+$/.test(parts[5] ?? '') && parts[6] === 'merge' && parts.length === 7)
+        return o.sitePrs.merge(m, clientId, Number(parts[5]));
       if (method === 'GET' && parts[3] === 'repo' && parts.length === 4) return { repo: o.sitePrs.info(m, clientId) };
       if (method === 'POST' && parts[3] === 'repo' && parts.length === 4) {
         const b = await body(req);

@@ -6,8 +6,11 @@
 //     plain HTML sites and for generated sites whose titles live in source files (e.g. build scripts, data files);
 //   - missing canonical link: added to the page's HTML file, when the page is a plain HTML file in the repo;
 //   - missing robots.txt: added next to the site's index.html.
-// Anything Ordix can't place exactly is skipped with the reason. Ordix never pushes to the base branch and never
-// merges: a person reviews (Cloudflare Pages and similar hosts build a preview of the branch) and merges in GitHub.
+// Anything Ordix can't place exactly is skipped with the reason. Ordix never pushes to the base branch directly.
+// Merging (owner decision 2026-12-05) can happen in GitHub or from Ordix ("Merge and publish", or "Fix and publish"
+// to open and merge in one step). Merging publishes to the live site, so it follows the agency's live_actions
+// setting: 'immediate' lets site edit merge; 'approve_first' needs site approve. Ordix squash-merges only a pull
+// request it opened, only when GitHub says it can merge cleanly, then deletes the branch.
 // When the pull request is merged its fixes are marked done; if it's closed unmerged they can be sent again.
 import { randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
@@ -182,7 +185,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
         message: `Ordix site fix: ${path}`, content: b64(w.text), branch, ...(w.sha ? { sha: w.sha } : {}) });
       if (put.status !== 200 && put.status !== 201) fail(put, `commit ${path}`);
     }
-    const body = [`Site health fixes approved in Ordix for **${repo.domain ?? repo.repo}**. Review the wording, check the preview build, then merge. Ordix never merges.`, '',
+    const body = [`Site health fixes approved in Ordix for **${repo.domain ?? repo.repo}**. Review the wording and the preview build, then merge here or from Ordix.`, '',
       '### Changes', ...applied.map(a => `- \`${a.file}\`: ${a.what}`),
       ...(skipped.length ? ['', '### Not included (change by hand)', ...skipped.map(s => `- ${s.fix.title}${s.fix.url ? ` (${s.fix.url})` : ''}: ${s.why}`)] : []),
       '', `Opened by ${m.email} through Ordix.`].join('\n');
@@ -193,6 +196,54 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
        SELECT 'null'::json; COMMIT;`, { actor: m.email, url: pr.data.html_url, n: String(pr.data.number), b: branch, ids: applied.map(a => a.fix.id).join(',') });
     lastSync.delete(clientId);
     return { url: pr.data.html_url as string, applied: applied.length, skipped: skipped.map(s => ({ id: s.fix.id, title: s.fix.title, why: s.why })) };
+  }
+
+  /** Who may merge: site approve, or site edit when the agency runs live actions at once. */
+  function mayMerge(m: Member, clientId: string): boolean {
+    const a = as<{ edit: boolean; approve: boolean; mode: string }>(m, `SELECT json_build_object('edit', can_reach_client(:'c'::uuid) AND current_can('site', 'edit'),
+      'approve', can_reach_client(:'c'::uuid) AND current_can('site', 'approve'), 'mode', (SELECT live_actions FROM agencies WHERE id = current_agency_id()));`, { c: clientId });
+    return a.approve || (a.edit && a.mode === 'immediate');
+  }
+
+  /** Squash-merges a pull request Ordix opened for this client, then deletes its branch and marks its fixes done. */
+  async function merge(m: Member, clientId: string, prNumber: number) {
+    if (!mayMerge(m, clientId)) throw new AuthError(403, 'Merging publishes to the live site. Your agency asks for someone with Site health approve access to do that.');
+    const repo = repoOf(clientId);
+    if (!repo) throw new AuthError(409, 'Connect the website\u2019s GitHub repository first (Connected accounts)');
+    const fixes = q<{ branch: string; n: number }[]>(`SELECT coalesce(json_agg(DISTINCT jsonb_build_object('branch', pr_branch, 'n', pr_number)), '[]')
+      FROM site_fixes WHERE client_id = :'c'::uuid AND pr_number = :'n'::int;`, { c: clientId, n: String(prNumber) });
+    if (!fixes.length) throw new AuthError(404, 'Ordix didn\u2019t open that pull request for this client');
+    const gh = github(o.secrets.get(repo.ref));
+    let pr = await gh('GET', `/repos/${repo.repo}/pulls/${prNumber}`);
+    if (pr.status !== 200) fail(pr, 'read the pull request');
+    if (pr.data.merged_at) { await sync(clientId, true); return { merged: true, already: true }; }
+    if (pr.data.state !== 'open') throw new AuthError(409, 'That pull request was closed in GitHub. Send the fixes again.');
+    for (let i = 0; i < 3 && pr.data.mergeable == null; i++) {        // GitHub works out mergeability in the background
+      await new Promise(r => setTimeout(r, 1500));
+      pr = await gh('GET', `/repos/${repo.repo}/pulls/${prNumber}`);
+    }
+    if (pr.data.mergeable === false) throw new AuthError(409, 'GitHub can\u2019t merge this pull request cleanly (the files changed since). Close it in GitHub and send the fixes again.');
+    if (pr.data.mergeable_state === 'blocked') throw new AuthError(409, 'The repository\u2019s branch rules block this merge (required reviews or checks). Merge it in GitHub.');
+    const r = await gh('PUT', `/repos/${repo.repo}/pulls/${prNumber}/merge`, { merge_method: 'squash', sha: pr.data.head?.sha,
+      commit_title: `${pr.data.title} (#${prNumber})`, commit_message: `Merged from Ordix by ${m.email}.` });
+    if (r.status === 405 || r.status === 409) throw new AuthError(409, `GitHub didn\u2019t merge it: ${String(r.data?.message ?? 'not mergeable').slice(0, 160)}`);
+    if (r.status !== 200) fail(r, 'merge the pull request');
+    const branch = fixes[0].branch;
+    if (branch?.startsWith('ordix/')) await gh('DELETE', `/repos/${repo.repo}/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`).catch(() => null);
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+       UPDATE site_fixes SET status = 'done', done_by = :'actor', done_at = now() WHERE client_id = :'c'::uuid AND pr_number = :'n'::int AND status = 'approved';
+       SELECT 'null'::json; COMMIT;`, { actor: m.email, c: clientId, n: String(prNumber) });
+    return { merged: true, sha: r.data.sha as string };
+  }
+
+  /** "Fix and publish": opens the pull request and merges it in one step (same rules as merging). */
+  async function openAndMerge(m: Member, clientId: string) {
+    if (!mayMerge(m, clientId)) throw new AuthError(403, 'Publishing fixes needs Site health approve access in your agency. Open a pull request instead.');
+    const opened = await open(m, clientId);
+    if (!opened.url) return { ...opened, merged: false };
+    const n = Number(opened.url.split('/').pop());
+    try { return { ...opened, ...(await merge(m, clientId, n)) }; }
+    catch (e) { if (e instanceof AuthError) return { ...opened, merged: false, mergeError: e.message }; throw e; }
   }
 
   /** Marks fixes done when their pull request was merged; clears the link when it was closed unmerged. */
@@ -215,6 +266,6 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     }
   }
 
-  return { connect, disconnect, info, open, sync };
+  return { connect, disconnect, info, open, merge, openAndMerge, mayMerge, sync };
 }
 export type SitePrs = ReturnType<typeof createSitePrs>;
