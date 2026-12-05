@@ -27,6 +27,10 @@
 //   GET  /api/assistant                   whether the assistant has a key; whether you're the owner
 //   POST /api/assistant/key               { key } the agency's Anthropic API key           owner
 //   POST /api/assistant/chat              { messages: [{ role, text }], clientId?, page? } -> { answer }   (reads as you)
+//   GET  /api/clients/:id/repo            the website's connected GitHub repository       site or accounts: view
+//   POST /api/clients/:id/repo            { repo, branch, root, token }                   accounts: edit
+//   POST /api/clients/:id/repo/disconnect                                                  accounts: edit
+//   POST /api/clients/:id/site/pr         one pull request for approved fixes Ordix can make   site: edit
 //   GET  /api/clients/:id/site            site health: score history, latest audit, fix queue   site: view
 //   POST /api/clients/:id/site/audit      audit now (background, once an hour)           site: edit
 //   POST /api/site-fixes/:id              { status: approved | rejected | done }         site: approve (done: edit)
@@ -71,6 +75,7 @@ import type { PaidMedia } from './paidmedia.ts';
 import type { Social } from './social.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
+import type { SitePrs } from './sitepr.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -90,7 +95,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -277,7 +282,18 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
-      if (method === 'GET' && parts[3] === 'site' && parts.length === 4) return o.site.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
+        o.site.overview(m, clientId);                                     // checks access before anything reaches GitHub
+        await o.sitePrs.sync(clientId).catch(e => console.error(e));      // merged pull requests mark their fixes done
+        return { ...o.site.overview(m, clientId), repo: o.sitePrs.info(m, clientId) };
+      }
+      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'pr' && parts.length === 5) return o.sitePrs.open(m, clientId);
+      if (method === 'GET' && parts[3] === 'repo' && parts.length === 4) return { repo: o.sitePrs.info(m, clientId) };
+      if (method === 'POST' && parts[3] === 'repo' && parts.length === 4) {
+        const b = await body(req);
+        return o.sitePrs.connect(m, clientId, str(b, 'repo', 200), str(b, 'branch', 100), str(b, 'root', 200), typeof b.token === 'string' ? b.token : '');
+      }
+      if (method === 'POST' && parts[3] === 'repo' && parts[4] === 'disconnect' && parts.length === 5) { o.sitePrs.disconnect(m, clientId); return { ok: true }; }
       if (method === 'POST' && parts[3] === 'site' && parts[4] === 'audit' && parts.length === 5) { const { started } = o.site.start(m, clientId); return { started }; }
       if (method === 'POST' && parts[3] === 'posts' && parts.length === 4) {
         const b = await body(req);

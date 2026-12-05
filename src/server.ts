@@ -21,6 +21,7 @@ import { createPaidMedia } from './paidmedia.ts';
 import { createSocial } from './social.ts';
 import { createSiteHealth } from './sitehealth.ts';
 import { createAssistant } from './assistant.ts';
+import { createSitePrs } from './sitepr.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -51,7 +52,9 @@ export interface AppOptions {
   socialSchedule?: boolean;
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)                               // publish scheduled posts when due (off in tests)
   opsFetch?: OpsFetch;
-  assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
+  assistantFetch?: typeof fetch;
+  githubFetch?: typeof fetch;                             // GitHub calls for site-fix pull requests (tests pass a fake)
+  prSyncMs?: number;                                      // how often pull request status is re-read (tests: 0)                          // the assistant's calls to Claude (tests pass a fake)                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -83,7 +86,8 @@ export function createAppServer(o: AppOptions): Server {
   }
   const backlinks = createBacklinks({ db: o.db });
   const assistant = createAssistant({ db: o.db, secrets: o.secrets, connections, ai, competitors, backlinks, paid, social, site, fetchFn: o.assistantFetch });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant });
+  const sitePrs = createSitePrs({ db: o.db, secrets: o.secrets, fetchFn: o.githubFetch, syncEveryMs: o.prSyncMs });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

@@ -11,12 +11,18 @@ import { recordCrawl } from './competitors.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export type Severity = 'high' | 'medium' | 'low';
-export interface Issue { key: string; severity: Severity; url: string | null; title: string; detail: string; suggestion: string; fp: string }
+export interface Issue { key: string; severity: Severity; url: string | null; title: string; detail: string; suggestion: string; fp: string; current?: string }
+/** Fixes Ordix can make itself in a pull request when the site's repository is connected. */
+export const PR_FIXABLE = ['title_long', 'desc_long', 'canonical_missing', 'robots_missing'];
 
 const WEIGHT: Record<Severity, number> = { high: 6, medium: 2, low: 0.5 };
-const trimAt = (s: string, max: number) => {
+/** Shortens text to max characters: at the end of a clause when that keeps most of it, else at a word. */
+export const trimAt = (s: string, max: number) => {
   if (s.length <= max) return s;
-  const cut = s.slice(0, max + 1).replace(/\s+\S*$/, '');
+  const head = s.slice(0, max + 1);
+  const clause = Math.max(head.lastIndexOf('. '), head.lastIndexOf(', '), head.lastIndexOf('; '), head.lastIndexOf(': '), head.lastIndexOf(' | '), head.lastIndexOf(' – '), head.lastIndexOf(' — '));
+  if (clause >= max * 0.6) return s.slice(0, clause + (s[clause] === '.' ? 1 : 0)).trim();
+  const cut = head.replace(/\s+\S*$/, '');
   return (cut.length >= max * 0.6 ? cut : s.slice(0, max)).replace(/[\s,;:|–—-]+$/, '');
 };
 const path = (u: string) => { try { const x = new URL(u); return x.pathname + x.search; } catch { return u; } };
@@ -24,8 +30,8 @@ const path = (u: string) => { try { const x = new URL(u); return x.pathname + x.
 /** Every issue found in one crawl. Pure: the same pages always give the same issues. */
 export function audit(domain: string, pages: PageFacts[], site: SiteFacts | null): Issue[] {
   const out: Issue[] = [];
-  const add = (key: string, severity: Severity, url: string | null, title: string, detail: string, suggestion = '', fpExtra = '') =>
-    out.push({ key, severity, url, title, detail, suggestion, fp: `${key}|${url ?? ''}|${fpExtra}` });
+  const add = (key: string, severity: Severity, url: string | null, title: string, detail: string, suggestion = '', fpExtra = '', current?: string) =>
+    out.push({ key, severity, url, title, detail, suggestion, fp: `${key}|${url ?? ''}|${fpExtra}`, ...(current !== undefined ? { current } : {}) });
   const ok = pages.filter(p => p.status >= 200 && p.status < 300);
   const indexable = ok.filter(p => !p.noindex);
 
@@ -36,10 +42,10 @@ export function audit(domain: string, pages: PageFacts[], site: SiteFacts | null
 
   for (const p of indexable) {
     if (!p.title) add('title_missing', 'high', p.url, 'Missing page title', `${path(p.url)} has no <title>. Search engines show the title as the headline.`);
-    else if (p.title.length > 60) add('title_long', 'low', p.url, 'Title too long', `The title is ${p.title.length} characters; Google cuts it off around 60.`, trimAt(p.title, 60));
+    else if (p.title.length > 60) add('title_long', 'low', p.url, 'Title too long', `The title is ${p.title.length} characters; Google cuts it off around 60.`, trimAt(p.title, 60), '', p.title);
     else if (p.title.length < 15) add('title_short', 'low', p.url, 'Title too short', `"${p.title}" says little. Name the service and the place, e.g. "Warehouse staffing in Phoenix | Brand".`);
     if (!p.description) add('desc_missing', 'medium', p.url, 'Missing meta description', `${path(p.url)} has no meta description, so Google writes its own snippet. Write about 120–155 characters that sell the page.`);
-    else if (p.description.length > 155) add('desc_long', 'low', p.url, 'Meta description too long', `The description is ${p.description.length} characters; Google cuts it off around 155.`, trimAt(p.description, 155));
+    else if (p.description.length > 155) add('desc_long', 'low', p.url, 'Meta description too long', `The description is ${p.description.length} characters; Google cuts it off around 155.`, trimAt(p.description, 155), '', p.description);
     if (!p.h1) add('h1_missing', 'medium', p.url, 'Missing main heading (H1)', `${path(p.url)} has no H1. Give each page one clear heading that names its topic.`);
     if (p.words < 200) add('thin', 'low', p.url, 'Thin content', `${path(p.url)} has about ${p.words} words. Pages that rank usually explain the topic in more depth.`);
     if (!p.canonical) add('canonical_missing', 'low', p.url, 'No canonical link', `${path(p.url)} has no rel=canonical. Add one pointing to the page's own address so duplicates don't compete.`);
@@ -103,8 +109,8 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
     if (r.error || !r.pages.length) return { issues: 0, queued: 0 };
     const issues = audit(c.domain, r.pages, r.site);
     const queued = q<number>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-      WITH ins AS (INSERT INTO site_fixes (agency_id, client_id, crawl_id, check_key, severity, target_url, title, detail, suggestion, fingerprint)
-        SELECT :'a'::uuid, :'c'::uuid, :'crawl'::uuid, i->>'key', i->>'severity', i->>'url', i->>'title', i->>'detail', i->>'suggestion', i->>'fp'
+      WITH ins AS (INSERT INTO site_fixes (agency_id, client_id, crawl_id, check_key, severity, target_url, title, detail, suggestion, fingerprint, current_value)
+        SELECT :'a'::uuid, :'c'::uuid, :'crawl'::uuid, i->>'key', i->>'severity', i->>'url', i->>'title', i->>'detail', i->>'suggestion', i->>'fp', coalesce(i->>'current', '')
         FROM jsonb_array_elements(:'i'::jsonb) i ON CONFLICT DO NOTHING RETURNING 1)
       SELECT count(*) FROM ins \\gset
       SELECT set_config('app.actor', 'system:audit', true) \\g /dev/null
@@ -146,9 +152,10 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
       'audits', (SELECT coalesce(json_agg(json_build_object('id', id, 'startedAt', started_at, 'finishedAt', finished_at, 'pages', pages, 'blocked', blocked, 'error', error, 'site', site)
                   ORDER BY started_at DESC), '[]') FROM (SELECT * FROM site_crawls WHERE client_id = :'c'::uuid AND purpose = 'audit' ORDER BY started_at DESC LIMIT 8) s),
       'fixes', (SELECT coalesce(json_agg(json_build_object('id', id, 'key', check_key, 'severity', severity, 'url', target_url, 'title', title, 'detail', detail, 'suggestion', suggestion,
-                  'status', status, 'decidedBy', decided_by, 'doneBy', done_by, 'doneAt', done_at)
+                  'status', status, 'decidedBy', decided_by, 'doneBy', done_by, 'doneAt', done_at, 'prUrl', pr_url, 'prNumber', pr_number,
+                  'canPr', check_key = ANY (string_to_array(:'fixable', ',')))
                   ORDER BY (status = 'proposed') DESC, (status = 'approved') DESC, array_position(ARRAY['high','medium','low'], severity), found_at DESC), '[]')
-                FROM (SELECT * FROM site_fixes WHERE client_id = :'c'::uuid AND (status IN ('proposed','approved') OR coalesce(done_at, decided_at) > now() - interval '30 days')) f));`, { c: clientId });
+                FROM (SELECT * FROM site_fixes WHERE client_id = :'c'::uuid AND (status IN ('proposed','approved') OR coalesce(done_at, decided_at) > now() - interval '30 days')) f));`, { c: clientId, fixable: PR_FIXABLE.join(',') });
     const domain = q<string | null>(`SELECT to_json(domain) FROM clients WHERE id = :'c'::uuid;`, { c: clientId });
     // Score history: re-run the checks on each stored audit (page facts are kept, so this is cheap).
     const history = d.audits.filter(a => a.finishedAt && !a.error).map(a => {
