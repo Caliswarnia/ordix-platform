@@ -188,6 +188,25 @@ export function createBacklinks(o: { db: DbConfig }) {
     return draft ? { draft } : { ok: true };
   }
 
-  return { discover, importCsv, add, list, update };
+  /** Backlink gap from market data: sites linking to competitors (not the client) become graded opportunities;
+   *  sites already linking to the client are marked won. Returns how many opportunities were added. */
+  function importGap(m: Member, clientId: string, gap: { domain: string; competitors: string[]; rank: number }[], clientLinks: string[]): number {
+    need(m, clientId, 'edit');
+    const c = context(clientId);
+    const iw = industryWords(c), own = (c.domain ?? '').toLowerCase();
+    const rows = gap.filter(x => x.domain !== own && !NOT_LINKABLE.test(x.domain) && !c.competitors.includes(x.domain) && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(x.domain)).map(x => {
+      const g = grade(x.domain, { industryWords: iw, citedTimes: c.cited[x.domain] ?? 0, competitorCount: x.competitors.length });
+      return { domain: x.domain, url: `https://${x.domain}`, name: x.domain, kind: 'competitor_link', source: 'market_data', quality: g.quality,
+        reasons: [`Links to ${x.competitors.length === 1 ? x.competitors[0] : `${x.competitors.length} competitors`}, not to the client`, `Authority ${x.rank} of 1000 (DataForSEO rank)`, ...g.reasons],
+        competitors: x.competitors };
+    });
+    const added = rows.length ? insert(m, clientId, rows) : 0;
+    if (clientLinks.length)
+      as(m, `UPDATE backlink_opportunities SET status = 'won', updated_at = now() WHERE client_id = :'c'::uuid AND domain IN (SELECT jsonb_array_elements_text(:'d'::jsonb)) AND status = 'new' AND quality <> 'avoid'; SELECT 'null'::json;`,
+        { c: clientId, d: JSON.stringify(clientLinks) });
+    return added;
+  }
+
+  return { discover, importCsv, add, list, update, importGap };
 }
 export type Backlinks = ReturnType<typeof createBacklinks>;

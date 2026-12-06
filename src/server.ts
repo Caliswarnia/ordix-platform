@@ -24,6 +24,7 @@ import { createSiteHealth } from './sitehealth.ts';
 import { createAssistant } from './assistant.ts';
 import { createSitePrs } from './sitepr.ts';
 import { createSiteCms } from './sitecms.ts';
+import { createMarketData } from './marketdata.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -60,6 +61,7 @@ export interface AppOptions {
   assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)
   githubFetch?: typeof fetch;                             // GitHub calls for site-fix pull requests (tests pass a fake)
   prSyncMs?: number;                                      // how often pull request status is re-read (tests: 0)
+  marketFetch?: typeof fetch;                             // DataForSEO calls for competitor market data (tests pass a fake)
   cmsFetch?: typeof fetch;                                // WordPress and Webflow calls for applying site fixes (tests pass a fake)
 }
 
@@ -95,7 +97,8 @@ export function createAppServer(o: AppOptions): Server {
   const assistant = createAssistant({ db: o.db, secrets: o.secrets, connections, ai, competitors, backlinks, paid, social, site, fetchFn: o.assistantFetch });
   const sitePrs = createSitePrs({ db: o.db, secrets: o.secrets, fetchFn: o.githubFetch, syncEveryMs: o.prSyncMs });
   const siteCms = createSiteCms({ db: o.db, secrets: o.secrets, mayPublish: sitePrs.mayMerge, fetchFn: o.cmsFetch });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms });
+  const market = createMarketData({ db: o.db, secrets: o.secrets, backlinks, fetchFn: o.marketFetch });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

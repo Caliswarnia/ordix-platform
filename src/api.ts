@@ -59,6 +59,10 @@
 //   POST /api/competitors/:id             { status: confirmed | rejected }               competitors: edit
 //   GET  /api/clients/:id/competitors/analysis  crawls, comparison and change queue      competitors: view
 //   POST /api/clients/:id/competitors/analyze   crawl and compare now (background)       competitors: edit
+//   GET  /api/clients/:id/market          market data: discovered competitors, their ad keywords, backlink gap, ad library links   competitors: view
+//   POST /api/clients/:id/market/discover | ad-keywords   paid DataForSEO pull (once a day)   competitors: edit
+//   POST /api/clients/:id/market/backlinks   authority and link gap, added to Backlinks   competitors: view + backlinks: edit
+//   POST /api/agency/dataforseo           { login, password } the agency's DataForSEO API login   owner
 //   POST /api/changes/:id                 { status: approved | rejected | done }         competitors: approve (done: edit)
 //   GET  /api/clients/:id/backlinks       link opportunities with quality and outreach   backlinks: view
 //   POST /api/clients/:id/backlinks/discover   directories, associations, AI-cited sites backlinks: edit
@@ -83,6 +87,7 @@ import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
 import type { SiteCms } from './sitecms.ts';
+import type { MarketData } from './marketdata.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -102,7 +107,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -348,6 +353,12 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
       }
       if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'market' && parts.length === 4) return o.market.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'market' && parts.length === 5) {
+        if (parts[4] === 'discover') return o.market.discover(m, clientId);
+        if (parts[4] === 'ad-keywords') return o.market.adKeywords(m, clientId);
+        if (parts[4] === 'backlinks') return o.market.backlinkGap(m, clientId);
+      }
       if (method === 'POST' && parts[3] === 'competitors' && parts[4] === 'analyze' && parts.length === 5) { o.competitors.start(m, clientId); return { started: true }; }
       // Backlinks
       if (parts[3] === 'backlinks' && parts.length === 4) {
@@ -385,6 +396,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'backlinks' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req);
       return o.backlinks.update(m, parts[2], { status: str(b, 'status') || undefined, contact: str(b, 'contact', 200) || undefined, note: str(b, 'note', 500) || undefined, draft: b.draft === true });
+    }
+    if (method === 'POST' && path === '/api/agency/dataforseo') {
+      const b = await body(req);
+      return o.market.saveKey(m, str(b, 'login', 200), typeof b.password === 'string' ? b.password.slice(0, 200) : '');
     }
     if (method === 'POST' && path === '/api/agency/ai-keys') {
       const b = await body(req);

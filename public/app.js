@@ -1178,15 +1178,74 @@
         return [esc(c.name), '<a href="https://' + esc(c.domain) + '" target="_blank" rel="noopener">' + esc(c.domain) + '</a>', esc(src[c.source] || c.source),
           c.status === 'suggested' && edit ? '<button class="btn btn-s" data-cc="' + c.id + '" data-st="confirmed">Confirm</button> <button class="btn btn-s" data-cc="' + c.id + '" data-st="rejected">Not a competitor</button>'
             : '<span class="pill ' + (c.status === 'confirmed' ? 'p-good' : c.status === 'rejected' ? '' : 'p-warn') + '">' + esc(c.status) + '</span>'];
-      })) : '<div class="card"><div class="empty"><b>No competitors yet</b><span>Add them below, or run AI search checks to get suggestions.</span></div></div>';
+      })) : '<div class="card"><div class="empty"><b>No competitors yet</b><span>Add them below, use “Find competitors” under Market data, or run AI search checks to get suggestions.</span></div></div>';
       if (edit) html += '<div class="card"><div class="card-h"><h3>Add a competitor</h3></div><form id="ccf" class="card-b" novalidate><div class="form-grid">' +
         '<div class="field"><label for="cc-n">Company</label><input id="cc-n"></div><div class="field"><label for="cc-d">Website</label><input id="cc-d" placeholder="example.com"></div></div><button class="btn btn-p">Add</button></form></div>';
-      html += '<div id="cmp-analysis"></div>';
+      html += '<div id="cmp-market"></div><div id="cmp-analysis"></div>';
       $('panel').innerHTML = html;
+      loadMarket(clientId);
       loadAnalysis(clientId, list.some(function (c) { return c.status === 'confirmed'; }));
       var after = function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work'); loadCompetitors(); };
       root.querySelectorAll('[data-cc]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/competitors/' + b.dataset.cc, { status: b.dataset.st }).then(after); }); });
       if ($('ccf')) $('ccf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/competitors', { name: $('cc-n').value, domain: $('cc-d').value }).then(after); });
+    });
+  }
+  // Market data (DataForSEO, the agency's own account): discovered competitors, their Google Ads keywords and the
+  // backlink gap, plus links to their ads in the Meta Ad Library and Google Ads Transparency Center.
+  function loadMarket(clientId) {
+    api('GET', '/api/clients/' + clientId + '/market').then(function (r) {
+      var box = $('cmp-market'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, p = d.pulls || {}, html = '';
+      var stamp = function (x) { return x ? '<span class="small muted">' + (x.error ? '<span class="err">' + esc(x.error) + '</span> · ' : '') + 'Last pulled ' + esc(when(x.at)) + ' by ' + esc(x.by) + ' · $' + Number(x.cost).toFixed(2) + '</span>' : ''; };
+      var btn = function (id, label, ok) { return ok ? '<button class="btn btn-s" id="' + id + '">' + label + '</button>' : ''; };
+      html += '<div class="card"><div class="card-h"><h3>Market data</h3><span class="small muted">' + (d.connected ? 'DataForSEO' + (d.login ? ' (' + esc(d.login) + ')' : '') + ' · $' + Number(d.spentThisMonth).toFixed(2) + ' spent for this client this month' : 'Not connected') + '</span></div><div class="card-b">';
+      if (!d.connected) {
+        html += '<p class="small muted">Finding competitors automatically, the Google Ads keywords they bid on, and the sites that link to them need search data. Ordix uses the agency’s own <b>DataForSEO</b> account (pay as you go, about 1 to 5 cents per pull; $50 minimum top-up).</p>' +
+          (d.owner ? '<ol class="steps small"><li>Sign up at dataforseo.com and add funds.</li><li>Open API Access in the DataForSEO dashboard and copy the API login and API password (not your account password).</li><li>Paste them below.</li></ol>' +
+            '<form id="dfs-f" class="form-grid"><div class="field"><label for="dfs-l">API login</label><input id="dfs-l" autocomplete="off"></div><div class="field"><label for="dfs-p">API password</label><input id="dfs-p" type="password" autocomplete="off"></div>' +
+            '<div class="full"><p class="err" id="dfs-err"></p><button class="btn btn-p" type="submit">Connect DataForSEO</button></div></form>' : '<p class="small muted">The agency owner can connect it here.</p>');
+      } else {
+        html += '<div class="row">' + btn('mk-disc', 'Find competitors', d.edit) + btn('mk-ads', 'Their Google Ads keywords', d.edit && d.rivals.length) + btn('mk-bl', 'Backlink gap', d.rivals.length && can('backlinks', 'edit')) + '</div>' +
+          '<p class="small muted">Each pull is charged to the agency’s DataForSEO balance and can run once a day. Searches are for the United States, in English.</p>';
+      }
+      html += '</div>';
+      if (p.discover && p.discover.result && p.discover.result.found) html += '<div class="card-b"><b class="small">Sites that compete in Google search</b> ' + stamp(p.discover) +
+        '<div class="tw"><table><thead><tr><th>Site</th><th class="num">Shared searches</th><th class="num">Their avg position</th><th class="num">Est. monthly visits</th><th class="num">Paid keywords</th></tr></thead><tbody>' +
+        p.discover.result.found.map(function (x) { return '<tr><td>' + esc(x.domain) + '</td><td class="num">' + num(x.shared) + '</td><td class="num">' + (x.avgPosition || '—') + '</td><td class="num">' + num(x.traffic) + '</td><td class="num">' + num(x.paidKeywords) + '</td></tr>'; }).join('') +
+        '</tbody></table></div><p class="small muted">New ones are added to the list above as suggestions to confirm or reject.</p></div>';
+      if (p.ad_keywords && p.ad_keywords.result && p.ad_keywords.result.rivals) html += '<div class="card-b"><b class="small">Google Ads keywords competitors bid on</b> ' + stamp(p.ad_keywords) +
+        p.ad_keywords.result.rivals.map(function (x) {
+          return '<details class="small"><summary><b>' + esc(x.domain) + '</b> · ' + num(x.total) + ' paid keywords</summary>' + (x.keywords.length ? '<div class="tw"><table><thead><tr><th>Keyword</th><th class="num">Monthly searches</th><th class="num">Cost per click</th></tr></thead><tbody>' +
+            x.keywords.map(function (k) { return '<tr><td>' + esc(k.keyword) + '</td><td class="num">' + num(k.volume) + '</td><td class="num">$' + Number(k.cpc).toFixed(2) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="muted">No Google Ads found for this site.</p>') + '</details>';
+        }).join('') + '</div>';
+      if (p.backlinks && p.backlinks.result && p.backlinks.result.sites) html += '<div class="card-b"><b class="small">Backlinks side by side</b> ' + stamp(p.backlinks) +
+        '<div class="tw"><table><thead><tr><th>Site</th><th class="num">Authority (of 1000)</th><th class="num">Linking sites</th><th class="num">Backlinks</th></tr></thead><tbody>' +
+        p.backlinks.result.sites.map(function (x) { return '<tr><td>' + esc(x.domain) + (x.role === 'client' ? ' <span class="pill p-info">client</span>' : '') + '</td><td class="num">' + num(x.rank) + '</td><td class="num">' + num(x.referringDomains) + '</td><td class="num">' + num(x.backlinks) + '</td></tr>'; }).join('') +
+        '</tbody></table></div><p class="small muted">' + num(p.backlinks.result.gap) + ' sites link to competitors but not to the client; they’re in the Backlinks tab as graded opportunities.</p></div>';
+      if (d.ads.length) html += '<div class="card-b"><b class="small">Their ads</b><p class="small muted">Live ads in the public ad libraries (opens Meta and Google):</p><ul class="small">' + d.ads.map(function (a) {
+        return '<li>' + esc(a.domain) + ': <a href="' + esc(a.meta) + '" target="_blank" rel="noopener">Facebook and Instagram ads</a> · <a href="' + esc(a.google) + '" target="_blank" rel="noopener">Google ads</a></li>'; }).join('') + '</ul></div>';
+      box.innerHTML = html + '</div>';
+      if ($('dfs-f')) $('dfs-f').addEventListener('submit', function (e) {
+        e.preventDefault(); $('dfs-err').textContent = 'Checking with DataForSEO…';
+        api('POST', '/api/agency/dataforseo', { login: $('dfs-l').value, password: $('dfs-p').value }).then(function (x) {
+          if (x.status !== 200) { $('dfs-err').textContent = x.data.error; return; }
+          toast('DataForSEO connected · balance $' + Number(x.data.balance).toFixed(2)); loadMarket(clientId);
+        });
+      });
+      var run = function (id, path, msg) {
+        if (!$(id)) return;
+        $(id).addEventListener('click', function () {
+          var b = this; b.disabled = true; b.textContent = 'Working…';
+          api('POST', '/api/clients/' + clientId + '/market/' + path, {}).then(function (x) {
+            if (x.status !== 200) { toast(x.data.error); loadMarket(clientId); return; }
+            toast(msg(x.data) + ' · cost $' + Number(x.data.cost).toFixed(2));
+            if (path === 'discover') loadCompetitors(); else loadMarket(clientId);
+          });
+        });
+      };
+      run('mk-disc', 'discover', function (x) { return x.suggested ? x.suggested + ' new competitor' + (x.suggested === 1 ? '' : 's') + ' suggested' : 'No new competitors found'; });
+      run('mk-ads', 'ad-keywords', function () { return 'Ad keywords pulled'; });
+      run('mk-bl', 'backlinks', function (x) { return x.added + ' new link opportunit' + (x.added === 1 ? 'y' : 'ies') + ' added to Backlinks'; });
     });
   }
   var CHANGE_KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };
