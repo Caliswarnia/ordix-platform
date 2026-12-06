@@ -405,7 +405,8 @@
           '<p class="muted small">Connected by ' + esc(c.connectedBy) + ' \u00b7 ' + esc(when(c.connectedAt)) + (c.agencyApp ? ' \u00b7 using your agency\u2019s own app' : '') +
           (c.expiresAt ? ' \u00b7 Meta asks for a fresh sign-in every 60 days; this one lasts until ' + esc(new Date(c.expiresAt).toLocaleDateString([], { month: 'short', day: 'numeric' })) : '') + '</p></div></div>';
       }).join('');
-      $('panel').innerHTML = head + cards + '<div id="repo-card"></div>';
+      $('panel').innerHTML = head + cards + '<div id="cms-card"></div><div id="repo-card"></div>';
+      loadCms(clientId, edit);
       loadRepo(clientId, edit);
       root.querySelectorAll('[data-connect]').forEach(function (b) { b.addEventListener('click', function () { connect(b.dataset.connect); }); });
       root.querySelectorAll('[data-prop]').forEach(function (i) {
@@ -448,6 +449,56 @@
       if ($('repo-off')) $('repo-off').addEventListener('click', function () {
         var b = this; if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm disconnect'; b.classList.add('btn-p'); return; }
         api('POST', '/api/clients/' + clientId + '/repo/disconnect', {}).then(function (x) { toast(x.status === 200 ? 'Repository disconnected; its token was deleted' : x.data.error); loadRepo(clientId, edit); });
+      });
+    });
+  }
+
+  // The client's WordPress or Webflow site: approved title and description fixes are applied there directly.
+  function loadCms(clientId, edit) {
+    api('GET', '/api/clients/' + clientId + '/cms').then(function (r) {
+      var el = $('cms-card'); if (!el || route.client !== clientId) return;
+      var s = (r.data || {}).cms, c = clients.find(function (x) { return x.id === clientId; }) || {};
+      var plat = (s && s.platform) || (c.cms === 'webflow' ? 'webflow' : 'wordpress');
+      var html = '<div class="card"><div class="card-h"><h3>Website platform (WordPress or Webflow)</h3>' + (s && edit ? '<button class="btn btn-s" id="cms-off">Disconnect</button>' : '') + '</div><div class="card-b">';
+      if (s) {
+        html += '<p><b>' + (s.platform === 'webflow' ? 'Webflow' : 'WordPress') + '</b> · ' + esc(s.siteName || s.siteUrl || s.siteId) + (s.siteUrl ? ' <span class="mono small muted">' + esc(s.siteUrl) + '</span>' : '') +
+          (s.username ? ' <span class="muted small">as ' + esc(s.username) + '</span>' : '') + '</p>' +
+          '<p class="muted small">Approved too-long titles and meta descriptions are applied to the page directly from Site health. ' +
+          (s.platform === 'webflow' ? 'Ordix publishes the site afterwards, or leaves the change staged for you to publish in Webflow. Publishing also publishes any other unpublished Webflow changes.'
+            : s.pluginName ? 'Ordix writes them to ' + esc(s.pluginName) + '’s fields; saving in WordPress is live at once.' : 'No SEO plugin was found (Yoast, Rank Math or SEOPress), so titles come from the theme and Ordix can’t set them.') +
+          ' Connected by ' + esc(s.addedBy) + ' · ' + esc(when(s.addedAt)) + '</p>';
+        if (s.snippet) html += '<details class="small"><summary>If Site health says the SEO fields aren’t open to the WordPress API</summary><p class="muted">' + esc(s.pluginName) +
+          ' keeps its fields private to the WordPress API by default. Ask whoever runs the site to save this as <span class="mono">wp-content/mu-plugins/ordix-seo-fields.php</span>. It lets signed-in editors (and Ordix, signed in as one) set those two fields, nothing else.</p><pre class="code">' + esc(s.snippet) + '</pre></details>';
+      } else if (edit) {
+        html += '<p class="muted small">Connect the site so approved title and description fixes are applied for you instead of becoming tasks.</p>' +
+          '<div class="row"><label class="row small"><input type="radio" name="cms-p" value="wordpress"' + (plat === 'wordpress' ? ' checked' : '') + '> WordPress</label><label class="row small"><input type="radio" name="cms-p" value="webflow"' + (plat === 'webflow' ? ' checked' : '') + '> Webflow</label></div>' +
+          '<div id="cms-form"></div>';
+      } else html += '<p class="muted small">No site platform connected. Someone with Connected accounts edit access can connect it.</p>';
+      el.innerHTML = html + '</div></div>';
+      var form = function (p) {
+        $('cms-form').innerHTML = p === 'webflow'
+          ? '<ol class="steps small"><li>In Webflow, open the site’s Site settings → Apps &amp; integrations → API access → Generate API token.</li><li>Permissions: <b>Pages</b> read and write, <b>Sites</b> read and write. Nothing else.</li><li>Paste the token below.</li></ol>' +
+            '<form id="cms-f" class="form-grid"><div class="field"><label for="cms-t">Site API token</label><input id="cms-t" type="password" autocomplete="off"></div>' +
+            '<div class="field"><label for="cms-sid">Site ID (only if Ordix asks)</label><input id="cms-sid"></div>' +
+            '<div class="full"><p class="err" id="cms-err"></p><button class="btn btn-p" type="submit">Connect Webflow</button></div></form>'
+          : '<ol class="steps small"><li>In WordPress, sign in as an Editor or Administrator and open Users → Profile.</li><li>Under <b>Application Passwords</b>, name it “Ordix” and click Add. Copy the password it shows (once).</li><li>Enter the site address, that username and the password below.</li></ol>' +
+            '<form id="cms-f" class="form-grid"><div class="field"><label for="cms-u">Site address</label><input id="cms-u" value="' + esc(c.domain ? 'https://' + c.domain : '') + '" placeholder="https://example.com"></div>' +
+            '<div class="field"><label for="cms-n">WordPress username</label><input id="cms-n" autocomplete="off"></div>' +
+            '<div class="field"><label for="cms-pw">Application password</label><input id="cms-pw" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx xxxx xxxx"></div>' +
+            '<div class="full"><p class="err" id="cms-err"></p><button class="btn btn-p" type="submit">Connect WordPress</button></div></form>';
+        $('cms-f').addEventListener('submit', function (e) {
+          e.preventDefault(); $('cms-err').textContent = 'Checking with ' + (p === 'webflow' ? 'Webflow' : 'WordPress') + '…';
+          var b = p === 'webflow' ? { platform: p, token: $('cms-t').value, siteId: $('cms-sid').value } : { platform: p, siteUrl: $('cms-u').value, username: $('cms-n').value, password: $('cms-pw').value };
+          api('POST', '/api/clients/' + clientId + '/cms', b).then(function (x) {
+            if (x.status !== 200) { $('cms-err').textContent = x.data.error; return; }
+            toast((p === 'webflow' ? 'Webflow' : 'WordPress') + ' connected'); loadCms(clientId, edit);
+          });
+        });
+      };
+      if ($('cms-form')) { form(plat); el.querySelectorAll('[name="cms-p"]').forEach(function (i) { i.addEventListener('change', function () { form(i.value); }); }); }
+      if ($('cms-off')) $('cms-off').addEventListener('click', function () {
+        var b = this; if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm disconnect'; b.classList.add('btn-p'); return; }
+        api('POST', '/api/clients/' + clientId + '/cms/disconnect', {}).then(function (x) { toast(x.status === 200 ? 'Site disconnected; its password or token was deleted from Ordix' : x.data.error); loadCms(clientId, edit); });
       });
     });
   }
@@ -632,10 +683,14 @@
       if (d.history.length > 1) html += '<div class="card-b">' + lineChart(d.history.slice().reverse().map(function (x) { return { weekEnding: x.at.slice(0, 10), clicks: x.score }; }), { unit: 'score', fmt: function (v) { return String(Math.round(v)); } }) + '</div>';
       html += '</div>';
       var groups = [['proposed', 'Needs a decision'], ['approved', 'Approved, to do'], ['done', 'Fixed in the last 30 days'], ['rejected', 'Not doing']];
-      html += '<div class="notice"><b>How fixes get made</b><span class="muted">' + (d.repo
+      var cmsName = d.cms ? (d.cms.platform === 'webflow' ? 'Webflow' : 'WordPress') : '';
+      html += '<div class="notice"><b>How fixes get made</b><span class="muted">' + (d.cms ? 'Approved too-long titles and meta descriptions are applied in ' + cmsName + ' directly' +
+          (d.cms.platform === 'webflow' ? ', then the site is published (or left staged for you to publish in Webflow). ' : ' (live at once). ') +
+          (d.mayMerge ? '' : 'Your agency asks for someone with Site health approve access to ' + (d.cms.platform === 'webflow' ? 'publish them. ' : 'apply them. ')) : '') + (d.repo
         ? 'Approved titles, descriptions, canonical links and robots.txt go to ' + esc(d.repo.repo) + ' as a pull request. ' + (d.mayMerge ? '\u201cFix and publish\u201d opens it and merges it in one step; you can also merge here or in GitHub.' : 'Someone with Site health approve access merges it, here or in GitHub.') + ' Merged fixes are marked done. Other fixes are tasks: mark each done when it\u2019s live.'
+        : d.cms ? 'Other fixes are tasks: mark each done when it’s live; the next audit confirms it.'
         : c.cms === 'wordpress' || c.cms === 'webflow'
-        ? 'Approved fixes are tasks for now; applying them through the ' + esc(cmsLabel(c.cms)) + ' connector is coming.'
+        ? 'Connect the ' + esc(cmsLabel(c.cms)) + ' site in Connected accounts and approved titles and descriptions are applied for you. Other fixes are tasks: mark each done when it’s live.'
         : 'This site is on another platform, so approved fixes are tasks for whoever edits the site. Mark each done when it’s live; the next audit confirms it.') + '</span></div>';
       groups.forEach(function (g) {
         var list = d.fixes.filter(function (f) { return f.status === g[0]; });
@@ -643,7 +698,15 @@
         var sendable = g[0] === 'approved' ? list.filter(function (f) { return f.canPr && !f.prUrl; }).length : 0;
         var prBtn = sendable && d.edit ? (d.repo ? '<div class="row">' + (d.mayMerge ? '<button class="btn btn-s btn-p" id="site-publish">Fix and publish (' + sendable + ')</button><button class="btn btn-s" id="site-pr">Open a pull request</button>'
             : '<button class="btn btn-s btn-p" id="site-pr">Open a pull request (' + sendable + ')</button>') + '</div>'
-          : '<span class="small muted">Connect the site’s GitHub repository in Connected accounts to send ' + sendable + ' of these as a pull request</span>') : '';
+          : d.cms ? '' : '<span class="small muted">Connect the site’s GitHub repository in Connected accounts to send ' + sendable + ' of these as a pull request</span>') : '';
+        if (g[0] === 'approved' && d.cms && d.edit) {
+          var applicable = list.filter(function (f) { return f.canCms && !f.prUrl && !f.appliedAt; }).length;
+          var staged = list.filter(function (f) { return f.appliedVia === 'webflow'; }).length, cb = '';
+          if (applicable && d.cms.platform === 'wordpress') cb = d.mayMerge ? '<button class="btn btn-s btn-p" id="site-apply">Apply in WordPress (' + applicable + ')</button>' : '<span class="small muted">Someone with Site health approve access can apply ' + applicable + ' of these in WordPress</span>';
+          if (applicable && d.cms.platform === 'webflow') cb = (d.mayMerge ? '<button class="btn btn-s btn-p" id="site-apply">Apply and publish (' + applicable + ')</button><button class="btn btn-s" id="site-stage">Stage in Webflow</button>' : '<button class="btn btn-s btn-p" id="site-stage">Stage in Webflow (' + applicable + ')</button>');
+          if (staged && d.mayMerge) cb += '<button class="btn btn-s' + (applicable ? '' : ' btn-p') + '" id="site-wfpub">Publish Webflow site (' + staged + ' staged)</button>';
+          if (cb) prBtn = '<div class="row">' + cb + (prBtn ? prBtn.replace(/^<div class="row">|<\/div>$/g, '') : '') + '</div>';
+        }
         var mergeShown = {};
         html += '<div class="card"><div class="card-h"><h3>' + esc(g[1]) + ' (' + list.length + ')</h3>' + prBtn + '</div>' + (g[0] === 'approved' && prNote && prNote.clientId === clientId ? prNote.html : '') + '<div class="fix-list">' + list.map(function (f) {
           var sv = SEV[f.severity] || [f.severity, ''], acts = '';
@@ -651,6 +714,7 @@
           if (f.status === 'approved' && d.edit && !f.prUrl) acts = '<button class="btn btn-s' + (f.canPr && d.repo ? '' : ' btn-p') + '" data-fix="done" data-id="' + f.id + '">Mark done</button>';
           return '<div class="fix"><div class="fix-h"><span class="pill ' + sv[1] + '">' + sv[0] + '</span><b>' + esc(f.title) + '</b>' + (f.url ? '<span class="mono small muted">' + esc(f.url.replace(/^https?:\/\/[^/]+/, '') || '/') + '</span>' : '') + '</div>' +
             '<p class="small">' + esc(f.detail) + '</p>' + (f.suggestion ? '<p class="small"><span class="muted">Suggested:</span> <span class="mono">' + esc(f.suggestion) + '</span></p>' : '') +
+            (f.appliedVia ? '<p class="small">' + (f.status === 'done' ? 'Applied in ' + (f.appliedVia === 'webflow' ? 'Webflow and published' : 'WordPress') : '<span class="pill p-warn">Staged in Webflow</span> <span class="muted">waiting to be published</span>') + '</p>' : '') +
             (f.prUrl ? '<p class="small"><a href="' + esc(f.prUrl) + '" target="_blank" rel="noopener">' + (f.status === 'done' ? 'Merged in pull request #' : 'In pull request #') + esc(f.prNumber) + '</a>' + (f.status === 'approved' && d.mayMerge && !mergeShown[f.prNumber] && (mergeShown[f.prNumber] = 1) ? ' <button class="btn btn-s btn-p" data-merge="' + esc(f.prNumber) + '">Merge and publish</button>'
               : f.status === 'approved' ? ' <span class="muted">· review and merge it in GitHub</span>' : '') + '</p>' : '') +
             (f.status === 'done' ? '<p class="small muted">Done by ' + esc(f.doneBy === 'system:audit' ? 'the audit (no longer found)' : /^github:/.test(f.doneBy) ? f.doneBy.slice(7) + ' (merged in GitHub)' : f.doneBy) + '</p>' : '') +
@@ -683,6 +747,26 @@
         loadSite();
       });
     };
+    var applyCms = function (publish, b) {
+      var name = d.cms.platform === 'webflow' ? 'Webflow' : 'WordPress';
+      if (publish && !confirm(d.cms.platform === 'webflow' ? 'Apply these fixes in Webflow and publish the site? Publishing also publishes any other unpublished Webflow changes.' : 'Apply these fixes in WordPress? They go live at once.')) return;
+      b.disabled = true; b.textContent = 'Applying…';
+      api('POST', '/api/clients/' + clientId + '/site/apply', { publish: publish }).then(function (x) {
+        if (x.status !== 200) { toast(x.data.error); loadSite(); return; }
+        var skipped = (x.data.skipped || []).map(function (s) { return '<li>' + esc(s.title) + ': ' + esc(s.why) + '</li>'; }).join('');
+        prNote = { clientId: clientId, html: '<div class="card-b notice"><b>' + (x.data.applied ? (x.data.published ? 'Applied and live: ' : 'Staged in ' + name + ': ') + x.data.applied + ' fix' + (x.data.applied === 1 ? '' : 'es') + '.' : 'Nothing applied.') + '</b>' +
+          (x.data.publishError ? '<span class="err small">Not published: ' + esc(x.data.publishError) + ' The changes are staged in Webflow.</span>' : '') +
+          (skipped ? '<span class="muted small">Not applied (change by hand):</span><ul class="small">' + skipped + '</ul>' : '') + '</div>' };
+        loadSite();
+      });
+    };
+    if ($('site-apply')) $('site-apply').addEventListener('click', function () { applyCms(true, this); });
+    if ($('site-stage')) $('site-stage').addEventListener('click', function () { applyCms(false, this); });
+    if ($('site-wfpub')) $('site-wfpub').addEventListener('click', function () {
+      if (!confirm('Publish the Webflow site? This also publishes any other unpublished Webflow changes.')) return;
+      var b = this; b.disabled = true; b.textContent = 'Publishing…';
+      api('POST', '/api/clients/' + clientId + '/site/publish', {}).then(function (x) { toast(x.status === 200 ? 'Published. ' + x.data.published + ' staged fix' + (x.data.published === 1 ? ' is' : 'es are') + ' now live.' : x.data.error); loadSite(); });
+    });
     if ($('site-pr')) $('site-pr').addEventListener('click', function () { send(false, this); });
     if ($('site-publish')) $('site-publish').addEventListener('click', function () { send(true, this); });
     if (d.running) siteTimer = setTimeout(function () { if (route.tab === 'site' && route.client === clientId) loadSite(); }, 3000);

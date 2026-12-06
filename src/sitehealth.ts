@@ -153,6 +153,7 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
                   ORDER BY started_at DESC), '[]') FROM (SELECT * FROM site_crawls WHERE client_id = :'c'::uuid AND purpose = 'audit' ORDER BY started_at DESC LIMIT 8) s),
       'fixes', (SELECT coalesce(json_agg(json_build_object('id', id, 'key', check_key, 'severity', severity, 'url', target_url, 'title', title, 'detail', detail, 'suggestion', suggestion,
                   'status', status, 'decidedBy', decided_by, 'doneBy', done_by, 'doneAt', done_at, 'prUrl', pr_url, 'prNumber', pr_number,
+                  'appliedVia', applied_via, 'appliedAt', applied_at, 'canCms', check_key IN ('title_long', 'desc_long'),
                   'canPr', check_key = ANY (string_to_array(:'fixable', ',')))
                   ORDER BY (status = 'proposed') DESC, (status = 'approved') DESC, array_position(ARRAY['high','medium','low'], severity), found_at DESC), '[]')
                 FROM (SELECT * FROM site_fixes WHERE client_id = :'c'::uuid AND (status IN ('proposed','approved') OR coalesce(done_at, decided_at) > now() - interval '30 days')) f));`, { c: clientId, fixable: PR_FIXABLE.join(',') });

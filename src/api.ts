@@ -32,6 +32,11 @@
 //   POST /api/clients/:id/repo/disconnect                                                  accounts: edit
 //   POST /api/clients/:id/site/pr         { publish? } one pull request for approved fixes (publish: and merge it)   site: edit (publish: as merge)
 //   POST /api/clients/:id/site/pr/:n/merge   squash-merge it (publishes)   site: approve, or site: edit when live actions run at once
+//   GET  /api/clients/:id/cms             the client's connected WordPress or Webflow site  site or accounts: view
+//   POST /api/clients/:id/cms             { platform, siteUrl, username, password } | { platform, token, siteId? }   accounts: edit
+//   POST /api/clients/:id/cms/disconnect                                                   accounts: edit
+//   POST /api/clients/:id/site/apply      { publish? } apply approved title/description fixes in WordPress/Webflow (publish:false stages in Webflow)   as merge (staging: site edit)
+//   POST /api/clients/:id/site/publish    publish changes staged in Webflow             as merge
 //   GET  /api/clients/:id/site            site health: score history, latest audit, fix queue   site: view
 //   POST /api/clients/:id/site/audit      audit now (background, once an hour)           site: edit
 //   POST /api/site-fixes/:id              { status: approved | rejected | done }         site: approve (done: edit)
@@ -77,6 +82,7 @@ import type { Social } from './social.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
+import type { SiteCms } from './sitecms.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -96,7 +102,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -286,8 +292,20 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
         o.site.overview(m, clientId);                                     // checks access before anything reaches GitHub
         await o.sitePrs.sync(clientId).catch(e => console.error(e));      // merged pull requests mark their fixes done
-        return { ...o.site.overview(m, clientId), repo: o.sitePrs.info(m, clientId), mayMerge: o.sitePrs.mayMerge(m, clientId) };
+        return { ...o.site.overview(m, clientId), repo: o.sitePrs.info(m, clientId), cms: o.siteCms.info(m, clientId), mayMerge: o.sitePrs.mayMerge(m, clientId) };
       }
+      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'apply' && parts.length === 5) {
+        const b = await body(req);
+        return o.siteCms.apply(m, clientId, b.publish !== false);
+      }
+      if (method === 'POST' && parts[3] === 'site' && parts[4] === 'publish' && parts.length === 5) return o.siteCms.publishStaged(m, clientId);
+      if (method === 'GET' && parts[3] === 'cms' && parts.length === 4) return { cms: o.siteCms.info(m, clientId) };
+      if (method === 'POST' && parts[3] === 'cms' && parts.length === 4) {
+        const b = await body(req);
+        const s = (k: string) => typeof b[k] === 'string' ? (b[k] as string).slice(0, 500) : '';
+        return { cms: await o.siteCms.connect(m, clientId, { platform: s('platform'), siteUrl: s('siteUrl'), username: s('username'), password: s('password'), token: s('token'), siteId: s('siteId') }) };
+      }
+      if (method === 'POST' && parts[3] === 'cms' && parts[4] === 'disconnect' && parts.length === 5) { o.siteCms.disconnect(m, clientId); return { ok: true }; }
       if (method === 'POST' && parts[3] === 'site' && parts[4] === 'pr' && parts.length === 5) {
         const b = await body(req);
         return b.publish === true ? o.sitePrs.openAndMerge(m, clientId) : o.sitePrs.open(m, clientId);

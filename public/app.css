@@ -221,3 +221,5 @@ label.row { gap: 8px; padding: 4px 0; cursor: pointer; }
 .fix-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .grow { flex: 1; min-width: 200px; }
 .draft { white-space: pre-wrap; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0 4px; font: 13px/1.5 var(--mono); max-width: 520px; }
+pre.code { white-space: pre; overflow-x: auto; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0; font: 12px/1.5 var(--mono); user-select: all; }
+details summary { cursor: pointer; }

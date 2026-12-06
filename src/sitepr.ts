@@ -109,7 +109,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     if (!repo) throw new AuthError(409, 'Connect the website’s GitHub repository first (Connected accounts)');
     const fixes = as<Fix[]>(m, `SELECT coalesce(json_agg(json_build_object('id', id, 'key', check_key, 'url', target_url, 'title', title,
         'suggestion', suggestion, 'current', current_value) ORDER BY found_at), '[]')
-      FROM site_fixes WHERE client_id = :'c'::uuid AND status = 'approved' AND pr_url IS NULL AND check_key = ANY (string_to_array(:'k', ','));`,
+      FROM site_fixes WHERE client_id = :'c'::uuid AND status = 'approved' AND pr_url IS NULL AND applied_at IS NULL AND check_key = ANY (string_to_array(:'k', ','));`,
       { c: clientId, k: PR_FIXABLE.join(',') });
     if (!fixes.length) throw new AuthError(409, 'No approved fixes are waiting that Ordix can make in a pull request');
     const gh = github(o.secrets.get(repo.ref));
