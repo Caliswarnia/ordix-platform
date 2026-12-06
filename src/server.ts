@@ -17,6 +17,7 @@ import { createOps, type OpsFetch } from './ops.ts';
 import type { CrawlOptions } from './crawl.ts';
 import { createGoogle, type Google } from './google.ts';
 import { createMeta, type Meta } from './meta.ts';
+import { createX, type X } from './x.ts';
 import { createPaidMedia } from './paidmedia.ts';
 import { createSocial } from './social.ts';
 import { createSiteHealth } from './sitehealth.ts';
@@ -31,6 +32,7 @@ const STATIC: Record<string, [string, string]> = {
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
   '/oauth/google/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth/meta/callback': ['oauth.html', 'text/html; charset=utf-8'],
+  '/oauth/x/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth.js': ['oauth.js', 'text/javascript; charset=utf-8'],
 };
 const SECURITY_HEADERS = {
@@ -46,6 +48,8 @@ export interface AppOptions {
   google?: Google; meta?: Meta;                           // injected in tests
   googleApp?: { clientId: string; clientSecret: string }; // Ordix's own Google OAuth app
   metaApp?: { clientId: string; clientSecret: string };   // Ordix's own Meta app
+  xApp?: { clientId: string; clientSecret: string };      // Ordix's own X app (OAuth 2.0 client id and secret)
+  x?: X;                                                  // X API (tests pass one built on a fake fetch)
   aiEngines?: Engines;                                    // answer-engine APIs (tests pass a fake)
   aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
   crawl?: CrawlOptions;                                   // crawler settings (tests pass a fake fetch)
@@ -62,8 +66,9 @@ export interface AppOptions {
 export function createAppServer(o: AppOptions): Server {
   const auth = createAuth({ db: o.db, secrets: o.secrets, secureCookies: o.secureCookies });
   const metaApi = o.meta ?? createMeta();
+  const xApi = o.x ?? createX();
   const connections = createConnections({ db: o.db, secrets: o.secrets, google: o.google ?? createGoogle(), meta: metaApi,
-    googleApp: o.googleApp, metaApp: o.metaApp,
+    googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
   if (o.aiSchedule) {
@@ -74,7 +79,7 @@ export function createAppServer(o: AppOptions): Server {
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
-  const social = createSocial({ db: o.db, connections, meta: metaApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   if (o.socialSchedule) {
     // Scheduled posts: look every minute for posts that are due.
     const tick = () => { social.runDue().catch(e => console.error(e)); };
@@ -115,12 +120,12 @@ export function createAppServer(o: AppOptions): Server {
       if (await auth.handle(req, res, path)) return;
       // The provider sends the browser back to /oauth/<provider>/callback (a page that needs no session, because
       // SameSite=Strict cookies aren't sent on that cross-site return); its script then posts here, same-site.
-      const fin = path.match(/^\/oauth\/(google|meta)\/finish$/);
+      const fin = path.match(/^\/oauth\/(google|meta|x)\/finish$/);
       if (fin && req.method === 'POST') {
         if (req.headers['x-requested-with'] !== 'ordix') throw new AuthError(403, 'Missing request header');
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e4) throw new AuthError(413, 'Request too large'); }
         const params = new URLSearchParams(String(JSON.parse(raw || '{}').query ?? '').replace(/^\?/, ''));
-        return send(200, { clientId: await connections.finish(fin[1] as 'google' | 'meta', auth.current(req), params) });
+        return send(200, { clientId: await connections.finish(fin[1] as 'google' | 'meta' | 'x', auth.current(req), params) });
       }
       // The ops agent (a token, no session): read and propose only; approval stays with Ordix staff.
       if (path.startsWith('/ops-agent/')) {
@@ -156,7 +161,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET } : undefined;
   const metaApp = process.env.META_APP_ID && process.env.META_APP_SECRET
     ? { clientId: process.env.META_APP_ID, clientSecret: process.env.META_APP_SECRET } : undefined;
-  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
+  const xApp = process.env.X_CLIENT_ID && process.env.X_CLIENT_SECRET
+    ? { clientId: process.env.X_CLIENT_ID, clientSecret: process.env.X_CLIENT_SECRET } : undefined;
+  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

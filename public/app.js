@@ -130,7 +130,7 @@
       if (back.get('connected') && back.get('client')) {
         route = { page: 'client', client: back.get('client'), tab: 'accounts' };
         history.replaceState(null, '', '/');
-        var who = back.get('connected') === 'meta' ? 'Meta connected. Choose the ad account for this client\u2019s dashboards.' : 'Google connected. Choose the site and property for this client\u2019s dashboards.';
+        var who = back.get('connected') === 'x' ? 'X connected. Posts from the Social tab can now go to X.' : back.get('connected') === 'meta' ?'Meta connected. Choose the ad account for this client\u2019s dashboards.' : 'Google connected. Choose the site and property for this client\u2019s dashboards.';
         setTimeout(function () { toast(who); }, 200);
       }
       render();
@@ -385,7 +385,7 @@
       var edit = can('accounts', 'edit');
       var list = r.status === 200 ? r.data : [];
       var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google or Meta directly; no passwords are shared. Ordix reads the data for the dashboards and only makes changes someone starts in Ordix, such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
-        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
+        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
       var cards = list.map(function (c) {
         var daysLeft = c.expiresAt ? Math.floor((Date.parse(c.expiresAt) - Date.now()) / 864e5) : null;
         var st = c.status !== 'connected' ? '<span class="pill p-warn">Sign-in expired</span>'
@@ -397,9 +397,10 @@
             return '<label class="row small"><input type="radio" name="' + esc(c.id + k) + '" data-prop="' + esc(p.id) + '"' + (p.selected ? ' checked' : '') + (edit ? '' : ' disabled') + '> ' + esc(p.label) + '</label>';
           }).join('') + '</div>';
         }).join('') || (c.provider === 'meta' ? '<p class="muted small">This Meta account has no ad accounts or pages. Connect the account that manages them.</p>'
-          : '<p class="muted small">This Google account has no Search Console sites or Analytics properties. Connect the account that manages them.</p>');
+          : c.provider === 'x' ? '' : '<p class="muted small">This Google account has no Search Console sites or Analytics properties. Connect the account that manages them.</p>');
+        if (c.provider === 'x') props = '<p class="muted small">Posts from the Social tab can go to this X account. X charges the app’s API credits for each post.</p>';
         var reconnect = edit && (c.status !== 'connected' || (daysLeft !== null && daysLeft < 7));
-        return '<div class="card"><div class="card-h"><h3>' + (c.provider === 'meta' ? 'Meta' : 'Google') + (c.account ? ' \u00b7 ' + esc(c.account) : '') + '</h3><div class="row">' + st +
+        return '<div class="card"><div class="card-h"><h3>' + ({ meta: 'Meta', x: 'X', google: 'Google' }[c.provider] || c.provider) + (c.account ? ' \u00b7 ' + esc(c.account) : '') + '</h3><div class="row">' + st +
           (reconnect ? '<button class="btn btn-s btn-p" data-connect="' + esc(c.provider) + '">Reconnect</button>' : '') +
           (edit ? '<button class="btn btn-s" data-disc="' + esc(c.id) + '">Disconnect</button>' : '') + '</div></div><div class="card-b">' + props +
           '<p class="muted small">Connected by ' + esc(c.connectedBy) + ' \u00b7 ' + esc(when(c.connectedAt)) + (c.agencyApp ? ' \u00b7 using your agency\u2019s own app' : '') +
@@ -948,7 +949,7 @@
       var html = '<div class="card"><div class="card-h"><h3>Posts</h3><div class="row"><span class="small muted">' +
         (d.mode === 'approve_first' ? (d.approve ? 'Your posts go out directly' : 'Posts need approval before they go out') : 'Posts go out directly') + '</span>' +
         (d.edit ? '<button class="btn btn-s btn-p" id="ps-new">New post</button>' : '') + '</div></div>';
-      if (!d.pages.length) html += '<div class="card-b"><p class="muted small">Connect the client’s Meta account (a Facebook Page admin) in Connected accounts to post. Instagram posts go to the professional account linked to the Page.</p></div>';
+      if (!d.pages.length && !d.xAccount) html += '<div class="card-b"><p class="muted small">Connect the client’s Meta account (a Facebook Page admin) or X account in Connected accounts to post. Instagram posts go to the professional account linked to the Page.</p></div>';
       html += calendar(d.posts) + '</div>';
       var waiting = d.posts.filter(function (p) { return ['draft', 'waiting_approval', 'scheduled', 'failed', 'rejected', 'partly_published'].indexOf(p.status) >= 0; });
       var recent = d.posts.filter(function (p) { return p.status === 'published'; }).slice(0, 10);
@@ -992,7 +993,7 @@
     if ($('cal-next')) $('cal-next').addEventListener('click', function () { nav(1); });
     var open = function (p) { composer = { clientId: clientId, p: p }; renderComposer(d); };
     if ($('ps-new')) $('ps-new').addEventListener('click', function () {
-      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: ['facebook'], message: '', link_url: '', image_url: '', scheduled_at: '' });
+      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || !d.xAccount ? ['facebook'] : ['x'], message: '', link_url: '', image_url: '', scheduled_at: '' });
     });
     $('posts').querySelectorAll('[data-post]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.post; });
@@ -1015,9 +1016,10 @@
       '<form id="pc" class="card-b" novalidate>' +
       (d.pages.length ? '<div class="field"><label for="pc-page">Post as</label><select id="pc-page"><option value="">Choose a Page</option>' + d.pages.map(function (x) {
         return '<option value="' + esc(x.id) + '"' + (x.id === p.page_id ? ' selected' : '') + '>' + esc(x.label) + '</option>'; }).join('') + '</select></div>'
-        : '<p class="err">Connect the client’s Meta account in Connected accounts first.</p>') +
+        : d.xAccount ? '' : '<p class="err">Connect the client’s Meta or X account in Connected accounts first.</p>') +
       '<fieldset class="field nets"><legend class="small"><b>Where</b></legend><label class="row small"><input type="checkbox" id="pc-fb"' + (has('facebook') ? ' checked' : '') + '> Facebook Page</label>' +
-      '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label></fieldset>' +
+      '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label></fieldset>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
@@ -1026,9 +1028,14 @@
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
       '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
     var thumb = function () { var u = $('pc-img').value, t = $('pc-thumb'); var same = u.indexOf(location.origin + '/media/') === 0; t.hidden = !same; if (same) t.src = u; };
-    var label = function () { var v = $('pc-at').value; $('pc-go').textContent = v && new Date(v).getTime() > Date.now() ? 'Schedule' : 'Post now'; $('pc-count').textContent = $('pc-msg').value.length + ' / 2,200'; };
+    var label = function () { var v = $('pc-at').value; $('pc-go').textContent = v && new Date(v).getTime() > Date.now() ? 'Schedule' : 'Post now'; $('pc-count').textContent = $('pc-msg').value.length + ' / 2,200';
+      if ($('pc-x').checked) {
+        var lk = $('pc-link').value.trim(), m = $('pc-msg').value, t = lk && m.indexOf(lk) < 0 ? m + '\n\n' + lk : m;
+        var n = Array.from(t.trim().replace(/https?:\/\/\S+/g, '#'.repeat(23))).length;
+        $('pc-count').textContent += ' · X: ' + n + ' / ' + d.xLimit + (n > d.xLimit ? ' (too long for X)' : '');
+      } };
     thumb(); label();
-    $('pc-img').addEventListener('input', thumb); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label);
+    $('pc-img').addEventListener('input', thumb); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label); $('pc-link').addEventListener('input', label); $('pc-x').addEventListener('change', label);
     $('pc-close').addEventListener('click', function () { composer = null; loadPosts(); });
     $('pc-file').addEventListener('change', function () {
       var f = this.files[0]; if (!f) return;
@@ -1045,13 +1052,13 @@
     });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
-      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram'].filter(Boolean);
+      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x'].filter(Boolean);
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim();
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }
     function save() {
       collect();
-      if (!p.networks.length) { $('pc-err').textContent = 'Choose Facebook, Instagram or both'; return Promise.resolve(null); }
+      if (!p.networks.length) { $('pc-err').textContent = 'Choose Facebook, Instagram, X or a mix'; return Promise.resolve(null); }
       return api('POST', '/api/clients/' + composer.clientId + '/posts', p).then(function (r) {
         if (r.status !== 200) { $('pc-err').textContent = r.data.error; return null; }
         p.id = r.data.id; return r.data;

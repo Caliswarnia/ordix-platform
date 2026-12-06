@@ -1,15 +1,17 @@
-// Connected accounts: starting a provider sign-in (Google or Meta), finishing it, keeping tokens usable,
+// Connected accounts: starting a provider sign-in (Google, Meta or X), finishing it, keeping tokens usable,
 // reading dashboard data and disconnecting. Tokens and app secrets live only in the secret store.
 import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import type { SecretStore } from './secrets.ts';
 import { authUrl, GoogleError, type Google } from './google.ts';
 import { metaAuthUrl, MetaError, type Meta } from './meta.ts';
+import { xAuthUrl, pkcePair, createX, XError, type X } from './x.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Provider = 'google' | 'meta';
-const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta' };
+export type Provider = 'google' | 'meta' | 'x';
+export const PROVIDERS: Provider[] = ['google', 'meta', 'x'];
+const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X' };
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
@@ -17,7 +19,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof MetaError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof MetaError || e instanceof XError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -27,6 +29,8 @@ export interface ConnectionsConfig {
   /** Ordix's own OAuth apps, used unless the agency brings its own. */
   googleApp?: { clientId: string; clientSecret: string };
   metaApp?: { clientId: string; clientSecret: string };
+  xApp?: { clientId: string; clientSecret: string };
+  x?: X;
   publicUrl: string;   // e.g. https://app.ordixit.com
   now?: () => Date;
 }
@@ -37,13 +41,15 @@ export function createConnections(o: ConnectionsConfig) {
   const redirectUri = (p: Provider) => `${o.publicUrl.replace(/\/$/, '')}/oauth/${p}/callback`;
   const tokens = new Map<string, { token: string; until: number }>();
   const cache = new Map<string, { data: unknown; until: number }>();
+  const x = o.x ?? createX();
+  const refreshing = new Map<string, Promise<string>>();   // X refresh tokens rotate: one refresh per connection at a time
 
   /** The agency's own app for a provider if it has one, else Ordix's. */
   function appFor(agencyId: string, p: Provider) {
     const own = q<{ clientId: string; secretRef: string } | null>(
       `SELECT json_build_object('clientId', app_client_id, 'secretRef', secret_ref) FROM oauth_apps WHERE agency_id = :'a'::uuid AND provider = :'p';`, { a: agencyId, p });
     if (own) return { clientId: own.clientId, clientSecret: o.secrets.get(own.secretRef), redirectUri: redirectUri(p), viaAgency: true };
-    const ours = p === 'google' ? o.googleApp : o.metaApp;
+    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : o.xApp;
     if (!ours) throw new AuthError(503, `${NAMES[p]} connections aren’t set up yet`);
     return { ...ours, redirectUri: redirectUri(p), viaAgency: false };
   }
@@ -60,12 +66,17 @@ export function createConnections(o: ConnectionsConfig) {
     catch (e) { throw new AuthError(403, dbMessage(e, 'You can’t connect accounts for this client')); }
     const agencyId = q<string>(`SELECT to_json(agency_id) FROM memberships WHERE id = :'m'::uuid;`, { m: m.workspace.membershipId });
     const app = appFor(agencyId, p);
+    if (p === 'x') {
+      const pk = pkcePair();
+      q(`UPDATE oauth_states SET pkce_verifier = :'v' WHERE state_sha256 = :'s' AND used_at IS NULL; SELECT 'null'::json;`, { v: pk.verifier, s: sha(state) });
+      return xAuthUrl(app, state, pk.challenge);
+    }
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
   }
 
   /** Step 2: the provider sends the browser back. Returns the client id to show. */
   async function finish(p: Provider, signedIn: SignedIn | null, params: URLSearchParams): Promise<string> {
-    let s: { membershipId: string; clientId: string; agencyId: string; personId: string; provider: Provider };
+    let s: { membershipId: string; clientId: string; agencyId: string; personId: string; provider: Provider; verifier: string | null };
     try { s = q(`SELECT consume_oauth_state(:'s');`, { s: sha(params.get('state') ?? '') }); }
     catch (e) { throw new AuthError(400, dbMessage(e, 'This sign-in link has expired. Start again.')); }
     if (s.provider !== p) throw new AuthError(400, 'This sign-in link is for a different service. Start again.');
@@ -76,10 +87,16 @@ export function createConnections(o: ConnectionsConfig) {
     const code = params.get('code') ?? '';
 
     let secret: string, access: string, ttl: number, email: string | null, scopes: string[], expiresAt: string | null = null;
+    let xUser: { id: string; username: string; name: string } | null = null;
     try {
       if (p === 'google') {
         const t = await o.google.exchangeCode(app, code);
         secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; email = t.email; scopes = t.scopes;
+      } else if (p === 'x') {
+        if (!s.verifier) throw new Error('This sign-in link has expired. Start again.');
+        const t = await x.exchangeCode(app, code, s.verifier);
+        xUser = t.user;
+        secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; email = `@${t.user.username}`; scopes = t.scopes;
       } else {
         const t = await o.meta.exchangeCode(app, code);
         expiresAt = new Date(now().getTime() + t.expiresIn * 1000).toISOString();
@@ -98,7 +115,8 @@ export function createConnections(o: ConnectionsConfig) {
     } catch (e) { o.secrets.delete(tokenRef); throw e; }
     tokens.set(connectionId, { token: access, until: Date.now() + Math.min(ttl - 120, 3600) * 1000 });
 
-    const rows = p === 'google'
+    const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
+      : p === 'google'
       ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => [])]))
           .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'search_console_site' : 'ga4_property' })))
       : (await Promise.all([o.meta.adAccounts(access).catch(() => []), o.meta.pages(access).catch(() => [])]))
@@ -132,6 +150,30 @@ export function createConnections(o: ConnectionsConfig) {
       if (Date.parse(stored.expiresAt) <= now().getTime()) { markReconnect(connectionId); throw new MetaError(401, 'Meta sign-in expired. Reconnect the account.', true); }
       tokens.set(connectionId, { token: stored.accessToken, until: Math.min(Date.parse(stored.expiresAt), Date.now() + 3600_000) });
       return stored.accessToken;
+    }
+    if (c.provider === 'x') {
+      const busy = refreshing.get(connectionId);
+      if (busy) return busy;
+      const run = (async () => {
+        try {
+          const r = await x.refresh(appFor(c.agencyId, 'x'), stored.refreshToken);
+          // The old refresh token stops working now, so the new one replaces it before anything else happens.
+          if (r.refreshToken) {
+            const ref = o.secrets.put(JSON.stringify({ refreshToken: r.refreshToken }));
+            const swapped = q<boolean>(`BEGIN; SELECT set_config('app.actor', 'system:token-refresh', true) \\g /dev/null
+              UPDATE connections SET token_ref = :'new' WHERE id = :'c'::uuid AND token_ref = :'old' AND status = 'connected' RETURNING to_json(true); COMMIT;`,
+              { new: ref, c: connectionId, old: c.ref! });
+            if (swapped) o.secrets.delete(c.ref!); else o.secrets.delete(ref);
+          }
+          tokens.set(connectionId, { token: r.accessToken, until: Date.now() + (Math.min(r.expiresIn, 7200) - 120) * 1000 });
+          return r.accessToken;
+        } catch (e) {
+          if (e instanceof XError && e.reconnect) markReconnect(connectionId);
+          throw e;
+        } finally { refreshing.delete(connectionId); }
+      })();
+      refreshing.set(connectionId, run);
+      return run;
     }
     try {
       const r = await o.google.refresh(appFor(c.agencyId, 'google'), stored.refreshToken);
@@ -172,7 +214,9 @@ export function createConnections(o: ConnectionsConfig) {
     if (shared) { o.secrets.delete(ref); return; }
     try {
       const stored = JSON.parse(o.secrets.get(ref));
-      if (provider === 'meta') await o.meta.revoke(stored.accessToken); else await o.google.revoke(stored.refreshToken);
+      if (provider === 'meta') await o.meta.revoke(stored.accessToken);
+      else if (provider === 'x') await x.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'x'), stored.refreshToken);
+      else await o.google.revoke(stored.refreshToken);
     } catch { /* the token is deleted either way */ }
     o.secrets.delete(ref);
   }

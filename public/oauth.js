@@ -1,9 +1,9 @@
-// Finishes a Google or Meta connection from Ordix's own page, so the session cookie is sent (same-site),
+// Finishes a Google, Meta or X connection from Ordix's own page, so the session cookie is sent (same-site),
 // then removes the one-time code from the address bar and returns to the client's workspace.
 (function () {
   'use strict';
   var query = location.search;
-  var provider = /\/oauth\/meta\//.test(location.pathname) ? 'meta' : 'google';
+  var provider = (location.pathname.match(/^\/oauth\/(google|meta|x)\//) || [])[1] || 'google';
   history.replaceState(null, '', location.pathname);
   fetch('/oauth/' + provider + '/finish', { method: 'POST', credentials: 'same-origin',
     headers: { 'content-type': 'application/json', 'x-requested-with': 'ordix' }, body: JSON.stringify({ query: query }) })

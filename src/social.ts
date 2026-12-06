@@ -1,6 +1,7 @@
-// Social posting: drafts for a client's Facebook Page and linked Instagram account, published now or on a
-// schedule (Ordix publishes due posts itself), with the agency's live-actions setting deciding whether a post
-// needs approval first. Images can be uploaded; they're served at /media/<random name> so Meta can fetch them.
+// Social posting: drafts for a client's Facebook Page, linked Instagram account and X account, published now or
+// on a schedule (Ordix publishes due posts itself), with the agency's live-actions setting deciding whether a post
+// needs approval first. Images can be uploaded; they're served at /media/<random name> so Meta can fetch them
+// (X gets the image uploaded to it directly). X posts are limited to 280 characters (a link counts as 23).
 //
 // Drafts are written as the member (row-level security: social edit). Scheduling, approval and publishing run
 // after the access checks with the member (or the scheduler) as the recorded actor.
@@ -10,10 +11,13 @@ import { join } from 'node:path';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta } from './meta.ts';
+import { XError, createX, xLength, type X } from './x.ts';
 import type { Connections } from './connections.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Network = 'facebook' | 'instagram';
+type Network = 'facebook' | 'instagram' | 'x';
+const NETWORKS: Network[] = ['facebook', 'instagram', 'x'];
+export const X_LIMIT = 280;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
   scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string }>>;
@@ -26,7 +30,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   if (/instagram_needs_image/.test(msg)) return 'Instagram posts need an image';
   if (/something_to_post/.test(msg)) return 'Write something or add an image';
   if (/link_url_check|image_url_check/.test(msg)) return 'Links and images must start with https://';
-  if (/networks_check/.test(msg)) return 'Choose Facebook, Instagram or both';
+  if (/networks_check/.test(msg)) return 'Choose Facebook, Instagram, X or a mix';
   if (/message_check/.test(msg)) return 'Posts can be up to 2,200 characters';
   if (/row-level security|permission denied/.test(msg)) return 'Your role doesn’t allow this';
   if (/violates (check|not-null|foreign key|unique)/.test(msg)) return fallback;
@@ -38,8 +42,13 @@ const MEDIA_TYPES: Record<string, { ext: string; magic: number[] }> = {
 };
 export const MEDIA_NAME = /^[0-9a-f]{32}\.(jpg|png)$/;
 
-export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; mediaDir: string; publicUrl: string; now?: () => Date }) {
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; mediaDir: string; publicUrl: string; now?: () => Date }) {
   const now = o.now ?? (() => new Date());
+  const x = o.x ?? createX();
+  /** The client's connected X account (the newest open connection). */
+  const xAccount = (clientId: string) => q<{ conn: string; username: string } | null>(`
+    SELECT json_build_object('conn', c.id, 'username', ltrim(p.label, '@')) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
+    WHERE p.client_id = :'c'::uuid AND p.kind = 'x_account' AND c.status = 'connected' ORDER BY c.connected_at DESC LIMIT 1;`, { c: clientId });
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const sys = (actor: string, id: string, set: string, vars: Record<string, string> = {}) =>
@@ -67,13 +76,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       SELECT coalesce(json_agg(DISTINCT jsonb_build_object('id', p.external_id, 'label', p.label)), '[]')
       FROM connection_properties p JOIN connections c ON c.id = p.connection_id
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
-    return { ...d, pages };
+    const xa = xAccount(clientId);
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
     const s = (k: string, max = 2200) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
-    const nets = (Array.isArray(b.networks) ? b.networks : ['facebook']).map(String).filter(n => n === 'facebook' || n === 'instagram');
-    if (!nets.length) throw new AuthError(400, 'Choose Facebook, Instagram or both');
+    const nets = (Array.isArray(b.networks) ? b.networks : ['facebook']).map(String).filter(n => (NETWORKS as string[]).includes(n));
+    if (!nets.length) throw new AuthError(400, 'Choose Facebook, Instagram, X or a mix');
     const at = s('scheduled_at', 40);
     if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
     const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), link: s('link_url', 500), img: s('image_url', 500),
@@ -94,37 +104,69 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
   }
 
+  const xText = (p: Post) => (p.link_url && !p.message.includes(p.link_url) ? `${p.message}\n\n${p.link_url}` : p.message).trim();
   function ready(p: Post) {
-    if (!p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
+    const meta = p.networks.some(n => n === 'facebook' || n === 'instagram');
+    if (meta && !p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
     if (!p.message && !p.image_url) throw new AuthError(400, 'Write something or add an image');
     if (p.networks.includes('instagram') && !p.image_url) throw new AuthError(400, 'Instagram posts need an image');
+    if (p.networks.includes('x')) {
+      if (!xAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s X account first (Connected accounts)');
+      const n = xLength(xText(p));
+      if (n > X_LIMIT) throw new AuthError(400, `X posts can be up to ${X_LIMIT} characters (a link counts as 23); this one is ${n}`);
+      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For X, upload the image in Ordix');
+    }
+  }
+  /** An image uploaded to Ordix (needed for X, which takes the image's bytes rather than an address). */
+  function localMedia(url: string): Buffer | null {
+    const prefix = `${o.publicUrl.replace(/\/$/, '')}/media/`;
+    if (!url.startsWith(prefix)) return null;
+    const f = media(url.slice(prefix.length));
+    return f ? f.body : null;
   }
   const future = (p: Post) => !!p.scheduled_at && Date.parse(p.scheduled_at) > now().getTime() + 30_000;
 
   /** Publishes to each chosen network; one failing doesn't stop the other. */
   async function publish(actor: string, p: Post): Promise<Post> {
     sys(actor, p.id, `status = 'publishing'`);
-    const conn = q<string | null>(`
-      SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
-      WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND pr.external_id = :'pg' AND c.status = 'connected'
-      ORDER BY c.connected_at DESC LIMIT 1;`, { c: p.client_id, pg: p.page_id });
     const results: Post['results'] = {};
-    try {
-      if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected. Reconnect it in Connected accounts.');
-      const token = await o.connections.accessToken(conn);
-      for (const n of p.networks) {
-        try {
-          results[n] = n === 'facebook'
-            ? await o.meta.publishToPage(token, p.page_id, { message: p.message, link: p.link_url || undefined, image: p.image_url || undefined })
-            : await o.meta.publishToInstagram(token, p.page_id, { caption: [p.message, p.link_url].filter(Boolean).join('\n\n'), image: p.image_url });
-        } catch (e) {
-          if (!(e instanceof MetaError) && !(e instanceof AuthError)) throw e;
-          results[n] = { error: e.message };
+    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError;
+    const metaNets = p.networks.filter(n => n !== 'x');
+    if (metaNets.length) {
+      const conn = q<string | null>(`
+        SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+        WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND pr.external_id = :'pg' AND c.status = 'connected'
+        ORDER BY c.connected_at DESC LIMIT 1;`, { c: p.client_id, pg: p.page_id });
+      try {
+        if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected. Reconnect it in Connected accounts.');
+        const token = await o.connections.accessToken(conn);
+        for (const n of metaNets) {
+          try {
+            results[n] = n === 'facebook'
+              ? await o.meta.publishToPage(token, p.page_id, { message: p.message, link: p.link_url || undefined, image: p.image_url || undefined })
+              : await o.meta.publishToInstagram(token, p.page_id, { caption: [p.message, p.link_url].filter(Boolean).join('\n\n'), image: p.image_url });
+          } catch (e) {
+            if (!known(e)) throw e;
+            results[n] = { error: (e as Error).message };
+          }
         }
+      } catch (e) {
+        const msg = known(e) ? (e as Error).message : 'Publishing failed. Try again.';
+        for (const n of metaNets) results[n] ??= { error: msg };
       }
-    } catch (e) {
-      const msg = e instanceof MetaError || e instanceof AuthError ? e.message : 'Publishing failed. Try again.';
-      for (const n of p.networks) results[n] = { error: msg };
+    }
+    if (p.networks.includes('x')) {
+      try {
+        const acct = xAccount(p.client_id);
+        if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected. Reconnect it in Connected accounts.');
+        const token = await o.connections.accessToken(acct.conn);
+        const img = p.image_url ? localMedia(p.image_url) : null;
+        if (p.image_url && !img) throw new AuthError(400, 'For X, upload the image in Ordix');
+        const mediaIds = img ? [await x.uploadImage(token, img)] : [];
+        results.x = await x.post(token, acct.username, { text: xText(p), mediaIds });
+      } catch (e) {
+        results.x = { error: known(e) ? (e as Error).message : 'Publishing to X failed. Try again.' };
+      }
     }
     const ok = p.networks.filter(n => results[n]?.id).length;
     const status = ok === p.networks.length ? 'published' : ok ? 'partly_published' : 'failed';
