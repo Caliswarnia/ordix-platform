@@ -94,8 +94,8 @@ export function createAppServer(o: AppOptions): Server {
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
   if (o.aiSchedule) {
-    // Monthly AI search checks: look every hour for clients not yet checked this month.
-    const tick = () => { ai.runDue().catch(() => {}); };
+    // AI search checks: every hour, monthly questions not yet asked this month, then daily ones not yet asked today.
+    const tick = () => { ai.runDue().then(() => ai.runDaily()).catch(() => {}); };
     setTimeout(tick, 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl });

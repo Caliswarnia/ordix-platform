@@ -1426,7 +1426,25 @@
       var d = r.data || {};
       if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
       var edit = can('ai', 'edit'), p = d.profile || { industry: '', services: [], locations: [] }, html = '';
-      // Results first
+      // Daily prompt tracking (last 30 days): how often named, tone, place among brands, AI Share of Voice, cited sources
+      var rc = d.recent || {}, tk = d.tracked || [];
+      if (rc.answers) {
+        html += '<div class="tiles"><div class="card tile"><span class="k">Named, last 30 days</span><span class="v">' + Math.round(rc.mentioned / rc.answers * 100) + '%</span><span class="small muted">' + num(rc.mentioned) + ' of ' + num(rc.answers) + ' answers</span></div>' +
+          '<div class="card tile"><span class="k">Tone when named</span><span class="v small"><span class="pill p-good">' + num(rc.positive) + ' positive</span> <span class="pill">' + num(rc.neutral) + ' neutral</span> <span class="pill p-bad">' + num(rc.negative) + ' negative</span></span><span class="small muted">Estimated from the wording</span></div>' +
+          '<div class="card tile"><span class="k">Average place in answers</span><span class="v">' + (rc.avgRank == null ? '\u2014' : '#' + rc.avgRank) + '</span><span class="small muted">Among the client and confirmed competitors</span></div></div>';
+        var vt = (d.voice || []).reduce(function (a, v) { return a + Number(v.answers); }, 0);
+        if (vt) html += '<div class="card"><div class="card-h"><h3>AI Share of Voice (last 30 days)</h3><span class="small muted">Share of brand mentions across all answers</span></div><div class="card-b"><ul class="checks">' + d.voice.map(function (v) {
+          var pct = Math.round(Number(v.answers) / vt * 1000) / 10; return '<li><svg class="spark wide" viewBox="0 0 100 10" aria-hidden="true"><rect x="0" y="0" width="' + Math.max(1, pct) + '" height="10"></rect></svg> <b>' + pct + '%</b> ' + esc(v.brand) + ' <span class="small muted">' + num(v.answers) + ' answers</span></li>'; }).join('') + '</ul></div></div>';
+        if ((d.cited || []).length) html += table('Sources the AI tools cite most (last 30 days)', ['Site', 'Answers citing it'], d.cited.map(function (c) { return [(c.own ? '<b>' + esc(c.host) + '</b> <span class="pill p-good">client</span>' : esc(c.host)), num(c.n)]; }));
+      }
+      if (tk.length) html += table('Tracked daily', ['Question'].concat(['openai', 'perplexity', 'gemini'].map(function (e) { return ENGINE_NAMES[e]; })).concat(['30 days']), tk.map(function (t) {
+        var by = {}; t.latest.forEach(function (l) { by[l.engine] = l; });
+        var cell = function (e) { var l = by[e]; if (!l) return '\u2014'; if (l.error) return '<span class="small err">error</span>';
+          return l.mentioned ? '<span class="pill ' + (l.sentiment === 'positive' ? 'p-good' : l.sentiment === 'negative' ? 'p-bad' : '') + '">' + (l.rank ? '#' + l.rank : 'named') + (l.linked ? ' \u00B7 linked' : '') + '</span>' : '<span class="muted">not named</span>'; };
+        var h = t.history.filter(function (x) { return x.pct != null; });
+        var spark = h.length > 1 ? '<svg class="spark" viewBox="0 0 ' + h.length * 4 + ' 20" aria-hidden="true">' + h.map(function (x, i) { var v = Math.max(1, Math.round(Number(x.pct) / 5)); return '<rect x="' + i * 4 + '" y="' + (20 - v) + '" width="3" height="' + v + '"></rect>'; }).join('') + '</svg>' : '';
+        return [esc(t.question)].concat(['openai', 'perplexity', 'gemini'].map(cell)).concat([spark]); }));
+      // Monthly results
       var months = {}; (d.trend || []).forEach(function (t) { (months[t.month] = months[t.month] || {})[t.engine] = t; });
       var mk = Object.keys(months).sort().reverse();
       if (mk.length) {
@@ -1454,7 +1472,9 @@
           ((d.engines || []).length ? '<button type="button" class="btn" id="ai-run">Check now</button>' : '') + '</div>' : '') + '</form></div>';
       var qs = d.questions || [];
       html += '<div class="card"><div class="card-h"><h3>Buyer questions (' + qs.filter(function (q) { return q.active; }).length + ' active)</h3></div><div class="card-b">' +
-        (qs.length ? qs.map(function (q) { return '<label class="row"><input type="checkbox" data-aiq="' + q.id + '"' + (q.active ? ' checked' : '') + (edit ? '' : ' disabled') + '> ' + esc(q.question) + '</label>'; }).join('') : '<p class="muted">No questions yet.</p>') +
+        '<p class="small muted">Active questions are asked monthly; mark up to 25 to track daily (each daily question is asked of every connected AI tool each day, billed to the agency\u2019s keys).</p>' +
+        (qs.length ? qs.map(function (q) { return '<div class="row"><label class="grow"><input type="checkbox" data-aiq="' + q.id + '"' + (q.active ? ' checked' : '') + (edit ? '' : ' disabled') + '> ' + esc(q.question) + '</label>' +
+          (q.active ? '<label class="small"><input type="checkbox" data-aid="' + q.id + '"' + (q.daily ? ' checked' : '') + (edit ? '' : ' disabled') + '> Daily</label>' : '') + '</div>'; }).join('') : '<p class="muted">No questions yet.</p>') +
         (edit ? '<form id="aiq" class="row" novalidate><input id="aiq-t" class="grow" placeholder="Add a question buyers ask"><button class="btn">Add</button></form>' : '') + '</div></div>';
       html += '<div class="card"><div class="card-h"><h3>AI tools</h3></div><div class="card-b"><p class="small">' + ['openai', 'perplexity', 'gemini'].map(function (e) {
         return esc(ENGINE_NAMES[e]) + ' <span class="pill ' + ((d.engines || []).indexOf(e) >= 0 ? 'p-good">connected' : '">no key') + '</span>'; }).join(' · ') +
@@ -1468,6 +1488,7 @@
       if ($('ai-seed')) $('ai-seed').addEventListener('click', function () { api('POST', '/api/clients/' + clientId + '/ai/seed', {}).then(function (r) { after(r.status === 200 ? r.data.added + ' questions added' : '')(r); }); });
       if ($('ai-run')) $('ai-run').addEventListener('click', function () { toast('Checking… this takes a minute'); api('POST', '/api/clients/' + clientId + '/ai/run', {}).then(after('Check finished')); });
       if ($('aiq')) $('aiq').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/ai/questions', { questions: [$('aiq-t').value] }).then(after('')); });
+      root.querySelectorAll('[data-aid]').forEach(function (c) { c.addEventListener('change', function () { api('POST', '/api/ai-questions/' + c.dataset.aid, { daily: c.checked }).then(after(c.checked ? 'Tracked daily' : 'Back to monthly')); }); });
       root.querySelectorAll('[data-aiq]').forEach(function (c) { c.addEventListener('change', function () { api('POST', '/api/ai-questions/' + c.dataset.aiq, { active: c.checked }).then(after('')); }); });
       $('aik').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/agency/ai-keys', { provider: $('aik-p').value, key: $('aik-k').value }).then(after('Key saved')); });
     });

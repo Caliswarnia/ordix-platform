@@ -39,6 +39,7 @@ export function createEngines(fetchFn: FetchFn = (u, i) => fetch(u, i as Request
         return { text: d.choices?.[0]?.message?.content ?? '',
                  sources: (d.search_results ?? []).map((s: any) => s.url).concat(d.citations ?? []).filter(Boolean) };
       }
+      if (engine !== 'gemini') throw new Error('Not an answer engine');
       const d = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, { 'x-goog-api-key': key },
         { contents: [{ parts: [{ text: question }] }], tools: [{ google_search: {} }] });
       const c = d.candidates?.[0];
@@ -54,13 +55,33 @@ const sameSite = (host: string, domain: string) => host === domain || host.endsW
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const namedIn = (text: string, name: string) => name.trim().length > 2 && new RegExp(`\\b${escapeRe(name.trim())}\\b`, 'i').test(text);
 
-/** Did the answer name or link the client, and which competitors did it name or link? */
+const POS = /\b(best|top|leading|trusted|reliable|recommended|recommend|excellent|outstanding|great|highly rated|well[- ]reviewed|reputable|praised|popular|known for|fast|responsive|affordable|award[- ]winning|experienced|professional|friendly|5[- ]star|five[- ]star)\b/gi;
+const NEG = /\b(avoid|complaints?|poor|bad|worst|negative reviews?|lawsuits?|scam|slow|overpriced|unreliable|unprofessional|issues|problems|mixed reviews|low[- ]rated|declined|controversy|criticized|criticised|1[- ]star|one[- ]star)\b/gi;
+/** Estimated tone toward a brand: positive and negative words in the sentences that name it. */
+export function sentimentAbout(text: string, names: string[]): 'positive' | 'neutral' | 'negative' | null {
+  const ns = names.map(n => n.trim().toLowerCase()).filter(n => n.length > 2);
+  const sentences = text.split(/(?<=[.!?])\s+|\n+/).filter(x => ns.some(n => x.toLowerCase().includes(n)));
+  if (!sentences.length) return null;
+  const t = sentences.join(' '), score = (t.match(POS)?.length ?? 0) - 1.5 * (t.match(NEG)?.length ?? 0);
+  return score >= 1 ? 'positive' : score < 0 ? 'negative' : 'neutral';
+}
+/** Where a brand first appears in the text (name or domain), or -1. */
+const firstAt = (text: string, name: string, domain: string) => {
+  const l = text.toLowerCase(), hits = [name.trim().length > 2 ? l.search(new RegExp(`\\b${escapeRe(name.trim().toLowerCase())}\\b`)) : -1, domain ? l.indexOf(domain) : -1].filter(i => i >= 0);
+  return hits.length ? Math.min(...hits) : -1;
+};
+
+/** Did the answer name or link the client, which competitors did it name or link, in what order, and in what tone? */
 export function analyze(a: Answer, client: { name: string; domain: string }, competitors: { name: string; domain: string }[]) {
   const hosts = a.sources.map(hostOf).filter(Boolean);
   const linked = Boolean(client.domain) && hosts.some(h => sameSite(h, client.domain));
   const mentioned = linked || namedIn(a.text, client.name) || (Boolean(client.domain) && a.text.toLowerCase().includes(client.domain));
   const named = competitors.filter(c => namedIn(a.text, c.name) || a.text.toLowerCase().includes(c.domain) || hosts.some(h => sameSite(h, c.domain))).map(c => c.domain);
-  return { mentioned, linked, competitors: named, hosts };
+  const order = [{ domain: client.domain || client.name, at: firstAt(a.text, client.name, client.domain), own: true },
+    ...competitors.map(c => ({ domain: c.domain, at: firstAt(a.text, c.name, c.domain), own: false }))].filter(x => x.at >= 0).sort((x, y) => x.at - y.at);
+  const rank = order.findIndex(x => x.own);
+  return { mentioned, linked, competitors: named, hosts, brands: order.map(x => x.domain), rank: rank >= 0 ? rank + 1 : null,
+    sentiment: mentioned ? sentimentAbout(a.text, [client.name, client.domain]) ?? 'neutral' : null };
 }
 
 /** Starter buyer questions from what the client sells and where. */
@@ -81,6 +102,7 @@ export function seedQuestions(p: { industry: string; services: string[]; locatio
 }
 
 const monthOf = (d: Date) => `${d.toISOString().slice(0, 7)}-01`;
+const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 
 export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?: Engines; now?: () => Date }) {
   const engines = o.engines ?? createEngines();
@@ -100,8 +122,25 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
       WITH latest AS (SELECT max(run_month) AS mo FROM ai_checks WHERE client_id = :'c'::uuid)
       SELECT json_build_object(
         'profile', (SELECT json_build_object('industry', industry, 'services', services, 'locations', locations) FROM client_profiles WHERE client_id = :'c'::uuid),
-        'questions', (SELECT coalesce(json_agg(json_build_object('id', id, 'question', question, 'active', active) ORDER BY active DESC, created_at), '[]') FROM ai_questions WHERE client_id = :'c'::uuid),
-        'engines', (SELECT coalesce(json_agg(provider), '[]') FROM agency_api_keys),
+        'questions', (SELECT coalesce(json_agg(json_build_object('id', id, 'question', question, 'active', active, 'daily', daily) ORDER BY active DESC, daily DESC, created_at), '[]') FROM ai_questions WHERE client_id = :'c'::uuid),
+        'tracked', (SELECT coalesce(json_agg(t ORDER BY t.question), '[]') FROM (
+            SELECT q.id, q.question, (SELECT coalesce(json_agg(json_build_object('engine', l.engine, 'day', l.run_day, 'mentioned', l.mentioned, 'linked', l.linked, 'sentiment', l.sentiment,
+                     'rank', l.rank_in_answer, 'brands', l.brands, 'error', l.error) ORDER BY l.engine), '[]')
+                   FROM (SELECT DISTINCT ON (engine) * FROM ai_checks x WHERE x.question_id = q.id ORDER BY engine, run_day DESC) l) AS latest,
+                 (SELECT coalesce(json_agg(h ORDER BY h.day), '[]') FROM (SELECT run_day AS day, round(100.0 * count(*) FILTER (WHERE mentioned) / nullif(count(*) FILTER (WHERE error IS NULL), 0)) AS pct
+                   FROM ai_checks x WHERE x.question_id = q.id AND run_day > :'day'::date - 30 GROUP BY run_day) h) AS history
+            FROM ai_questions q WHERE q.client_id = :'c'::uuid AND q.daily AND q.active) t),
+        'recent', (SELECT json_build_object('answers', count(*), 'mentioned', count(*) FILTER (WHERE mentioned), 'linked', count(*) FILTER (WHERE linked),
+            'positive', count(*) FILTER (WHERE sentiment = 'positive'), 'neutral', count(*) FILTER (WHERE sentiment = 'neutral'), 'negative', count(*) FILTER (WHERE sentiment = 'negative'),
+            'avgRank', round(avg(rank_in_answer), 1))
+          FROM ai_checks WHERE client_id = :'c'::uuid AND error IS NULL AND run_day > :'day'::date - 30),
+        'voice', (SELECT coalesce(json_agg(v ORDER BY v.answers DESC), '[]') FROM (
+            SELECT b AS brand, count(*) AS answers FROM ai_checks x, unnest(x.brands) b WHERE x.client_id = :'c'::uuid AND x.error IS NULL AND x.run_day > :'day'::date - 30 GROUP BY b) v),
+        'cited', (SELECT coalesce(json_agg(s ORDER BY s.n DESC, s.host), '[]') FROM (
+            SELECT e ->> 'host' AS host, bool_or((e ->> 'own')::boolean) AS own, count(DISTINCT x.id) AS n
+            FROM ai_checks x, jsonb_array_elements(x.sources) e WHERE x.client_id = :'c'::uuid AND x.error IS NULL AND x.run_day > :'day'::date - 30 AND e ->> 'host' <> ''
+            GROUP BY 1 ORDER BY 3 DESC LIMIT 20) s),
+        'engines', (SELECT coalesce(json_agg(provider), '[]') FROM agency_api_keys WHERE provider IN ('openai','perplexity','gemini')),
         'trend', (SELECT coalesce(json_agg(t ORDER BY t.month, t.engine), '[]') FROM (
             SELECT run_month AS month, engine, count(*) FILTER (WHERE error IS NULL) AS asked,
                    count(*) FILTER (WHERE mentioned) AS mentioned, count(*) FILTER (WHERE linked) AS linked
@@ -118,7 +157,7 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
             GROUP BY q.id, q.question) g),
         'competitors', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'domain', domain, 'status', status, 'source', source) ORDER BY status, name), '[]')
                         FROM client_competitors WHERE client_id = :'c'::uuid AND status <> 'rejected'),
-        'lastRun', (SELECT max(checked_at) FROM ai_checks WHERE client_id = :'c'::uuid));`, { c: clientId });
+        'lastRun', (SELECT max(checked_at) FROM ai_checks WHERE client_id = :'c'::uuid));`, { c: clientId, day: dayOf(now()) });
   }
 
   function saveProfile(m: Member, clientId: string, p: { industry: string; services: string[]; locations: string[] }) {
@@ -147,12 +186,18 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
     return addQuestions(m, clientId, seedQuestions(p));
   }
 
-  function setQuestion(m: Member, questionId: string, patch: { active?: boolean; question?: string }) {
+  function setQuestion(m: Member, questionId: string, patch: { active?: boolean; question?: string; daily?: boolean }) {
     const clientId = as<string | null>(m, `SELECT to_json(client_id) FROM ai_questions WHERE id = :'q'::uuid;`, { q: questionId });
     if (!clientId) throw new AuthError(404, 'Question not found');
     need(m, clientId, 'ai', 'edit');
-    as(m, `UPDATE ai_questions SET active = coalesce(nullif(:'a', '')::boolean, active), question = coalesce(nullif(:'t', ''), question) WHERE id = :'q'::uuid; SELECT 'null'::json;`,
-      { q: questionId, a: patch.active === undefined ? '' : String(patch.active), t: patch.question?.trim() ?? '' });
+    try {
+      as(m, `UPDATE ai_questions SET active = coalesce(nullif(:'a', '')::boolean, active), question = coalesce(nullif(:'t', ''), question), daily = coalesce(nullif(:'d', '')::boolean, daily)
+             WHERE id = :'q'::uuid; SELECT 'null'::json;`,
+        { q: questionId, a: patch.active === undefined ? '' : String(patch.active), t: patch.question?.trim() ?? '', d: patch.daily === undefined ? '' : String(patch.daily) });
+    } catch (e) {
+      if (/up to 25 questions daily/.test(String((e as { stderr?: string }).stderr ?? ''))) throw new AuthError(400, 'A client can track up to 25 questions daily. Stop tracking one first.');
+      throw e;
+    }
   }
 
   /** Owner only: an answer-engine key for the agency. */
@@ -172,18 +217,21 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
   }
 
   /** Asks every active question of every engine the agency has a key for, once per month. */
-  async function runClient(clientId: string, actor = 'ordix:ai-search'): Promise<{ asked: number; skipped: number }> {
+  async function runClient(clientId: string, actor = 'ordix:ai-search', mode: 'monthly' | 'daily' | 'all' = 'monthly'): Promise<{ asked: number; skipped: number }> {
     const ctx = q<{ agencyId: string; name: string; domain: string;
                     keys: { provider: Engine; model: string; ref: string }[];
                     questions: { id: string; question: string }[];
                     competitors: { name: string; domain: string }[] }>(`
       SELECT json_build_object('agencyId', c.agency_id, 'name', c.name, 'domain', lower(coalesce(c.domain, '')),
-        'keys', (SELECT coalesce(json_agg(json_build_object('provider', provider, 'model', model, 'ref', secret_ref)), '[]') FROM agency_api_keys k WHERE k.agency_id = c.agency_id),
-        'questions', (SELECT coalesce(json_agg(json_build_object('id', id, 'question', question)), '[]') FROM ai_questions WHERE client_id = c.id AND active),
+        'keys', (SELECT coalesce(json_agg(json_build_object('provider', provider, 'model', model, 'ref', secret_ref)), '[]') FROM agency_api_keys k WHERE k.agency_id = c.agency_id AND k.provider IN ('openai','perplexity','gemini')),
+        'questions', (SELECT coalesce(json_agg(json_build_object('id', id, 'question', question, 'daily', daily)), '[]') FROM ai_questions WHERE client_id = c.id AND active
+                        AND (:'mode' = 'all' OR daily = (:'mode' = 'daily'))),
         'competitors', (SELECT coalesce(json_agg(json_build_object('name', name, 'domain', domain)), '[]') FROM client_competitors WHERE client_id = c.id AND status = 'confirmed'))
-      FROM clients c WHERE c.id = :'c'::uuid;`, { c: clientId });
-    const month = monthOf(now());
-    const done = new Set(q<string[]>(`SELECT coalesce(json_agg(question_id || '|' || engine), '[]') FROM ai_checks WHERE client_id = :'c'::uuid AND run_month = :'mo'::date;`, { c: clientId, mo: month }));
+      FROM clients c WHERE c.id = :'c'::uuid;`, { c: clientId, mode });
+    const month = monthOf(now()), today = dayOf(now());
+    // Monthly questions are asked once a month, daily ones once a day.
+    const done = new Set(q<string[]>(`SELECT coalesce(json_agg(x.question_id || '|' || x.engine), '[]') FROM ai_checks x JOIN ai_questions q ON q.id = x.question_id
+      WHERE x.client_id = :'c'::uuid AND (x.run_day = :'day'::date OR (NOT q.daily AND x.run_month = :'mo'::date));`, { c: clientId, mo: month, day: today }));
     const domain = ctx.domain.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
     let asked = 0, skipped = 0;
     const hostCount = new Map<string, number>();
@@ -196,18 +244,19 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
           const a = await engines.ask(k.provider, key, k.model, qu.question);
           const r = analyze(a, { name: ctx.name, domain }, ctx.competitors);
           for (const h of new Set(r.hosts)) if (h !== domain && !GENERIC.test(h)) hostCount.set(h, (hostCount.get(h) ?? 0) + 1);
-          row = { mentioned: String(r.mentioned), linked: String(r.linked), comps: JSON.stringify(r.competitors), err: '',
+          row = { mentioned: String(r.mentioned), linked: String(r.linked), comps: JSON.stringify(r.competitors), err: '', sentiment: r.sentiment ?? '', rank: r.rank === null ? '' : String(r.rank), brands: JSON.stringify(r.brands),
                   sources: JSON.stringify([...new Set(a.sources)].slice(0, 15).map(u => ({ url: u, host: hostOf(u), own: Boolean(domain) && sameSite(hostOf(u), domain) }))),
                   excerpt: a.text.replace(/\s+/g, ' ').slice(0, 600) };
         } catch (e) {
-          row = { mentioned: 'false', linked: 'false', comps: '[]', sources: '[]', excerpt: '', err: String((e as Error).message).slice(0, 300) };
+          row = { mentioned: 'false', linked: 'false', comps: '[]', sources: '[]', excerpt: '', err: String((e as Error).message).slice(0, 300), sentiment: '', rank: '', brands: '[]' };
         }
         q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-           INSERT INTO ai_checks (agency_id, client_id, question_id, engine, run_month, mentioned, linked, competitors, sources, excerpt, error)
-           SELECT :'a'::uuid, :'c'::uuid, :'q'::uuid, :'e', :'mo'::date, :'mentioned'::boolean, :'linked'::boolean,
-                  ARRAY(SELECT jsonb_array_elements_text(:'comps'::jsonb)), :'sources'::jsonb, :'excerpt', nullif(:'err', '')
+           INSERT INTO ai_checks (agency_id, client_id, question_id, engine, run_month, run_day, mentioned, linked, competitors, sources, excerpt, error, sentiment, rank_in_answer, brands)
+           SELECT :'a'::uuid, :'c'::uuid, :'q'::uuid, :'e', :'mo'::date, :'day'::date, :'mentioned'::boolean, :'linked'::boolean,
+                  ARRAY(SELECT jsonb_array_elements_text(:'comps'::jsonb)), :'sources'::jsonb, :'excerpt', nullif(:'err', ''), nullif(:'sentiment', ''), nullif(:'rank', '')::int,
+                  ARRAY(SELECT jsonb_array_elements_text(:'brands'::jsonb))
            ON CONFLICT DO NOTHING; SELECT 'null'::json; COMMIT;`,
-          { actor, a: ctx.agencyId, c: clientId, q: qu.id, e: k.provider, mo: month, ...row });
+          { actor, a: ctx.agencyId, c: clientId, q: qu.id, e: k.provider, mo: month, day: today, ...row });
         asked++;
       }
     }
@@ -225,19 +274,31 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
     need(m, clientId, 'ai', 'edit');
     const recent = q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM ai_checks WHERE client_id = :'c'::uuid AND checked_at > now() - interval '1 day'));`, { c: clientId });
     if (recent) throw new AuthError(429, 'Already checked in the last day. Results update monthly.');
-    if (!q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM agency_api_keys k JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid));`, { c: clientId }))
+    if (!q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM agency_api_keys k JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid AND k.provider IN ('openai','perplexity','gemini')));`, { c: clientId }))
       throw new AuthError(400, 'Add a ChatGPT, Perplexity or Gemini API key first');
-    return runClient(clientId, m.email);
+    return runClient(clientId, m.email, 'all');
   }
 
   /** The monthly job: every client with active questions and an agency key, not yet checked this month. */
   async function runDue(): Promise<number> {
     const due = q<string[]>(`SELECT coalesce(json_agg(c.id), '[]') FROM clients c
       WHERE c.archived_at IS NULL AND EXISTS (SELECT 1 FROM ai_questions q WHERE q.client_id = c.id AND q.active)
-        AND EXISTS (SELECT 1 FROM agency_api_keys k WHERE k.agency_id = c.agency_id)
-        AND NOT EXISTS (SELECT 1 FROM ai_checks x WHERE x.client_id = c.id AND x.run_month = :'mo'::date)
+        AND EXISTS (SELECT 1 FROM agency_api_keys k WHERE k.agency_id = c.agency_id AND k.provider IN ('openai','perplexity','gemini'))
+        AND NOT EXISTS (SELECT 1 FROM ai_checks x JOIN ai_questions q2 ON q2.id = x.question_id WHERE x.client_id = c.id AND x.run_month = :'mo'::date AND NOT q2.daily)
+        AND EXISTS (SELECT 1 FROM ai_questions q3 WHERE q3.client_id = c.id AND q3.active AND NOT q3.daily)
         AND EXISTS (SELECT 1 FROM agencies a WHERE a.id = c.agency_id AND a.status = 'active') AND agency_may_act(c.agency_id);`, { mo: monthOf(now()) });
     for (const id of due) { try { await runClient(id); } catch { /* the next pass retries */ } }
+    return due.length;
+  }
+
+  /** The daily job: clients with daily questions not yet asked today (agency has a key and may act). */
+  async function runDaily(): Promise<number> {
+    const due = q<string[]>(`SELECT coalesce(json_agg(c.id), '[]') FROM clients c
+      WHERE c.archived_at IS NULL AND EXISTS (SELECT 1 FROM agency_api_keys k WHERE k.agency_id = c.agency_id AND k.provider IN ('openai','perplexity','gemini'))
+        AND EXISTS (SELECT 1 FROM ai_questions q WHERE q.client_id = c.id AND q.active AND q.daily
+                    AND NOT EXISTS (SELECT 1 FROM ai_checks x WHERE x.question_id = q.id AND x.run_day = :'day'::date))
+        AND EXISTS (SELECT 1 FROM agencies a WHERE a.id = c.agency_id AND a.status = 'active') AND agency_may_act(c.agency_id);`, { day: dayOf(now()) });
+    for (const id of due) { try { await runClient(id, 'ordix:ai-search', 'daily'); } catch { /* the next pass retries */ } }
     return due.length;
   }
 
@@ -262,6 +323,6 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
     as(m, `UPDATE client_competitors SET status = :'s', decided_by = :'by' WHERE id = :'i'::uuid; SELECT 'null'::json;`, { i: id, s: status, by: m.email });
   }
 
-  return { overview, saveProfile, addQuestions, seed, setQuestion, saveKey, runClient, runNow, runDue, competitors, addCompetitor, decideCompetitor };
+  return { overview, saveProfile, addQuestions, seed, setQuestion, saveKey, runClient, runNow, runDue, runDaily, competitors, addCompetitor, decideCompetitor };
 }
 export type AiSearch = ReturnType<typeof createAiSearch>;

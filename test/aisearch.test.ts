@@ -11,7 +11,7 @@ import { createAppServer } from '../src/server.ts';
 import { LocalEncryptedStore } from '../src/secrets.ts';
 import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
-import { analyze, seedQuestions, type Engines, type Engine } from '../src/aisearch.ts';
+import { analyze, seedQuestions, sentimentAbout, createAiSearch, type Engines, type Engine } from '../src/aisearch.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -24,7 +24,7 @@ const fakeEngines: Engines = {
     asked.push(`${engine}:${key}:${question}`);
     if (/cost/i.test(question)) throw new Error('rate limited');
     if (/best/i.test(question)) return { text: 'Top picks: Strom Engineering and Kodiak Staffing. Desert Smiles is not listed.', sources: ['https://www.stromengineering.com/a', 'https://staffingreview.example/list', 'https://staffingreview.example/b'] };
-    return { text: 'Echelon Staffing Solutions deploys teams in 3 days.', sources: ['https://echelonstaffingsolutions.com/contingency-staffing/', 'https://staffingreview.example/c'] };
+    return { text: 'Echelon Staffing Solutions is a trusted firm that deploys teams in 3 days.', sources: ['https://echelonstaffingsolutions.com/contingency-staffing/', 'https://staffingreview.example/c'] };
   },
 };
 
@@ -118,4 +118,43 @@ test('access: client viewers read but can’t change; other agencies see nothing
   assert.equal((await viewer('POST', '/api/agency/ai-keys', { provider: 'openai', key: 'sk-'.padEnd(30, 'x') })).status, 403);
   const sug = (await owner('GET', `/api/clients/${echelon}/competitors`)).data.find((c: { status: string }) => c.status === 'suggested');
   assert.equal((await owner('POST', `/api/competitors/${sug.id}`, { status: 'rejected' })).status, 200);
+});
+
+test('analysis: place among brands and tone', () => {
+  const r = analyze({ text: 'Kodiak Staffing is fast. Echelon Staffing Solutions is a top, highly rated choice.', sources: [] },
+    { name: 'Echelon Staffing Solutions', domain: 'echelonstaffingsolutions.com' }, [{ name: 'Kodiak Staffing', domain: 'kodiakstaffing.com' }, { name: 'Strom', domain: 'strom.com' }]);
+  assert.deepEqual([r.rank, r.brands, r.sentiment], [2, ['kodiakstaffing.com', 'echelonstaffingsolutions.com'], 'positive']);
+  assert.equal(sentimentAbout('Acme has many complaints and slow service.', ['Acme']), 'negative');
+  assert.equal(sentimentAbout('Acme is in Phoenix.', ['Acme']), 'neutral');
+  assert.equal(sentimentAbout('Nobody here.', ['Acme']), null);
+  const none = analyze({ text: 'Nothing relevant.', sources: [] }, { name: 'Echelon', domain: 'e.com' }, []);
+  assert.deepEqual([none.rank, none.sentiment, none.brands], [null, null, []]);
+});
+
+test('daily prompt tracking: up to 25, asked once a day, never with a non-AI key; Share of Voice and sources', async () => {
+  const d0 = (await owner('GET', `/api/clients/${echelon}/ai`)).data;
+  const pick = d0.questions.find((q: any) => q.active && /choose/i.test(q.question));
+  assert.equal((await viewer('POST', `/api/ai-questions/${pick.id}`, { daily: true })).status, 403);
+  assert.equal((await owner('POST', `/api/ai-questions/${pick.id}`, { daily: true })).status, 200);
+  psql(cfg, `INSERT INTO agency_api_keys (agency_id, provider, model, secret_ref) SELECT agency_id, 'dataforseo', 'n/a', 'not-a-real-ref' FROM clients WHERE id = '${echelon}';`);
+  const many = Array.from({ length: 25 }, (_, i) => `Which staffing firm is number ${i} for us?`);
+  await owner('POST', `/api/clients/${echelon}/ai/questions`, { questions: many });
+  const qs = (await owner('GET', `/api/clients/${echelon}/ai`)).data.questions.filter((q: any) => /number \d+ for us/.test(q.question));
+  for (const q of qs.slice(0, 24)) assert.equal((await owner('POST', `/api/ai-questions/${q.id}`, { daily: true })).status, 200);
+  const over = await owner('POST', `/api/ai-questions/${qs[24].id}`, { daily: true });
+  assert.equal(over.status, 400); assert.match(over.data.error, /up to 25/);
+  for (const q of qs.slice(0, 24)) await owner('POST', `/api/ai-questions/${q.id}`, { active: false });
+  const ai = createAiSearch({ db: cfg, secrets: new LocalEncryptedStore(secretsFile, 'd'.repeat(64)), engines: fakeEngines, now: () => new Date(Date.now() + 86400000) });
+  const n = asked.length;
+  assert.equal(await ai.runDaily(), 1);
+  assert.deepEqual(asked.slice(n), [`perplexity:pplx-secret-key-1234567890:${pick.question}`], 'only the daily question, only with the AI key');
+  assert.equal(await ai.runDaily(), 0, 'once a day');
+  const d = (await owner('GET', `/api/clients/${echelon}/ai`)).data;
+  assert.deepEqual(d.engines, ['perplexity'], 'DataForSEO isn’t an AI tool');
+  assert.equal(d.tracked.length, 1); assert.equal(d.tracked[0].latest[0].mentioned, true);
+  assert.equal(d.tracked[0].latest[0].sentiment, 'positive'); assert.equal(d.tracked[0].latest[0].rank, 1);
+  assert.ok(d.recent.answers > 0 && d.recent.positive > 0);
+  assert.ok(d.voice.some((v: any) => v.brand === 'echelonstaffingsolutions.com'));
+  assert.ok(d.cited.some((c: any) => c.host === 'staffingreview.example'));
+  assert.ok(d.cited.some((c: any) => c.host === 'echelonstaffingsolutions.com' && c.own));
 });

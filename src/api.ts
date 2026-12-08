@@ -52,7 +52,7 @@
 //   POST /api/clients/:id/ai/questions    add questions { questions: [] }                ai: edit
 //   POST /api/clients/:id/ai/seed         starter questions from the profile             ai: edit
 //   POST /api/clients/:id/ai/run          check now (once a day)                         ai: edit
-//   POST /api/ai-questions/:id            { active?, question? }                         ai: edit
+//   POST /api/ai-questions/:id            { active?, question?, daily? }                       ai: edit
 //   POST /api/agency/ai-keys              { provider, key, model? }                      owner
 //   GET  /api/clients/:id/competitors     competitor list                                competitors: view
 //   POST /api/clients/:id/competitors     { name, domain } (confirmed)                   competitors: edit
@@ -525,7 +525,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
     if (method === 'POST' && parts[1] === 'ai-questions' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req);
-      o.ai.setQuestion(m, parts[2], { active: typeof b.active === 'boolean' ? b.active : undefined, question: str(b, 'question', 300) || undefined });
+      o.ai.setQuestion(m, parts[2], { active: typeof b.active === 'boolean' ? b.active : undefined, question: str(b, 'question', 300) || undefined, daily: typeof b.daily === 'boolean' ? b.daily : undefined });
       return { ok: true };
     }
     if (method === 'POST' && parts[1] === 'competitors' && UUID.test(parts[2] ?? '') && parts.length === 3) {
