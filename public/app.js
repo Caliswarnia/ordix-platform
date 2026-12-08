@@ -327,6 +327,11 @@
       if (a[0] === 'seo' || a[0] === 'social') return can(a[0], 'view') || can('ads', 'view');
       return can(a[0], 'view');
     });
+    // The AI studio sits after Social: pages need Site health access, posts need Social access.
+    if (can('site', 'view') || can('social', 'view')) {
+      var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
+      tabs.splice(at < 0 ? tabs.length : at, 0, ['studio', 'AI studio']);
+    }
     if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
     if (!tabs.some(function (t) { return t[0] === route.tab; })) route.tab = tabs.length ? tabs[0][0] : '';
     var bodies = {
@@ -342,7 +347,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -368,6 +373,7 @@
     if (route.tab === 'ai') loadAi();
     if (route.tab === 'competitors') loadCompetitors();
     if (route.tab === 'backlinks') loadBacklinks();
+    if (route.tab === 'studio') loadStudio();
   }
 
   // Connected accounts tab
@@ -572,7 +578,7 @@
   // The assistant: a panel on every page that answers questions from the data this person can see.
   // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
   var ask = { open: false, msgs: [], busy: false, status: null };
-  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', reports: 'Reports', accounts: 'Connected accounts' };
+  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
       : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', ops: 'Ordix ops' }[route.page] || route.page };
@@ -1246,6 +1252,141 @@
       run('mk-disc', 'discover', function (x) { return x.suggested ? x.suggested + ' new competitor' + (x.suggested === 1 ? '' : 's') + ' suggested' : 'No new competitors found'; });
       run('mk-ads', 'ad-keywords', function () { return 'Ad keywords pulled'; });
       run('mk-bl', 'backlinks', function (x) { return x.added + ' new link opportunit' + (x.added === 1 ? 'y' : 'ies') + ' added to Backlinks'; });
+    });
+  }
+  // AI studio tab: the client's own AI (or the agency's Claude key) writes landing pages, website pages and social posts.
+  var AI_NAMES = { anthropic: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
+  var KIND_NAMES = { landing_page: 'Landing page', site_page: 'Website page', social_post: 'Social post' };
+  function xLen(t) { return Array.from(String(t).replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; }
+  function loadStudio() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/studio').then(function (r) {
+      var box = $('panel'); if (!box || route.client !== clientId || route.tab !== 'studio') return;
+      if (r.status !== 200) { box.innerHTML = '<div class="card"><div class="empty"><span>' + esc(r.data.error) + '</span></div></div>'; return; }
+      var d = r.data, html = '';
+      var aiLine = d.ai ? '<b>' + esc(AI_NAMES[d.ai.provider]) + '</b> · ' + esc(d.ai.model) + (d.ai.imageModel ? ' · images: ' + esc(d.ai.imageModel) : '') + ' <span class="small muted">added by ' + esc(d.ai.addedBy) + '</span>'
+        : d.fallback ? 'Using the agency’s Claude key (from Ask Ordix). Connect this client’s own AI to use its account instead.' : 'No AI connected yet.';
+      html += '<div class="card"><div class="card-h"><h3>This client’s AI</h3></div><div class="card-b"><p class="small">' + aiLine + '</p>';
+      if (d.accountsEdit) {
+        html += '<details' + (d.ai || d.fallback ? '' : ' open') + '><summary class="small">' + (d.ai ? 'Change or remove' : 'Connect the client’s own AI') + '</summary>' +
+          '<form id="sa-f" class="form-grid"><div class="field"><label for="sa-p">AI</label><select id="sa-p"><option value="anthropic">Claude (Anthropic)</option><option value="openai">ChatGPT (OpenAI)</option><option value="gemini">Gemini (Google)</option></select></div>' +
+          '<div class="field"><label for="sa-m">Model</label><input id="sa-m" autocomplete="off"></div>' +
+          '<div class="field"><label for="sa-i">Image model</label><input id="sa-i" autocomplete="off"></div>' +
+          '<div class="field"><label for="sa-k">API key</label><input id="sa-k" type="password" autocomplete="off"></div>' +
+          '<div class="full"><p class="small muted">The key is checked with the provider and kept in the secret store. The client’s account pays for what it writes. Claude writes text only; ChatGPT and Gemini can also make images for posts.</p><p class="err" id="sa-err"></p>' +
+          '<button class="btn btn-p" type="submit">Save</button> ' + (d.ai ? '<button class="btn btn-s" type="button" id="sa-x">Remove</button>' : '') + '</div></form></details>';
+      }
+      html += '</div></div>';
+      var kinds = [];
+      if (d.pagesEdit) kinds.push(['landing_page', 'Landing page'], ['site_page', 'Website page']);
+      if (d.postsEdit) kinds.push(['social_post', 'Social posts (3 options)']);
+      if (kinds.length && (d.ai || d.fallback)) {
+        html += '<div class="card"><div class="card-h"><h3>Create</h3></div><div class="card-b"><form id="sg-f" class="form-grid">' +
+          '<div class="field"><label for="sg-k">What</label><select id="sg-k">' + kinds.map(function (k) { return '<option value="' + k[0] + '">' + k[1] + '</option>'; }).join('') + '</select></div>' +
+          '<div class="field"><label for="sg-l">Link (call to action)</label><input id="sg-l" placeholder="https://"></div>' +
+          '<div class="field full"><label for="sg-b">Brief</label><textarea id="sg-b" rows="4" placeholder="Who it’s for, the offer, the tone, anything it must say"></textarea></div>' +
+          '<div class="field full" id="sg-nets"><label>Networks</label><label class="small"><input type="checkbox" value="facebook" checked> Facebook</label> <label class="small"><input type="checkbox" value="instagram"> Instagram</label> <label class="small"><input type="checkbox" value="x"> X</label></div>' +
+          '<div class="full"><p class="small muted">The AI doesn’t invent prices, phone numbers or reviews: it leaves [placeholders] to fill in. Read every draft before using it.</p><p class="err" id="sg-err"></p><button class="btn btn-p" type="submit">Write it</button></div></form></div></div>';
+      }
+      var pages = d.drafts.filter(function (x) { return x.kind !== 'social_post'; }), posts = d.drafts.filter(function (x) { return x.kind === 'social_post'; });
+      if (d.pages) {
+        html += '<div class="card"><div class="card-h"><h3>Pages</h3><span class="small muted">Published pages live at ' + esc(d.publicBase) + '… (no scripts or forms; not indexed by search engines)</span></div>';
+        html += pages.length ? '<div class="tw"><table><thead><tr><th>Page</th><th>Status</th><th>Written</th><th></th></tr></thead><tbody>' + pages.map(function (p) {
+          var st = p.status === 'published' ? '<span class="pill p-ok">Live</span>' + (p.changedSincePublish ? ' <span class="pill p-warn">Edited since</span>' : '') + '<div class="small"><a href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(p.url) + '</a></div>'
+            : p.status === 'unpublished' ? '<span class="pill">Taken down</span>' : '<span class="pill p-info">Draft</span>';
+          var acts = '<a class="btn btn-s" href="/studio/preview/' + esc(p.id) + '" target="_blank" rel="noopener">Preview</a> <a class="btn btn-s" href="/studio/preview/' + esc(p.id) + '?download=1">Download</a>';
+          if (d.pagesEdit) acts += ' <button class="btn btn-s" data-sedit="' + esc(p.id) + '">Edit</button>';
+          if (d.mayPublish) acts += ' <button class="btn btn-s" data-spub="' + esc(p.id) + '">' + (p.status === 'published' ? 'Update live page' : 'Publish') + '</button>';
+          if (d.pagesEdit && p.status === 'published') acts += ' <button class="btn btn-s" data-sdown="' + esc(p.id) + '">Take down</button>';
+          return '<tr><td><b>' + esc(p.title || 'Untitled') + '</b><div class="small muted">' + esc(KIND_NAMES[p.kind]) + ' · ' + esc(AI_NAMES[p.provider]) + ' ' + esc(p.model) + '</div><div id="se-' + esc(p.id) + '"></div></td><td>' + st + '</td><td class="small">' + esc(when(p.createdAt)) + '<div class="muted">' + esc(p.createdBy) + '</div></td><td>' + acts + '</td></tr>';
+        }).join('') + '</tbody></table></div>' + (!d.mayPublish && d.pagesEdit ? '<p class="small muted card-b">Your agency asks for someone with Site health approve access to publish pages.</p>' : '')
+          : '<div class="empty"><span>No pages yet.</span></div>';
+        html += '</div>';
+      }
+      if (d.posts) {
+        html += '<div class="card"><div class="card-h"><h3>Social drafts</h3></div>';
+        html += posts.length ? posts.map(function (p) {
+          var imgOk = d.postsEdit && d.ai && d.ai.provider !== 'anthropic';
+          return '<div class="card-b"><div class="small muted">' + esc((p.networks || []).join(', ')) + ' · ' + esc(when(p.createdAt)) + ' · ' + esc(p.createdBy) + '</div>' +
+            '<div class="field"><textarea rows="4" id="sp-' + esc(p.id) + '"' + (d.postsEdit ? '' : ' readonly') + '>' + esc(p.content) + '</textarea></div>' +
+            ((p.networks || []).indexOf('x') >= 0 ? '<div class="small muted" id="spn-' + esc(p.id) + '"></div>' : '') +
+            (p.imageUrl ? '<img class="thumb" src="' + esc(p.imageUrl) + '" alt="AI image for this post">' : '') +
+            (d.postsEdit ? '<div class="row"><button class="btn btn-s" data-ssave="' + esc(p.id) + '">Save</button>' + (imgOk ? ' <button class="btn btn-s" data-simg="' + esc(p.id) + '">' + (p.imageUrl ? 'New image' : 'Make an image') + '</button>' : '') +
+              ' <button class="btn btn-p" data-ssoc="' + esc(p.id) + '">Send to Social</button></div>' : '') + '</div>';
+        }).join('') : '<div class="empty"><span>No social drafts yet.</span></div>';
+        html += '</div>';
+      }
+      box.innerHTML = html;
+
+      // Wiring
+      if ($('sa-f')) {
+        var setDefaults = function () { var p = $('sa-p').value; $('sa-m').placeholder = d.defaults[p].text; $('sa-i').placeholder = d.defaults[p].image || 'Claude doesn’t make images'; $('sa-i').disabled = p === 'anthropic'; };
+        if (d.ai) { $('sa-p').value = d.ai.provider; $('sa-m').value = d.ai.model; $('sa-i').value = d.ai.imageModel; }
+        setDefaults(); $('sa-p').addEventListener('change', function () { $('sa-m').value = ''; $('sa-i').value = ''; setDefaults(); });
+        $('sa-f').addEventListener('submit', function (e) {
+          e.preventDefault(); $('sa-err').textContent = 'Checking the key…';
+          api('POST', '/api/clients/' + clientId + '/studio/ai', { provider: $('sa-p').value, model: $('sa-m').value, imageModel: $('sa-i').value, key: $('sa-k').value }).then(function (x) {
+            if (x.status !== 200) { $('sa-err').textContent = x.data.error; return; }
+            toast(AI_NAMES[x.data.provider] + ' connected for this client'); loadStudio();
+          });
+        });
+        if ($('sa-x')) $('sa-x').addEventListener('click', function () {
+          api('POST', '/api/clients/' + clientId + '/studio/ai/disconnect', {}).then(function (x) { if (x.status !== 200) { toast(x.data.error); return; } toast('Removed'); loadStudio(); });
+        });
+      }
+      if ($('sg-f')) {
+        var nets = function () { $('sg-nets').hidden = $('sg-k').value !== 'social_post'; };
+        nets(); $('sg-k').addEventListener('change', nets);
+        $('sg-f').addEventListener('submit', function (e) {
+          e.preventDefault();
+          var btn = this.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Writing… (up to a minute)'; $('sg-err').textContent = '';
+          var n = []; $('sg-nets').querySelectorAll('input:checked').forEach(function (c) { n.push(c.value); });
+          api('POST', '/api/clients/' + clientId + '/studio/generate', { kind: $('sg-k').value, brief: $('sg-b').value, linkUrl: $('sg-l').value, networks: n }).then(function (x) {
+            btn.disabled = false; btn.textContent = 'Write it';
+            if (x.status !== 200) { $('sg-err').textContent = x.data.error; return; }
+            toast(x.data.ids.length > 1 ? x.data.ids.length + ' drafts written' : 'Draft written'); loadStudio();
+          });
+        });
+      }
+      box.querySelectorAll('[data-spub]').forEach(function (b) { b.addEventListener('click', function () {
+        b.disabled = true;
+        api('POST', '/api/studio/' + b.dataset.spub + '/publish', {}).then(function (x) { if (x.status !== 200) { toast(x.data.error); b.disabled = false; return; } toast('Live at ' + x.data.url); loadStudio(); });
+      }); });
+      box.querySelectorAll('[data-sdown]').forEach(function (b) { b.addEventListener('click', function () {
+        api('POST', '/api/studio/' + b.dataset.sdown + '/unpublish', {}).then(function (x) { if (x.status !== 200) { toast(x.data.error); return; } toast('Page taken down'); loadStudio(); });
+      }); });
+      box.querySelectorAll('[data-sedit]').forEach(function (b) { b.addEventListener('click', function () {
+        var id = b.dataset.sedit, slot = $('se-' + id);
+        if (slot.innerHTML) { slot.innerHTML = ''; return; }
+        fetch('/studio/preview/' + id, { credentials: 'same-origin' }).then(function (r) { return r.text(); }).then(function (t) {
+          slot.innerHTML = '<div class="field"><label for="st-' + id + '">HTML</label><textarea rows="14" class="mono" id="st-' + id + '"></textarea></div><button class="btn btn-s" id="ss-' + id + '">Save page</button>';
+          $('st-' + id).value = t;
+          $('ss-' + id).addEventListener('click', function () {
+            api('POST', '/api/studio/' + id, { content: $('st-' + id).value }).then(function (x) { if (x.status !== 200) { toast(x.data.error); return; } toast('Saved. Publish again to update the live page.'); loadStudio(); });
+          });
+        });
+      }); });
+      posts.forEach(function (p) {
+        var ta = $('sp-' + p.id), cnt = $('spn-' + p.id);
+        if (ta && cnt) { var upd = function () { var n = xLen(p.linkUrl && ta.value.indexOf(p.linkUrl) < 0 ? ta.value + '\n\n' + p.linkUrl : ta.value); cnt.textContent = 'X: ' + n + ' of 280 characters (a link counts as 23)'; cnt.className = 'small ' + (n > 280 ? 'err' : 'muted'); }; upd(); ta.addEventListener('input', upd); }
+      });
+      box.querySelectorAll('[data-ssave]').forEach(function (b) { b.addEventListener('click', function () {
+        api('POST', '/api/studio/' + b.dataset.ssave, { content: $('sp-' + b.dataset.ssave).value }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); });
+      }); });
+      box.querySelectorAll('[data-simg]').forEach(function (b) { b.addEventListener('click', function () {
+        b.disabled = true; b.textContent = 'Making the image…';
+        api('POST', '/api/studio/' + b.dataset.simg + '/image', {}).then(function (x) { if (x.status !== 200) { toast(x.data.error); b.disabled = false; b.textContent = 'Make an image'; return; } toast('Image made'); loadStudio(); });
+      }); });
+      box.querySelectorAll('[data-ssoc]').forEach(function (b) { b.addEventListener('click', function () {
+        var id = b.dataset.ssoc;
+        api('POST', '/api/studio/' + id, { content: $('sp-' + id).value }).then(function (s) {
+          if (s.status !== 200) { toast(s.data.error); return; }
+          api('POST', '/api/studio/' + id + '/to-social', {}).then(function (x) {
+            if (x.status !== 200) { toast(x.data.error); return; }
+            toast('Draft added to the Social tab' + (x.data.xTooLong ? ' (too long for X: shorten it there)' : ''));
+          });
+        });
+      }); });
     });
   }
   var CHANGE_KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };

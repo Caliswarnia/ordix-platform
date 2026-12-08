@@ -1,0 +1,220 @@
+// AI studio against simulated Claude, ChatGPT and Gemini APIs: the agency's Claude key as the fallback, a client's
+// own key (checked, secret store only), pages cleaned of scripts and forms, publishing at /p/<name> under the
+// live-actions setting (sandboxed, edits not live until republished, taken down with site edit), social posts to
+// the Social tab, AI images, and access limits (roles, other agencies).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAppServer } from '../src/server.ts';
+import { LocalEncryptedStore } from '../src/secrets.ts';
+import { createAgency } from '../src/access.ts';
+import { createStudioAi, cleanHtml } from '../src/studio.ts';
+import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
+import { query } from '../src/db.ts';
+import { freshDb, psql } from './helpers.ts';
+
+const { cfg, drop } = freshDb('studio');
+let server: Server, base = '';
+const CLAUDE_KEY = 'sk-ant-api03-' + 'c'.repeat(40), OPENAI_KEY = 'sk-proj-' + 'o'.repeat(40), GEMINI_KEY = 'AIza' + 'g'.repeat(35);
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString('base64');
+const PAGE = `Here you go:\n\`\`\`html\n<!DOCTYPE html><html><head><title>Staffing in Dallas, Fast</title><script>steal()</script></head>
+<body onload="x()"><h1>Hire this week</h1><a href="javascript:alert(1)">Bad</a><form action="https://evil.example"><input name="q"></form>
+<a class="btn" href="https://echelonstaffingsolutions.com/contact">Call [phone number]</a><iframe src="https://evil.example"></iframe></body></html>\n\`\`\`\nEnjoy!`;
+const calls: { url: string; headers: Headers; body: any }[] = [];
+const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'content-type': 'application/json' } });
+
+const fakeAi = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = String(input), headers = new Headers(init?.headers as HeadersInit), body = init?.body ? JSON.parse(String(init.body)) : null;
+  calls.push({ url, headers, body });
+  if (url.startsWith('https://api.anthropic.com/')) {
+    if (headers.get('x-api-key') !== CLAUDE_KEY && headers.get('authorization') !== `Bearer ${CLAUDE_KEY}`) return json({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, 401);
+    if (url.includes('/v1/models/')) return json({ id: url.split('/').pop(), type: 'model', display_name: 'Claude', created_at: '2026-01-01T00:00:00Z' });
+    return json({ id: 'msg_1', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', stop_sequence: null,
+      content: [{ type: 'text', text: PAGE }], usage: { input_tokens: 900, output_tokens: 2500 } });
+  }
+  if (url.startsWith('https://api.openai.com/')) {
+    if (headers.get('authorization') !== `Bearer ${OPENAI_KEY}`) return json({ error: { message: 'Incorrect API key provided' } }, 401);
+    if (url.includes('/v1/models/')) return url.endsWith('/nope') ? json({ error: { message: 'model not found' } }, 404) : json({ id: url.split('/').pop(), object: 'model' });
+    if (url.endsWith('/v1/images/generations')) return json({ data: [{ b64_json: PNG }] });
+    const posts = { posts: [{ text: 'Need warehouse staff by Monday? We fill shifts fast.' }, { text: 'Dallas employers: reliable temp staff, ready this week.' }, { text: 'x'.repeat(270) }] };
+    return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '```json\n' + JSON.stringify(posts) + '\n```' }] }], usage: { input_tokens: 300, output_tokens: 120 } });
+  }
+  if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+    if (headers.get('x-goog-api-key') !== GEMINI_KEY) return json({ error: { message: 'API key not valid. Please pass a valid API key.' } }, 400);
+    if (!url.includes(':generateContent')) return json({ name: 'models/x' });
+    return json({ candidates: [{ content: { parts: [{ text: '<!DOCTYPE html><html><head><title>About us</title></head><body><h1>About</h1></body></html>' }] } }],
+      usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 400 } });
+  }
+  return json({ error: 'unexpected' }, 500);
+}) as typeof fetch;
+
+function client() {
+  let cookie = '';
+  return async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'ordix', cookie }, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, headers: r.headers, data: (r.headers.get('content-type') ?? '').includes('json') ? await r.json() as any : await r.text() as any };
+  };
+}
+const personId = (email: string) => query<string>(cfg, `SELECT to_json(id) FROM people WHERE email = '${email}';`);
+async function onboard(email: string) {
+  const temp = issueTemporaryPassword(cfg, personId(email), { resetMfa: false }, 't').temporaryPassword;
+  const call = client();
+  const r = await call('POST', '/auth/sign-in', { email, password: temp });
+  psql(cfg, `UPDATE person_sign_in SET last_totp_step = NULL WHERE person_id = '${personId(email)}';`);
+  await call('POST', '/auth/verify', { challenge: r.data.challenge, code: totp(fromBase32(r.data.secret), Math.floor(Date.now() / 30000)) });
+  await call('POST', '/auth/password', { current: temp, next: `${email}-passphrase` });
+  return call;
+}
+
+let owner: ReturnType<typeof client>, seo: ReturnType<typeof client>, viewer: ReturnType<typeof client>, other: ReturnType<typeof client>;
+let echelon = '', health = '';
+before(async () => {
+  createAgency(cfg, { name: 'Ordix', slug: 'ordix', ownerEmail: 'owner@ordix.example', ownerName: 'Pat Owner' }, 't');
+  createAgency(cfg, { name: 'Copperline Marketing', slug: 'copperline', ownerEmail: 'kim@copperline.example', ownerName: 'Kim Lee' }, 't');
+  server = createAppServer({ db: cfg, secrets: new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'c'.repeat(64)),
+    mediaDir: mkdtempSync(join(tmpdir(), 'ordix-media-')), publicUrl: 'https://app.ordixit.com', studioAi: createStudioAi(fakeAi) });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  owner = await onboard('owner@ordix.example');
+  other = await onboard('kim@copperline.example');
+  echelon = (await owner('POST', '/api/clients', { name: 'Echelon Staffing Solutions', domain: 'echelonstaffingsolutions.com' })).data.id;
+  health = (await owner('POST', '/api/clients', { name: 'Health Offer', domain: 'healthoffer.example' })).data.id;
+  await owner('POST', '/api/team', { fullName: 'Sam Seo', email: 'sam@ordix.example', template: 'seo_specialist' });          // site edit, no social
+  await owner('POST', '/api/team', { fullName: 'Vic Viewer', email: 'vic@echelon.example', template: 'client_viewer', clientId: echelon });
+  seo = await onboard('sam@ordix.example');
+  viewer = await onboard('vic@echelon.example');
+});
+after(() => { server.close(); drop(); });
+
+test('cleaning removes scripts, handlers, forms, frames and javascript: links', () => {
+  const h = cleanHtml(PAGE);
+  assert.match(h, /^<!DOCTYPE html>/);
+  assert.match(h, /<\/html>$/);
+  for (const bad of [/<script/i, /onload/i, /javascript:/i, /<form/i, /<input/i, /<iframe/i, /Enjoy/]) assert.doesNotMatch(h, bad);
+  assert.match(h, /href="https:\/\/echelonstaffingsolutions.com\/contact"/);
+  assert.doesNotMatch(cleanHtml('<html><body><scr<script>ipt>x()</script></body></html>'), /<script/i);
+});
+
+test('with no key anywhere it says what to do; the agency’s Claude key (Ask Ordix) is the fallback', async () => {
+  let r = await owner('POST', `/api/clients/${echelon}/studio/generate`, { kind: 'landing_page', brief: 'Warehouse temp staff for Dallas employers this week' });
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /Ask Ordix/);
+  assert.equal((await owner('POST', '/api/assistant/key', { key: CLAUDE_KEY })).status, 200);
+  const o = (await owner('GET', `/api/clients/${echelon}/studio`)).data;
+  assert.equal(o.ai, null); assert.equal(o.fallback, true);
+
+  r = await owner('POST', `/api/clients/${echelon}/studio/generate`, { kind: 'landing_page', brief: 'Warehouse temp staff for Dallas employers this week', linkUrl: 'https://echelonstaffingsolutions.com/contact' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.provider, 'anthropic'); assert.equal(r.data.own, false);
+  const sent = calls.find(c => c.url === 'https://api.anthropic.com/v1/messages')!;
+  assert.ok(sent.headers.get('x-api-key') === CLAUDE_KEY || sent.headers.get('authorization') === `Bearer ${CLAUDE_KEY}`);
+  assert.match(sent.body.messages[0].content, /Echelon Staffing Solutions/);
+  assert.match(sent.body.messages[0].content, /echelonstaffingsolutions.com\/contact/);
+  assert.match(sent.body.system, /Never invent facts/);
+  const page = (await owner('GET', `/api/clients/${echelon}/studio`)).data.drafts[0];
+  assert.equal(page.title, 'Staffing in Dallas, Fast');
+  assert.equal(page.status, 'draft');
+  const pv = await owner('GET', `/studio/preview/${page.id}`);
+  assert.equal(pv.status, 200);
+  assert.doesNotMatch(pv.data, /<script|onload|<form|<iframe/i);
+  assert.match(pv.headers.get('content-security-policy') ?? '', /^sandbox /);
+  assert.match((await owner('GET', `/studio/preview/${page.id}?download=1`)).headers.get('content-disposition') ?? '', /Staffing-in-Dallas-Fast\.html/);
+  assert.equal((await client()('GET', `/studio/preview/${page.id}`)).status, 401, 'preview needs a signed-in person');
+});
+
+test('a client’s own key: checked with the provider, kept out of the database and audit log', async () => {
+  let r = await viewer('POST', `/api/clients/${echelon}/studio/ai`, { provider: 'openai', key: OPENAI_KEY });
+  assert.equal(r.status, 403, 'client viewers can’t connect');
+  r = await owner('POST', `/api/clients/${echelon}/studio/ai`, { provider: 'openai', key: 'sk-proj-' + 'z'.repeat(40) });
+  assert.match(r.data.error, /ChatGPT rejected the API key/);
+  r = await owner('POST', `/api/clients/${echelon}/studio/ai`, { provider: 'openai', model: 'nope', key: OPENAI_KEY });
+  assert.match(r.data.error, /model/);
+  r = await owner('POST', `/api/clients/${echelon}/studio/ai`, { provider: 'openai', key: OPENAI_KEY });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data, { provider: 'openai', model: 'gpt-5', imageModel: 'gpt-image-1' });
+  const dump = query<string>(cfg, `SELECT to_json(coalesce((SELECT string_agg(after::text, '') FROM audit_log), '') || (SELECT string_agg(to_jsonb(c)::text, '') FROM client_ai c));`);
+  assert.ok(!dump.includes(OPENAI_KEY));
+  r = await owner('POST', `/api/clients/${health}/studio/ai`, { provider: 'gemini', key: GEMINI_KEY });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.imageModel, 'gemini-2.5-flash-image');
+});
+
+test('social posts: three options from the client’s AI, an AI image, then a Social draft', async () => {
+  let r = await seo('POST', `/api/clients/${echelon}/studio/generate`, { kind: 'social_post', brief: 'Promote our same-week warehouse staffing', networks: ['facebook'] });
+  assert.equal(r.status, 403, 'social edit is needed for posts');
+  r = await owner('POST', `/api/clients/${echelon}/studio/generate`, { kind: 'social_post', brief: 'Promote our same-week warehouse staffing', networks: ['facebook', 'x'], linkUrl: 'https://echelonstaffingsolutions.com' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.ids.length, 3); assert.equal(r.data.provider, 'openai'); assert.equal(r.data.own, true);
+  assert.match(calls.at(-1)!.body.instructions, /240 characters/);
+
+  const img = await owner('POST', `/api/studio/${r.data.ids[0]}/image`, {});
+  assert.equal(img.status, 200, JSON.stringify(img.data));
+  assert.match(img.data.imageUrl, /\/media\/[0-9a-f]{32}\.png$/);
+  assert.equal(calls.at(-1)!.body.model, 'gpt-image-1');
+  assert.equal((await fetch(img.data.imageUrl.replace(/^https?:\/\/[^/]+/, base))).status, 200);
+
+  const sent = await owner('POST', `/api/studio/${r.data.ids[0]}/to-social`, {});
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
+  assert.equal(sent.data.xTooLong, false);
+  const post = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((p: any) => p.id === sent.data.postId);
+  assert.equal(post.status, 'draft');
+  assert.deepEqual(post.networks, ['facebook', 'x']);
+  assert.equal(post.message, 'Need warehouse staff by Monday? We fill shifts fast.');
+  assert.equal(post.image_url, img.data.imageUrl);
+  assert.equal((await owner('POST', `/api/studio/${r.data.ids[2]}/to-social`, {})).data.xTooLong, true, 'a post too long for X is flagged');
+
+  const v = (await viewer('GET', `/api/clients/${echelon}/studio`)).data;
+  assert.equal(v.pages, false, 'client viewers see posts, not pages');
+  assert.ok(v.drafts.every((d: any) => d.kind === 'social_post'));
+  assert.equal((await viewer('POST', `/api/studio/${r.data.ids[1]}`, { content: 'changed' })).status, 403);
+});
+
+test('publishing: live at /p/<name>, sandboxed; edits wait for republishing; approve-first; taking down', async () => {
+  const page = (await owner('GET', `/api/clients/${echelon}/studio`)).data.drafts.find((d: any) => d.kind === 'landing_page');
+  let r = await owner('POST', `/api/studio/${page.id}/publish`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const slug = r.data.slug, path = `/p/${slug}`;
+  assert.equal(r.data.url, `https://app.ordixit.com/p/${slug}`);
+  let live = await client()('GET', path);
+  assert.equal(live.status, 200);
+  assert.match(live.data, /Hire this week/);
+  assert.match(live.headers.get('content-security-policy') ?? '', /^sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'.*form-action 'none'/);
+  assert.equal(live.headers.get('x-robots-tag'), 'noindex');
+
+  assert.equal((await owner('POST', `/api/studio/${page.id}`, { content: '<!DOCTYPE html><html><body><h1>New offer</h1><script>x()</script></body></html>' })).status, 200);
+  assert.match((await client()('GET', path)).data, /Hire this week/, 'the live page doesn’t change until published again');
+  assert.equal((await owner('GET', `/api/clients/${echelon}/studio`)).data.drafts.find((d: any) => d.id === page.id).changedSincePublish, true);
+
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  try {
+    r = await seo('POST', `/api/studio/${page.id}/publish`, {});
+    assert.equal(r.status, 403); assert.match(r.data.error, /approve/);
+    r = await owner('POST', `/api/studio/${page.id}/publish`, {});
+    assert.equal(r.status, 200); assert.equal(r.data.slug, slug, 'republishing keeps the address');
+    live = await client()('GET', path);
+    assert.match(live.data, /New offer/); assert.doesNotMatch(live.data, /<script/);
+    assert.equal((await seo('POST', `/api/studio/${page.id}/unpublish`, {})).status, 200, 'taking a page down needs only site edit');
+    assert.equal((await client()('GET', path)).status, 404);
+  } finally { await owner('POST', '/api/agency/live-actions', { mode: 'immediate' }); }
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'studio_drafts' AND after ->> 'status' = 'unpublished';`) >= 1);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'studio_drafts' AND (after ? 'content' OR after ? 'published_content');`), 0);
+});
+
+test('Gemini writes pages; other agencies see nothing; drafts can’t be deleted or published by hand', async () => {
+  const r = await owner('POST', `/api/clients/${health}/studio/generate`, { kind: 'site_page', brief: 'An about-us page for the health offer' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.provider, 'gemini');
+  assert.equal(calls.at(-1)!.headers.get('x-goog-api-key'), GEMINI_KEY);
+  assert.equal((await other('GET', `/api/clients/${health}/studio`)).status, 403);
+  assert.equal((await other('POST', `/api/studio/${r.data.ids[0]}/publish`, {})).status, 404);
+  assert.equal((await other('GET', `/studio/preview/${r.data.ids[0]}`)).status, 404);
+  const mid = query<string>(cfg, `SELECT to_json(m.id) FROM memberships m JOIN people p ON p.id = m.person_id WHERE p.email = 'owner@ordix.example';`);
+  assert.throws(() => psql(cfg, `BEGIN; SELECT set_config('app.membership_id', '${mid}', true); SET LOCAL ROLE ordix_member;
+    UPDATE studio_drafts SET status = 'published', slug = repeat('a', 32), published_content = 'x' WHERE id = '${r.data.ids[0]}'; COMMIT;`), /permission denied/);
+  assert.throws(() => psql(cfg, `DELETE FROM studio_drafts WHERE id = '${r.data.ids[0]}';`));
+});

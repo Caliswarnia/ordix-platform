@@ -70,6 +70,14 @@
 //   POST /api/clients/:id/backlinks       { url, kind }                                  backlinks: edit
 //   POST /api/backlinks/:id               { status?, contact?, note?, draft? } (never sends)  backlinks: edit
 //   /api/ops/...                          Ordix staff only (ordix_staff); 404 for everyone else — see handleOps
+//   GET  /api/clients/:id/studio          AI studio: the client's AI, page and post drafts   site, social or accounts: view
+//   POST /api/clients/:id/studio/ai       { provider, model, imageModel, key } the client's own AI key   accounts: edit
+//   POST /api/clients/:id/studio/ai/disconnect                                               accounts: edit
+//   POST /api/clients/:id/studio/generate { kind: landing_page|site_page|social_post, brief, linkUrl, networks }   site edit (pages) / social edit (posts)
+//   POST /api/studio/:id                  { title?, content? } edit a draft                  as generate
+//   POST /api/studio/:id/publish|unpublish  publish at /p/<name> (as merge) or take it down (site edit)
+//   POST /api/studio/:id/to-social        the post becomes a Social draft                  social: edit
+//   POST /api/studio/:id/image            { prompt? } an image from ChatGPT or Gemini      social: edit
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta/X app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -87,6 +95,7 @@ import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
 import type { SiteCms } from './sitecms.ts';
+import type { Studio } from './studio.ts';
 import type { MarketData } from './marketdata.ts';
 
 type Member = SignedIn & { workspace: Workspace };
@@ -107,7 +116,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -353,6 +362,17 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
       }
       if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'studio' && parts.length === 4) return o.studio.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts.length === 5) {
+        const b = await body(req);
+        return o.studio.connect(m, clientId, { provider: str(b, 'provider'), model: str(b, 'model', 100), imageModel: str(b, 'imageModel', 100), key: typeof b.key === 'string' ? b.key.slice(0, 400) : '' });
+      }
+      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts[5] === 'disconnect' && parts.length === 6) { o.studio.disconnect(m, clientId); return { ok: true }; }
+      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'generate' && parts.length === 5) {
+        const b = await body(req);
+        return o.studio.generate(m, clientId, { kind: str(b, 'kind'), brief: str(b, 'brief', 4000), linkUrl: str(b, 'linkUrl', 500),
+          networks: (Array.isArray(b.networks) ? b.networks : []).map(String).slice(0, 3) });
+      }
       if (method === 'GET' && parts[3] === 'market' && parts.length === 4) return o.market.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'market' && parts.length === 5) {
         if (parts[4] === 'discover') return o.market.discover(m, clientId);
@@ -396,6 +416,17 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'backlinks' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req);
       return o.backlinks.update(m, parts[2], { status: str(b, 'status') || undefined, contact: str(b, 'contact', 200) || undefined, note: str(b, 'note', 500) || undefined, draft: b.draft === true });
+    }
+    if (method === 'POST' && parts[1] === 'studio' && UUID.test(parts[2] ?? '')) {
+      const id = parts[2];
+      if (parts.length === 3) {
+        const b = await body(req, 3e5);
+        return o.studio.save(m, id, { title: typeof b.title === 'string' ? b.title : undefined, content: typeof b.content === 'string' ? b.content : undefined });
+      }
+      if (parts[3] === 'publish' && parts.length === 4) return o.studio.publish(m, id, true);
+      if (parts[3] === 'unpublish' && parts.length === 4) return o.studio.publish(m, id, false);
+      if (parts[3] === 'to-social' && parts.length === 4) return o.studio.toSocial(m, id);
+      if (parts[3] === 'image' && parts.length === 4) { const b = await body(req); return o.studio.makeImage(m, id, str(b, 'prompt', 500)); }
     }
     if (method === 'POST' && path === '/api/agency/dataforseo') {
       const b = await body(req);

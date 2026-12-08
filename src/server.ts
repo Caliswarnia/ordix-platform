@@ -25,6 +25,7 @@ import { createAssistant } from './assistant.ts';
 import { createSitePrs } from './sitepr.ts';
 import { createSiteCms } from './sitecms.ts';
 import { createMarketData } from './marketdata.ts';
+import { createStudio, PAGE_HEADERS, type StudioAi } from './studio.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -63,6 +64,7 @@ export interface AppOptions {
   prSyncMs?: number;                                      // how often pull request status is re-read (tests: 0)
   marketFetch?: typeof fetch;                             // DataForSEO calls for competitor market data (tests pass a fake)
   cmsFetch?: typeof fetch;                                // WordPress and Webflow calls for applying site fixes (tests pass a fake)
+  studioAi?: StudioAi;                                    // the AI studio's calls to Claude, ChatGPT and Gemini (tests pass a fake)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -98,7 +100,8 @@ export function createAppServer(o: AppOptions): Server {
   const sitePrs = createSitePrs({ db: o.db, secrets: o.secrets, fetchFn: o.githubFetch, syncEveryMs: o.prSyncMs });
   const siteCms = createSiteCms({ db: o.db, secrets: o.secrets, mayPublish: sitePrs.mayMerge, fetchFn: o.cmsFetch });
   const market = createMarketData({ db: o.db, secrets: o.secrets, backlinks, fetchFn: o.marketFetch });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market });
+  const studio = createStudio({ db: o.db, secrets: o.secrets, social, ai: o.studioAi, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -120,7 +123,23 @@ export function createAppServer(o: AppOptions): Server {
         res.writeHead(200, { 'content-type': file.type, 'cache-control': 'public, max-age=31536000, immutable', 'content-security-policy': "default-src 'none'" });
         res.end(file.body); return;
       }
+      // Pages published from the AI studio: public, sandboxed (no scripts or forms), not indexed.
+      const pg = path.match(/^\/p\/([0-9a-f]{32})$/);
+      if (pg && req.method === 'GET') {
+        const html = studio.page(pg[1]);
+        if (html === null) return send(404, { error: 'Not found' });
+        res.writeHead(200, PAGE_HEADERS); res.end(html); return;
+      }
       if (await auth.handle(req, res, path)) return;
+      // A draft page from the AI studio, for the signed-in person (opens in a new tab; ?download=1 saves it).
+      const pv = path.match(/^\/studio\/preview\/([0-9a-f-]{36})$/);
+      if (pv && req.method === 'GET') {
+        const p = studio.preview(auth.require(req), pv[1]);
+        const dl = new URL(req.url ?? '/', 'http://localhost').searchParams.get('download') === '1';
+        res.writeHead(200, { ...PAGE_HEADERS, 'cache-control': 'no-store',
+          ...(dl ? { 'content-disposition': `attachment; filename="${(p.title || 'page').replace(/[^A-Za-z0-9 _-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'page'}.html"` } : {}) });
+        res.end(p.html); return;
+      }
       // The provider sends the browser back to /oauth/<provider>/callback (a page that needs no session, because
       // SameSite=Strict cookies aren't sent on that cross-site return); its script then posts here, same-site.
       const fin = path.match(/^\/oauth\/(google|meta|x)\/finish$/);
