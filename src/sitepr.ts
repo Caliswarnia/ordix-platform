@@ -20,7 +20,7 @@ import { PR_FIXABLE } from './sitehealth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: number; data: any }>;
-interface Fix { id: string; key: string; url: string | null; title: string; suggestion: string; current: string }
+interface Fix { id: string; key: string; url: string | null; title: string; suggestion: string; current: string; ai: { alt?: { src: string; alt: string }[]; schema?: object } | null }
 
 const TEXT_FILE = /\.(html?|py|js|mjs|cjs|ts|tsx|jsx|json|ya?ml|toml|md|mdx|txt|njk|liquid|hbs|ejs|astro|vue|svelte|php|erb|xml)$/i;
 const SKIP_DIR = /(^|\/)(node_modules|dist|build|\.git|vendor|\.next|\.cache|out)\//;
@@ -108,7 +108,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     const repo = repoOf(clientId);
     if (!repo) throw new AuthError(409, 'Connect the website’s GitHub repository first (Connected accounts)');
     const fixes = as<Fix[]>(m, `SELECT coalesce(json_agg(json_build_object('id', id, 'key', check_key, 'url', target_url, 'title', title,
-        'suggestion', suggestion, 'current', current_value) ORDER BY found_at), '[]')
+        'suggestion', coalesce(nullif(ai->>'text', ''), suggestion), 'current', current_value, 'ai', ai) ORDER BY found_at), '[]')
       FROM site_fixes WHERE client_id = :'c'::uuid AND status = 'approved' AND pr_url IS NULL AND applied_at IS NULL AND check_key = ANY (string_to_array(:'k', ','));`,
       { c: clientId, k: PR_FIXABLE.join(',') });
     if (!fixes.length) throw new AuthError(409, 'No approved fixes are waiting that Ordix can make in a pull request');
@@ -160,6 +160,36 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
             applied.push({ fix, file: cand, what: `Canonical link added: ${href}` }); done = true; break;
           }
           if (!done) skipped.push({ fix, why: 'the page isn’t a plain HTML file in the repository (a generated site adds this in its template)' });
+        } else if (['title_short', 'title_missing', 'desc_missing', 'img_alt', 'schema_home'].includes(fix.key)) {
+          // The AI's fix, placed in the page's own HTML file (plain HTML sites; a generated site changes its template).
+          const isText = fix.key !== 'img_alt' && fix.key !== 'schema_home';
+          if (isText ? !fix.suggestion : !(fix.key === 'img_alt' ? fix.ai?.alt?.length : fix.ai?.schema)) { skipped.push({ fix, why: 'no text to use yet: write the fix with AI first' }); continue; }
+          const path = fix.url ? new URL(fix.url).pathname : '/';
+          let w: { text: string } | null = null, file = '';
+          for (const cand of htmlCandidates(path, repo.root)) { const x = await read(cand); if (x && /<\/head>/i.test(x.text)) { w = x; file = cand; break; } }
+          if (!w) { skipped.push({ fix, why: 'the page isn’t a plain HTML file in the repository (a generated site changes this in its template)' }); continue; }
+          if (fix.key === 'title_short' || fix.key === 'title_missing') {
+            const tag = `<title>${esc(fix.suggestion)}</title>`;
+            w.text = /<title\b[^>]*>[\s\S]*?<\/title>/i.test(w.text) ? w.text.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, () => tag) : w.text.replace(/<\/head>/i, m0 => `  ${tag}\n${m0}`);
+            applied.push({ fix, file, what: `Title: “${fix.suggestion}”` });
+          } else if (fix.key === 'desc_missing') {
+            if (/<meta\b[^>]*name\s*=\s*["']description["']/i.test(w.text)) { skipped.push({ fix, why: `${file} already has a meta description` }); continue; }
+            w.text = w.text.replace(/<\/head>/i, m0 => `  <meta name="description" content="${esc(fix.suggestion)}">\n${m0}`);
+            applied.push({ fix, file, what: `Meta description: “${fix.suggestion}”` });
+          } else if (fix.key === 'img_alt') {
+            let n = 0;
+            for (const a of fix.ai!.alt!) {
+              const srcRe = new RegExp(`<img\\b(?![^>]*\\salt\\s*=\\s*["'][^"']+["'])[^>]*\\ssrc\\s*=\\s*["']${a.src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*>`, 'gi');
+              w.text = w.text.replace(srcRe, tag => { n++; return tag.replace(/\salt\s*=\s*(""|'')/i, '').replace(/^<img\b/i, `<img alt="${esc(a.alt)}"`); });
+            }
+            if (!n) { skipped.push({ fix, why: 'the images weren’t found as written in the page’s file' }); continue; }
+            applied.push({ fix, file, what: `Alt text added to ${n} image${n === 1 ? '' : 's'}` });
+          } else {
+            if (/application\/ld\+json/i.test(w.text)) { skipped.push({ fix, why: `${file} already has structured data; merge the suggested schema by hand` }); continue; }
+            const json = JSON.stringify(fix.ai!.schema, null, 2).replace(/</g, '\\u003c');
+            w.text = w.text.replace(/<\/head>/i, m0 => `  <script type="application/ld+json">\n${json}\n  </script>\n${m0}`);
+            applied.push({ fix, file, what: 'Business schema (JSON-LD) added' });
+          }
         } else if (fix.key === 'robots_missing') {
           const target = `${repo.root}robots.txt`;
           if (blobs.has(target) || files.has(target)) { skipped.push({ fix, why: `${target} already exists in the repository` }); continue; }

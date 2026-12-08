@@ -2,7 +2,8 @@
 // Checks: broken pages, slow pages, titles and descriptions (missing, too long, duplicated), missing H1,
 // thin pages, noindex, missing canonical, images without alt text, weak internal linking, missing schema on
 // the home page, robots.txt, sitemap and sitemap dates. Fixes need site approve; nothing changes the site
-// automatically. Until WordPress/Webflow connectors exist, an approved fix is a task someone marks done.
+// automatically. Approved fixes go out in a pull request (sitepr.ts) or through WordPress/Webflow (sitecms.ts), or are
+// tasks someone marks done. The AI can write the fix while it waits for a decision (fixai.ts, 040).
 import { createHash } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
@@ -13,7 +14,9 @@ type Member = SignedIn & { workspace: Workspace };
 export type Severity = 'high' | 'medium' | 'low';
 export interface Issue { key: string; severity: Severity; url: string | null; title: string; detail: string; suggestion: string; fp: string; current?: string }
 /** Fixes Ordix can make itself in a pull request when the site's repository is connected. */
-export const PR_FIXABLE = ['title_long', 'desc_long', 'canonical_missing', 'robots_missing'];
+export const PR_FIXABLE = ['title_long', 'desc_long', 'canonical_missing', 'robots_missing', 'title_short', 'title_missing', 'desc_missing', 'img_alt', 'schema_home'];
+/** Fixes the WordPress and Webflow connectors can apply (the AI's text, or the audit's own for long ones). */
+export const CMS_KEYS = ['title_long', 'desc_long', 'title_short', 'title_missing', 'desc_missing'];
 
 const WEIGHT: Record<Severity, number> = { high: 6, medium: 2, low: 0.5 };
 /** Shortens text to max characters: at the end of a clause when that keeps most of it, else at a word. */
@@ -91,7 +94,7 @@ export function score(issues: Issue[]): number {
   return Math.max(0, Math.round(100 - [...byKey.values()].reduce((a, b) => a + b, 0)));
 }
 
-export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
+export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions; afterAudit?: (clientId: string) => Promise<void> }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const need = (m: Member, clientId: string, lvl: string) => {
@@ -117,6 +120,7 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
       UPDATE site_fixes SET status = 'done', decided_by = coalesce(decided_by, 'system:audit'), decided_at = coalesce(decided_at, now()), done_by = 'system:audit', done_at = now()
         WHERE client_id = :'c'::uuid AND status IN ('proposed','approved') AND NOT (fingerprint = ANY (SELECT i->>'fp' FROM jsonb_array_elements(:'i'::jsonb) i));
       SELECT to_json(:'count'::int); COMMIT;`, { actor, a: c.agencyId, c: clientId, crawl: r.id, i: JSON.stringify(issues) });
+    if (o.afterAudit) await o.afterAudit(clientId);           // AI-written fixes and auto-approve, when the client chose them
     return { issues: issues.length, queued };
   }
 
@@ -153,10 +157,10 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
                   ORDER BY started_at DESC), '[]') FROM (SELECT * FROM site_crawls WHERE client_id = :'c'::uuid AND purpose = 'audit' ORDER BY started_at DESC LIMIT 8) s),
       'fixes', (SELECT coalesce(json_agg(json_build_object('id', id, 'key', check_key, 'severity', severity, 'url', target_url, 'title', title, 'detail', detail, 'suggestion', suggestion,
                   'status', status, 'decidedBy', decided_by, 'doneBy', done_by, 'doneAt', done_at, 'prUrl', pr_url, 'prNumber', pr_number,
-                  'appliedVia', applied_via, 'appliedAt', applied_at, 'canCms', check_key IN ('title_long', 'desc_long'),
+                  'appliedVia', applied_via, 'appliedAt', applied_at, 'canCms', check_key = ANY (string_to_array(:'cms', ',')), 'ai', ai,
                   'canPr', check_key = ANY (string_to_array(:'fixable', ',')))
                   ORDER BY (status = 'proposed') DESC, (status = 'approved') DESC, array_position(ARRAY['high','medium','low'], severity), found_at DESC), '[]')
-                FROM (SELECT * FROM site_fixes WHERE client_id = :'c'::uuid AND (status IN ('proposed','approved') OR coalesce(done_at, decided_at) > now() - interval '30 days')) f));`, { c: clientId, fixable: PR_FIXABLE.join(',') });
+                FROM (SELECT * FROM site_fixes WHERE client_id = :'c'::uuid AND (status IN ('proposed','approved') OR coalesce(done_at, decided_at) > now() - interval '30 days')) f));`, { c: clientId, fixable: PR_FIXABLE.join(','), cms: CMS_KEYS.join(',') });
     const domain = q<string | null>(`SELECT to_json(domain) FROM clients WHERE id = :'c'::uuid;`, { c: clientId });
     return { running: running.has(clientId), domain, edit: d.edit, approve: d.approve, latest: d.audits[0] ?? null, history: scores(clientId, d.audits), fixes: d.fixes };
   }

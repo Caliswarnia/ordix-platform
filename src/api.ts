@@ -110,6 +110,9 @@
 //   POST /api/clients/:id/gbp/posts       { summary, ctaType?, ctaUrl? } publish a post, 10 a day   seo: approve, or edit when live actions are immediate
 //   POST /api/clients/:id/gbp/posts/delete  { name } delete a post on Google                     same
 //   POST /api/clients/:id/gbp/reviews/:rid/reply[/delete]  { text } reply to a review, or remove the reply   same
+//   GET  /api/clients/:id/site/ai        AI-written fixes: which AI, settings, recent runs        site: view
+//   POST /api/clients/:id/site/ai        { aiDrafts?, autoApprove? } write after audits; kinds approved automatically   site: approve
+//   POST /api/clients/:id/site/ai/write  the AI writes waiting fixes now (5 runs an hour)       site: edit
 //   GET  /api/clients/:id/indexnow        IndexNow key, whether the key file was found, recent sends   site: view
 //   POST /api/clients/:id/indexnow/enable|disable|rotate|verify   key on/off/new, check the key file   site: edit
 //   POST /api/clients/:id/indexnow/key-pr  pull request adding the key file (repository connected)   site: edit
@@ -174,6 +177,7 @@ import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
 import type { IndexNow } from './indexnow.ts';
 import type { Gbp } from './gbp.ts';
+import type { FixAi } from './fixai.ts';
 import type { Portfolios } from './portfolios.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
@@ -216,7 +220,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; portfolios: Portfolios }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; portfolios: Portfolios }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -456,6 +460,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST' && parts[4] === 'verify' && parts.length === 5) return o.indexNow.verify(m, clientId);
         if (method === 'POST' && parts[4] === 'key-pr' && parts.length === 5) return o.indexNow.keyFilePr(m, clientId);
         if (method === 'POST' && parts[4] === 'submit' && parts.length === 5) return o.indexNow.submit(m, clientId, await body(req));
+      }
+      if (parts[3] === 'site' && parts[4] === 'ai') {
+        if (method === 'GET' && parts.length === 5) return o.fixAi.info(m, clientId);
+        if (method === 'POST' && parts.length === 5) return o.fixAi.setSettings(m, clientId, await body(req));
+        if (method === 'POST' && parts[5] === 'write' && parts.length === 6) return o.fixAi.draft(m, clientId);
       }
       if (method === 'POST' && parts[3] === 'site' && parts[4] === 'audit' && parts.length === 5) { const { started } = o.site.start(m, clientId); return { started }; }
       if (method === 'POST' && parts[3] === 'posts' && parts.length === 4) {

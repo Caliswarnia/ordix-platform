@@ -1,5 +1,6 @@
 // Site platform connectors (016): approved site-health fixes applied straight to a client's WordPress or Webflow
-// site, instead of becoming tasks. Ordix changes only too-long titles and meta descriptions, page by page:
+// site, instead of becoming tasks. Ordix changes only titles and meta descriptions (too long, too short or missing; the
+// AI's text when it wrote one, 040), page by page:
 //   - WordPress (REST API, application password): the page or post is found by its address, and the SEO plugin's
 //     title or description field (Yoast, Rank Math or SEOPress) is set to the approved text. The plugin's fields
 //     must be open to the WordPress API; Ordix shows a short snippet that does that when they aren't. Saving in
@@ -14,13 +15,14 @@
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
+import { CMS_KEYS } from './sitehealth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Res = { status: number; data: any; location?: string | null };
 interface Fix { id: string; key: string; url: string | null; title: string; suggestion: string; current: string }
 interface Site { platform: 'wordpress' | 'webflow'; siteUrl: string; siteId: string; username: string; plugin: string; ref: string; domain: string | null }
 
-export const CMS_FIXABLE = ['title_long', 'desc_long'];
+export const CMS_FIXABLE = CMS_KEYS;
 /** The SEO plugin fields Ordix writes, per plugin. */
 export const WP_FIELDS: Record<string, { title: string; desc: string; name: string }> = {
   yoast: { title: '_yoast_wpseo_title', desc: '_yoast_wpseo_metadesc', name: 'Yoast SEO' },
@@ -167,13 +169,13 @@ export function createSiteCms(o: { db: DbConfig; secrets: SecretStore; mayPublis
       ? 'Publishing changes the live site. Your agency asks for someone with Site health approve access to do that; you can stage the changes in Webflow instead.'
       : 'Saving in WordPress changes the live site. Your agency asks for someone with Site health approve access to do that.');
     const fixes = as<Fix[]>(m, `SELECT coalesce(json_agg(json_build_object('id', id, 'key', check_key, 'url', target_url, 'title', title,
-        'suggestion', suggestion, 'current', current_value) ORDER BY found_at), '[]')
+        'suggestion', coalesce(nullif(ai->>'text', ''), suggestion), 'current', current_value) ORDER BY found_at), '[]')
       FROM site_fixes WHERE client_id = :'c'::uuid AND status = 'approved' AND pr_url IS NULL AND applied_at IS NULL AND check_key = ANY (string_to_array(:'k', ','));`,
       { c: clientId, k: CMS_FIXABLE.join(',') });
     if (!fixes.length) throw new AuthError(409, `No approved title or description fixes are waiting to apply in ${site.platform === 'wordpress' ? 'WordPress' : 'Webflow'}`);
     const secret = o.secrets.get(site.ref);
     const applied: { fix: Fix; ref: string }[] = [], skipped: { fix: Fix; why: string }[] = [];
-    const isTitle = (fx: Fix) => fx.key === 'title_long';
+    const isTitle = (fx: Fix) => fx.key.startsWith('title_');
 
     if (site.platform === 'wordpress') {
       const api = wp(site, secret);

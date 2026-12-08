@@ -25,7 +25,7 @@ import { createAssistant } from './assistant.ts';
 import { createSitePrs } from './sitepr.ts';
 import { createSiteCms } from './sitecms.ts';
 import { createMarketData } from './marketdata.ts';
-import { createStudio, PAGE_HEADERS, type StudioAi } from './studio.ts';
+import { createStudio, createStudioAi, PAGE_HEADERS, type StudioAi } from './studio.ts';
 import { createVideo, type Runner } from './video.ts';
 import { createInfra } from './infra.ts';
 import { createKeywords } from './keywords.ts';
@@ -41,6 +41,7 @@ import { createClusters } from './clusters.ts';
 import { createInventory } from './inventory.ts';
 import { createIndexNow } from './indexnow.ts';
 import { createGbp } from './gbp.ts';
+import { createFixAi } from './fixai.ts';
 import { createPortfolios } from './portfolios.ts';
 import { createWebStats } from './webstats.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
@@ -124,7 +125,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { social.runDue().catch(e => console.error(e)); };
     setInterval(tick, 60_000).unref();
   }
-  const site = createSiteHealth({ db: o.db, crawl: o.crawl });
+  const site = createSiteHealth({ db: o.db, crawl: o.crawl, afterAudit: id => fixAi.afterAudit(id) });
   if (o.siteSchedule) {
     // Weekly site audits: look every hour for clients not audited in the last 7 days (a few at a time).
     const tick = () => { site.runDue().catch(e => console.error(e)); };
@@ -136,6 +137,7 @@ export function createAppServer(o: AppOptions): Server {
   const siteCms = createSiteCms({ db: o.db, secrets: o.secrets, mayPublish: sitePrs.mayMerge, fetchFn: o.cmsFetch });
   const market = createMarketData({ db: o.db, secrets: o.secrets, backlinks, fetchFn: o.marketFetch });
   const studio = createStudio({ db: o.db, secrets: o.secrets, social, ai: o.studioAi, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const fixAi = createFixAi({ db: o.db, ai: o.studioAi ?? createStudioAi(), aiFor: studio.aiFor, crawl: o.crawl });
   const video = createVideo({ db: o.db, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', runner: o.videoRunner });
   const infra = createInfra({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const billing = createBilling({ db: o.db, stripe: o.stripe, fetchFn: o.billingFetch, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
@@ -188,7 +190,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { indexNow.run().catch(e => console.error(e)); };
     setTimeout(tick, 3 * 60_000).unref(); setInterval(tick, 5 * 60_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow, gbp, portfolios });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow, gbp, fixAi, portfolios });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

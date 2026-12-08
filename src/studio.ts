@@ -340,7 +340,7 @@ Don't put the link in the text (it's added separately). Hashtags: at most three,
       WHERE s.slug = :'s' AND s.status = 'published' AND c.archived_at IS NULL AND a.status = 'active';`, { s: slug });
   }
 
-  return { overview, connect, disconnect, generate, save, publish, toSocial, makeImage, preview, page };
+  return { overview, connect, disconnect, generate, save, publish, toSocial, makeImage, preview, page, aiFor };
 }
 export type Studio = ReturnType<typeof createStudio>;
 

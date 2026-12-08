@@ -1453,7 +1453,7 @@
           if (f.status === 'proposed' && d.approve) acts = '<button class="btn btn-s btn-p" data-fix="approved" data-id="' + f.id + '">Approve</button><button class="btn btn-s" data-fix="rejected" data-id="' + f.id + '">Not doing</button>';
           if (f.status === 'approved' && d.edit && !f.prUrl) acts = '<button class="btn btn-s' + (f.canPr && d.repo ? '' : ' btn-p') + '" data-fix="done" data-id="' + f.id + '">Mark done</button>';
           return '<div class="fix"><div class="fix-h"><span class="pill ' + sv[1] + '">' + sv[0] + '</span><b>' + esc(f.title) + '</b>' + (f.url ? '<span class="mono small muted">' + esc(f.url.replace(/^https?:\/\/[^/]+/, '') || '/') + '</span>' : '') + '</div>' +
-            '<p class="small">' + esc(f.detail) + '</p>' + (f.suggestion ? '<p class="small"><span class="muted">Suggested:</span> <span class="mono">' + esc(f.suggestion) + '</span></p>' : '') +
+            '<p class="small">' + esc(f.detail) + '</p>' + (f.suggestion && !(f.ai && f.ai.text) ? '<p class="small"><span class="muted">Suggested:</span> <span class="mono">' + esc(f.suggestion) + '</span></p>' : '') + aiFix(f) +
             (f.appliedVia ? '<p class="small">' + (f.status === 'done' ? 'Applied in ' + (f.appliedVia === 'webflow' ? 'Webflow and published' : 'WordPress') : '<span class="pill p-warn">Staged in Webflow</span> <span class="muted">waiting to be published</span>') + '</p>' : '') +
             (f.prUrl ? '<p class="small"><a href="' + esc(f.prUrl) + '" target="_blank" rel="noopener">' + (f.status === 'done' ? 'Merged in pull request #' : 'In pull request #') + esc(f.prNumber) + '</a>' + (f.status === 'approved' && d.mayMerge && !mergeShown[f.prNumber] && (mergeShown[f.prNumber] = 1) ? ' <button class="btn btn-s btn-p" data-merge="' + esc(f.prNumber) + '">Merge and publish</button>'
               : f.status === 'approved' ? ' <span class="muted">· review and merge it in GitHub</span>' : '') + '</p>' : '') +
@@ -1461,11 +1461,12 @@
             (acts ? '<div class="row">' + acts + '</div>' : '') + '</div>';
         }).join('') + '</div></div>';
       });
-      $('panel').innerHTML = html + '<div id="indexnow"></div>';
+      $('panel').innerHTML = html + '<div id="site-ai"></div><div id="indexnow"></div>';
       prNote = null;
       wireChart();
       wireSite(clientId, d);
       loadIndexNow(clientId);
+      loadFixAi(clientId);
     });
   }
   // IndexNow, under Site health: the key, whether the site serves the key file, and pages sent to Bing and the others.
@@ -1502,6 +1503,50 @@
           loadIndexNow(clientId);
         });
       }); });
+    });
+  }
+  // What the AI wrote for a fix (040).
+  function aiFix(f) {
+    var a = f.ai; if (!a) return '';
+    var who = '<span class="muted">Written by ' + esc(({ anthropic: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' })[a.by] || a.by) + ':</span> ', body = '';
+    if (a.text) body = '<span class="mono">' + esc(a.text) + '</span>';
+    else if (a.alt) body = '<ul class="small">' + a.alt.map(function (x) { return '<li><span class="mono">' + esc(x.src.split('/').pop()) + '</span>: ' + esc(x.alt) + '</li>'; }).join('') + '</ul>';
+    else if (a.schema) body = '<pre class="code">' + esc(JSON.stringify(a.schema, null, 2)) + '</pre>';
+    else if (a.outline) body = '<ul class="small">' + a.outline.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+    else if (a.links) body = '<ul class="small">' + a.links.map(function (x) { return '<li>“' + esc(x.anchor) + '” → <span class="mono">' + esc(x.url.replace(/^https?:\/\/[^/]+/, '') || '/') + '</span></li>'; }).join('') + '</ul>';
+    return body ? '<div class="small">' + who + body + '</div>' : '';
+  }
+  var FA_KINDS = { title_long: 'Titles too long', title_short: 'Titles too short', title_missing: 'Missing titles', desc_long: 'Descriptions too long', desc_missing: 'Missing descriptions', img_alt: 'Image alt text', canonical_missing: 'Missing canonical tags', robots_missing: 'Missing robots.txt' };
+  // AI-written fixes, under Site health: which AI, write now, write after every audit, kinds approved automatically.
+  function loadFixAi(clientId) {
+    api('GET', '/api/clients/' + clientId + '/site/ai').then(function (r) {
+      var box = $('site-ai'); if (!box || route.client !== clientId || r.status !== 200) { if (box) box.innerHTML = ''; return; }
+      var d = r.data, last = d.runs[0];
+      var html = '<div class="card"><div class="card-h"><h3>AI-written fixes</h3><div class="row">' +
+        (d.ai ? '<button class="btn btn-s btn-p" id="fa-write"' + (d.running ? ' disabled' : '') + '>' + (d.running ? 'Writing…' : 'Write fixes with AI') + '</button>' : '') + '</div></div><div class="card-b">' +
+        '<p class="small muted">' + (d.ai ? esc(d.ai.name) + (d.ai.own ? ' (the client’s own key, from the AI studio)' : ' (the agency’s key, from Ask Ordix)') + ' reads each page and writes titles, descriptions, headings, alt text, schema, outlines for thin pages and internal links for the fixes waiting for a decision. Nothing goes live until it’s approved.'
+          : 'No AI is set up. Add the client’s Claude, ChatGPT or Gemini key in the AI studio, or the agency’s Claude key in Ask Ordix.') + '</p>' +
+        (last ? '<p class="small">Last run ' + esc(when(last.at)) + ' by ' + esc(last.by === 'system:ai-fixes' ? 'the audit' : last.by) + ': ' + last.fixes + ' fix' + (last.fixes === 1 ? '' : 'es') + ' written from ' + last.pages + ' page' + (last.pages === 1 ? '' : 's') + (last.error ? ' <span class="down">' + esc(last.error) + '</span>' : '') + '</p>' : '') +
+        '<label class="small"><input type="checkbox" id="fa-auto"' + (d.aiDrafts ? ' checked' : '') + '> Write fixes with AI after every audit</label>' +
+        '<p class="small"><b>Approve automatically</b> <span class="muted">(once written; they then go out with the next pull request or CMS update):</span></p><div class="row">' +
+        d.kinds.map(function (k) { return '<label class="small"><input type="checkbox" data-fa="' + k + '"' + (d.autoApprove.indexOf(k) >= 0 ? ' checked' : '') + '> ' + esc(FA_KINDS[k] || k) + '</label>'; }).join(' ') + '</div></div></div>';
+      box.innerHTML = html;
+      var w = $('fa-write');
+      if (w) w.addEventListener('click', function () {
+        w.disabled = true; w.textContent = 'Writing…';
+        api('POST', '/api/clients/' + clientId + '/site/ai/write', {}).then(function (x) {
+          toast(x.status === 200 ? x.data.fixes + ' fix' + (x.data.fixes === 1 ? '' : 'es') + ' written' + (x.data.skipped ? ', ' + x.data.skipped + ' left for next time' : '') : (x.data || {}).error || 'That didn’t work');
+          loadSite();
+        });
+      });
+      var save = function () {
+        var kinds = [].slice.call(box.querySelectorAll('[data-fa]')).filter(function (c) { return c.checked; }).map(function (c) { return c.dataset.fa; });
+        api('POST', '/api/clients/' + clientId + '/site/ai', { aiDrafts: $('fa-auto').checked, autoApprove: kinds }).then(function (x) {
+          if (x.status !== 200) { toast((x.data || {}).error || 'That didn’t work'); loadFixAi(clientId); return; }
+          toast(x.data.approved ? 'Saved. ' + x.data.approved + ' fix' + (x.data.approved === 1 ? '' : 'es') + ' approved' : 'Saved'); if (x.data.approved) loadSite();
+        });
+      };
+      box.querySelectorAll('input[type=checkbox]').forEach(function (c) { c.addEventListener('change', save); });
     });
   }
   function wireSite(clientId, d) {
