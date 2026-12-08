@@ -518,6 +518,100 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     try { return { body: readFileSync(join(o.mediaDir, name)), type }; } catch { return null; }
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone };
+  // ---------- posting queue ----------
+  type Slot = { day: number; time: string };
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const validTz = (tz: string) => { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } };
+  /** The local date (y, m, d) of an instant in a time zone. */
+  function localDate(ms: number, tz: string) {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+    return { y: +p.year, m: +p.month, d: +p.day };
+  }
+  const readQueue = (clientId: string) => q<{ tz: string; slots: Slot[] } | null>(`SELECT json_build_object('tz', tz, 'slots', slots) FROM social_queues WHERE client_id = :'c'::uuid;`, { c: clientId });
+  /** The next `count` slot times after now (+5 minutes) that no scheduled or waiting post of the client uses, up to 8 weeks out. */
+  function freeSlots(clientId: string, count: number, skip: string[] = []): string[] {
+    const qd = readQueue(clientId);
+    if (!qd?.slots.length || !validTz(qd.tz)) return [];
+    const taken = new Set((q<string[]>(`SELECT coalesce(json_agg(to_char(scheduled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI')), '[]') FROM social_posts
+      WHERE client_id = :'c'::uuid AND status IN ('scheduled', 'waiting_approval') AND scheduled_at > now();`, { c: clientId }) ?? []).concat(skip.map(s => s.slice(0, 16))));
+    const start = localDate(now().getTime(), qd.tz), out: string[] = [];
+    for (let i = 0; i < 57 && out.length < count; i++) {
+      const day = new Date(Date.UTC(start.y, start.m - 1, start.d + i));
+      const date = `${day.getUTCFullYear()}-${day.getUTCMonth() + 1}-${day.getUTCDate()}`;
+      for (const s of qd.slots.filter(s => s.day === day.getUTCDay()).sort((a, b) => a.time.localeCompare(b.time))) {
+        const at = zonedTime(date, s.time, qd.tz);
+        if (!at || at.getTime() < now().getTime() + 5 * 60_000) continue;
+        const iso = at.toISOString();
+        if (taken.has(iso.slice(0, 16))) continue;
+        out.push(iso); taken.add(iso.slice(0, 16));
+        if (out.length >= count) break;
+      }
+    }
+    return out;
+  }
+
+  /** The client's slots, the next free times, and the best times to post so far (from post numbers, last 90 days). */
+  function queue(m: Member, clientId: string) {
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'view'));`, { c: clientId });
+    if (!ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
+    const qd = readQueue(clientId);
+    const tz = qd?.tz ?? 'UTC';
+    const rows = q<{ at: string; n: number }[]>(`
+      SELECT coalesce(json_agg(json_build_object('at', p.published_at, 'n', t.n)), '[]') FROM social_posts p
+      JOIN (SELECT post_id, sum(coalesce(likes, 0) + coalesce(comments, 0) * 2 + coalesce(shares, 0) * 3) AS n FROM social_metrics WHERE error IS NULL GROUP BY post_id) t ON t.post_id = p.id
+      WHERE p.client_id = :'c'::uuid AND p.published_at > now() - interval '90 days';`, { c: clientId }) ?? [];
+    let best: { day: number; hour: number; posts: number; avg: number }[] = [];
+    if (rows.length >= 5 && validTz(tz)) {
+      const fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: 'numeric', hourCycle: 'h23' });
+      const g = new Map<string, { day: number; hour: number; posts: number; sum: number }>();
+      for (const r of rows) {
+        const p = Object.fromEntries(fmt.formatToParts(new Date(r.at)).map(x => [x.type, x.value]));
+        const day = DAYS.indexOf(p.weekday), hour = +p.hour, k = `${day}:${hour}`;
+        const e = g.get(k) ?? { day, hour, posts: 0, sum: 0 }; e.posts++; e.sum += Number(r.n) || 0; g.set(k, e);
+      }
+      best = [...g.values()].filter(e => e.posts >= 2).map(e => ({ day: e.day, hour: e.hour, posts: e.posts, avg: Math.round(e.sum / e.posts * 10) / 10 }))
+        .sort((a, b) => b.avg - a.avg).slice(0, 3);
+    }
+    return { tz, slots: qd?.slots ?? [], next: freeSlots(clientId, 5), best, measured: rows.length };
+  }
+
+  /** Replaces the client's weekly slots (up to 50) and time zone. */
+  function setQueue(m: Member, clientId: string, tzIn: unknown, slotsIn: unknown) {
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit'));`, { c: clientId });
+    if (!ok) throw new AuthError(403, 'Your role doesn’t allow posting');
+    const tz = String(tzIn ?? '').trim();
+    if (!tz || tz.length > 64 || !validTz(tz)) throw new AuthError(400, 'Choose a valid time zone');
+    if (!Array.isArray(slotsIn)) throw new AuthError(400, 'Send the posting times as a list');
+    const seen = new Map<string, Slot>();
+    for (const s of slotsIn as Record<string, unknown>[]) {
+      const day = Number(s?.day), t = /^(\d{1,2}):(\d{2})$/.exec(String(s?.time ?? '').trim());
+      if (!Number.isInteger(day) || day < 0 || day > 6 || !t || +t[1] > 23 || +t[2] > 59) throw new AuthError(400, 'Each posting time needs a day and a time like 09:30');
+      const time = `${t[1].padStart(2, '0')}:${t[2]}`;
+      seen.set(`${day}:${time}`, { day, time });
+    }
+    const slots = [...seen.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time));
+    if (slots.length > 50) throw new AuthError(400, 'Up to 50 posting times a week');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO social_queues (client_id, agency_id, tz, slots, updated_by) SELECT id, agency_id, :'tz', :'slots'::jsonb, :'actor' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET tz = EXCLUDED.tz, slots = EXCLUDED.slots, updated_by = EXCLUDED.updated_by, updated_at = now(); COMMIT;`,
+      { actor: m.email, c: clientId, tz, slots: JSON.stringify(slots) });
+    return queue(m, clientId);
+  }
+
+  /** Schedules a draft at the client's next free slot, then submits it like Schedule does (approval rules apply). */
+  async function addToQueue(m: Member, id: string) {
+    const { edit, post } = context(m, id);
+    if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    if (!['draft', 'failed', 'rejected'].includes(post.status)) throw new AuthError(409, `This post is ${post.status.replace('_', ' ')}`);
+    const [at] = freeSlots(post.client_id, 1);
+    if (!at) throw new AuthError(409, 'Set posting times for this client first (Posting queue), or every time in the next 8 weeks is taken');
+    ready(post);
+    const r = as<Post | null>(m, `UPDATE social_posts SET scheduled_at = :'at'::timestamptz WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { at, id });
+    if (!r) throw new AuthError(403, 'Only drafts can be queued, by someone with Social edit access');
+    const s = await submit(m, id);
+    return { ...s, at };
+  }
+
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue };
 }
 export type Social = ReturnType<typeof createSocial>;

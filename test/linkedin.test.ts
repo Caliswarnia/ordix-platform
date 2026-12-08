@@ -249,6 +249,33 @@ test('bulk schedule from a CSV: every row checked first, then each scheduled in 
   assert.match((await owner('POST', url, { csv: many, tz: 'UTC' })).data.error, /Up to 100 posts/);
 });
 
+test('posting queue: weekly times per client; Add to queue takes the next free one, and approval rules still apply', async () => {
+  const url = `/api/clients/${echelon}/posting-queue`;
+  assert.equal((await other('POST', url, { tz: 'UTC', slots: [] })).status, 403);
+  assert.match((await owner('POST', url, { tz: 'Not/AZone', slots: [] })).data.error, /time zone/);
+  assert.match((await owner('POST', url, { tz: 'UTC', slots: [{ day: 7, time: '09:00' }] })).data.error, /day and a time/);
+  const draft = async (msg: string) => (await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin'], message: msg })).data.id as string;
+  const d0 = await draft('No times yet');
+  assert.match((await owner('POST', `/api/posts/${d0}/queue`, {})).data.error, /posting times/);
+  const set = await owner('POST', url, { tz: 'America/Phoenix', slots: [0, 1, 2, 3, 4, 5, 6].flatMap(day => [{ day, time: '9:00' }, { day, time: '17:00' }]).concat([{ day: 1, time: '09:00' }]) });
+  assert.equal(set.status, 200, JSON.stringify(set.data));
+  assert.equal(set.data.slots.length, 14, 'duplicates dropped, times padded');
+  assert.equal(set.data.slots[0].time, '09:00');
+  assert.equal(set.data.next.length, 5);
+  for (const t of set.data.next) { assert.ok(Date.parse(t) > Date.now()); assert.ok(['16:00', '00:00'].includes(t.slice(11, 16)), t); }
+  assert.deepEqual([...set.data.next].sort(), set.data.next, 'soonest first');
+  const q1 = await owner('POST', `/api/posts/${d0}/queue`, {});
+  assert.equal(q1.status, 200, JSON.stringify(q1.data));
+  assert.deepEqual([q1.data.post.status, q1.data.at, Date.parse(q1.data.post.scheduled_at)], ['scheduled', set.data.next[0], Date.parse(set.data.next[0])]);
+  const q2 = await owner('POST', `/api/posts/${await draft('Second in line')}/queue`, {});
+  assert.equal(q2.data.at, set.data.next[1], 'a taken time is skipped');
+  const got = await owner('GET', url);
+  assert.equal(got.data.next[0], set.data.next[2]);
+  assert.equal((await owner('POST', `/api/posts/${q1.data.post.id}/queue`, {})).status, 409, 'only drafts');
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_queues' AND entity_id = '${echelon}';`) >= 1, 'changes are audited');
+  assert.equal(typeof got.data.measured, 'number'); assert.ok(Array.isArray(got.data.best));
+});
+
 test('a lapsed 60-day token without a refresh token asks for a reconnect; with one, it refreshes', async () => {
   assert.equal((await connect('short')).status, 200);
   await startServer();                                     // no tokens in memory

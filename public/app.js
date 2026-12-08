@@ -1916,10 +1916,11 @@
       if (month.length) html += '<div class="tiles"><div class="card tile"><span class="k">Published, last 30 days</span><span class="v">' + month.length + '</span></div>' +
         (counted ? '<div class="card tile"><span class="k">Likes</span><span class="v">' + num(tot.likes) + '</span></div><div class="card tile"><span class="k">Comments</span><span class="v">' + num(tot.comments) + '</span></div><div class="card tile"><span class="k">Shares</span><span class="v">' + num(tot.shares) + '</span></div>'
           : '<div class="card tile"><span class="k">Likes and comments</span><span class="v small">Read back within a few hours of posting</span></div>') + '</div>';
-      html += '<div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
+      loadQueue(clientId, d.edit);
     });
   }
   function calendar(list) {
@@ -1937,12 +1938,57 @@
       esc(first.toLocaleDateString([], { month: 'long', year: 'numeric' })) + '</b><button class="btn btn-s" id="cal-next" aria-label="Next month">›</button></div>' +
       '<div class="cal">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(function (w) { return '<div class="cal-h">' + w + '</div>'; }).join('') + cells + '</div></div>';
   }
+  // Posting queue: weekly posting times per client; "Add to queue" takes the next free one.
+  var queueEdit = false;
+  function loadQueue(clientId, canEdit) {
+    api('GET', '/api/clients/' + clientId + '/posting-queue').then(function (r) {
+      var box = $('pq'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], order = [1, 2, 3, 4, 5, 6, 0];
+      var byDay = function (n) { return d.slots.filter(function (s) { return s.day === n; }).map(function (s) { return s.time; }); };
+      var hour = function (h) { return (h % 12 || 12) + (h < 12 ? ' AM' : ' PM'); };
+      var html = '<div class="card"><div class="card-h"><h3>Posting queue</h3>' + (canEdit && !queueEdit ? '<button class="btn btn-s" id="pq-edit">' + (d.slots.length ? 'Change times' : 'Set posting times') + '</button>' : '') + '</div><div class="card-b">';
+      if (queueEdit) {
+        var tz = d.slots.length ? d.tz : (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+        html += '<form id="pq-f" novalidate><p class="small muted">Times each day when queued posts go out, like 09:30, 17:00. Leave a day empty for none.</p>' +
+          order.map(function (n) { return '<div class="field"><label for="pq-' + n + '">' + DAYS[n] + '</label><input id="pq-' + n + '" placeholder="e.g. 09:30, 17:00" value="' + esc(byDay(n).join(', ')) + '"></div>'; }).join('') +
+          '<div class="field"><label for="pq-tz">Time zone</label><input id="pq-tz" value="' + esc(tz) + '"></div>' +
+          '<p class="err" id="pq-err"></p><div class="row"><button type="button" class="btn" id="pq-cancel">Cancel</button><button class="btn btn-p" type="submit">Save times</button></div></form>';
+      } else if (!d.slots.length) {
+        html += '<p class="small muted">Set the days and times this client posts, then use <b>Add to queue</b> on a draft to schedule it at the next free time.</p>';
+      } else {
+        html += '<p class="small">' + order.filter(function (n) { return byDay(n).length; }).map(function (n) { return '<b>' + DAYS[n].slice(0, 3) + '</b> ' + esc(byDay(n).join(', ')); }).join(' · ') + ' <span class="muted">(' + esc(d.tz) + ')</span></p>' +
+          (d.next.length ? '<p class="small muted">Next free: ' + d.next.map(function (t) { return esc(when(t)); }).join(', ') + '</p>' : '<p class="small muted">Every time in the next 8 weeks is taken.</p>');
+      }
+      if (!queueEdit) html += d.best.length
+        ? '<p class="small">Best times so far <span class="muted">(likes, comments and shares per post, ' + esc(d.tz) + ')</span>: ' + d.best.map(function (b) { return '<b>' + DAYS[b.day].slice(0, 3) + ' ' + hour(b.hour) + '</b> <span class="muted">' + b.avg + ' over ' + b.posts + ' posts</span>'; }).join(' · ') + '</p>'
+        : '<p class="small muted">Best times to post show here once ' + (d.measured < 5 ? 'at least 5 posts have numbers (' + d.measured + ' so far).' : 'two posts share a day and hour.') + '</p>';
+      box.innerHTML = html + '</div></div>';
+      if ($('pq-edit')) $('pq-edit').addEventListener('click', function () { queueEdit = true; loadQueue(clientId, canEdit); });
+      if ($('pq-cancel')) $('pq-cancel').addEventListener('click', function () { queueEdit = false; loadQueue(clientId, canEdit); });
+      if ($('pq-f')) $('pq-f').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var slots = [], bad = '';
+        order.forEach(function (n) { $('pq-' + n).value.split(/[\s,;]+/).filter(Boolean).forEach(function (t) {
+          var m = /^(\d{1,2}):(\d{2})\s*([ap]m)?$/i.exec(t) || /^(\d{1,2})()([ap]m)$/i.exec(t);
+          if (!m) { bad = DAYS[n] + ': use times like 09:30 or 5:00pm'; return; }
+          var h = +m[1], mi = m[2] || '00'; if (m[3]) h = h % 12 + (m[3].toLowerCase() === 'pm' ? 12 : 0);
+          slots.push({ day: n, time: (h < 10 ? '0' : '') + h + ':' + mi });
+        }); });
+        if (bad) { $('pq-err').textContent = bad; return; }
+        api('POST', '/api/clients/' + clientId + '/posting-queue', { tz: $('pq-tz').value.trim(), slots: slots }).then(function (x) {
+          if (x.status !== 200) { $('pq-err').textContent = x.data.error || 'That didn’t work'; return; }
+          queueEdit = false; toast('Posting times saved'); loadQueue(clientId, canEdit);
+        });
+      });
+    });
+  }
   function postList(title, list, d) {
     if (!list.length) return '';
     return '<div class="card"><div class="card-h"><h3>' + esc(title) + '</h3></div><div class="tw"><table><thead><tr><th>Post</th><th>Where</th><th>When</th><th>Status</th><th></th></tr></thead><tbody>' +
       list.map(function (p) {
         var st = POST_STATUS[p.status] || [p.status, ''], acts = '';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
+        if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
         var mt = Object.keys(p.metrics || {}).map(function (n) { var x = p.metrics[n], bits = [];
@@ -2031,7 +2077,7 @@
       var act = b.dataset.ps; b.disabled = true;
       api('POST', '/api/posts/' + b.dataset.id + '/' + act, {}).then(function (x) {
         var st = x.data.post ? x.data.post.status : '';
-        toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' : act === 'reject' ? 'Rejected' : act === 'unschedule' ? 'Back to drafts' :
+        toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' + (x.data.at ? ' (queued for ' + when(x.data.at) + ')' : '') : act === 'queue' ? 'Queued for ' + when(x.data.at) : act === 'reject' ? 'Rejected' : act === 'unschedule' ? 'Back to drafts' :
           st === 'scheduled' ? 'Scheduled' : st === 'published' ? 'Published' : st === 'partly_published' ? 'Published on some networks; see the error' : 'Didn’t publish; see the error');
         loadPosts();
       });
