@@ -104,6 +104,8 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/inventory       every page with clicks, flags and suggested action  seo: view
+//   POST /api/clients/:id/inventory/decide { url, action, note } what to do with a page    seo: edit
 //   GET  /api/clients/:id/clusters        past keyword groupings                            seo: view
 //   POST /api/clients/:id/clusters        { name, method: words|serp, source: text|tracked, text }   seo: edit
 //   GET  /api/clusters/:id                one grouping with its clusters                    seo: view
@@ -170,6 +172,7 @@ import type { Reports } from './reports.ts';
 import type { Mentions } from './mentions.ts';
 import type { Batch } from './batch.ts';
 import type { Clusters } from './clusters.ts';
+import type { Inventory } from './inventory.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -193,7 +196,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -485,6 +488,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
             str(b, 'location', 120), str(b, 'device'));
         }
+      }
+      if (parts[3] === 'inventory') {
+        if (method === 'GET' && parts.length === 4) return o.inventory.overview(m, clientId);
+        if (method === 'POST' && parts[4] === 'decide' && parts.length === 5) { const b = await body(req);
+          return o.inventory.decide(m, clientId, str(b, 'url', 2000), str(b, 'action'), str(b, 'note', 500)); }
       }
       if (parts[3] === 'clusters' && parts.length === 4) {
         if (method === 'GET') return o.clusters.overview(m, clientId);

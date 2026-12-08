@@ -8,7 +8,7 @@ import type { FetchFn } from './google.ts';
 export const USER_AGENT = 'OrdixBot/1.0 (+https://ordixit.com/bot)';
 
 export interface PageFacts { url: string; status: number; ms: number; title: string; description: string; h1: string; words: number; schemaTypes: string[]; internalLinks: number;
-  canonical: string; noindex: boolean; images: number; imagesNoAlt: number }
+  canonical: string; noindex: boolean; images: number; imagesNoAlt: number; lastmod?: string | null }
 /** Site-wide facts for the site health audit: robots.txt and sitemap. */
 export interface SiteFacts { robots: boolean; sitemap: boolean; sitemapUrls: number; sitemapNoLastmod: number; newestLastmod: string | null }
 
@@ -87,6 +87,9 @@ export async function isPublicHost(host: string): Promise<boolean> {
 export interface CrawlOptions { fetchFn?: FetchFn; maxPages?: number; delayMs?: number; checkHost?: (h: string) => Promise<boolean> }
 
 /** Crawls up to maxPages HTML pages of one site, breadth-first from the home page and sitemap. */
+/** A page address as a comparable key: host without www, path without a trailing slash, no query or fragment. */
+export const pathKey = (u: string) => { try { const x = new URL(u); return x.hostname.toLowerCase().replace(/^www\./, '') + (x.pathname.replace(/\/+$/, '') || ''); } catch { return ''; } };
+
 export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{ pages: PageFacts[]; blocked: number; site: SiteFacts }> {
   // Redirects are followed by hand, and only within the same site, so a site can't bounce the crawler elsewhere.
   const f = o.fetchFn ?? ((u, i) => fetch(u, { ...(i as RequestInit), redirect: 'manual' }) as unknown as ReturnType<FetchFn>);
@@ -109,6 +112,7 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
     return { status: r.status, ms: Date.now() - t, text, type: (r.headers?.get?.('content-type') ?? 'text/html') };
   };
   let allows = (_: string) => true;
+  const lastmods = new Map<string, string>();
   const site: SiteFacts = { robots: false, sitemap: false, sitemapUrls: 0, sitemapNoLastmod: 0, newestLastmod: null };
   try { const r = await get(`${base}/robots.txt`); if (r.status === 200) { allows = robotsAllows(r.text); site.robots = true; } } catch { /* no robots.txt: everything allowed */ }
   const queue: string[] = [`${base}/`];
@@ -120,6 +124,8 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
       for (const m of sm.text.matchAll(/<url>([\s\S]*?)<\/url>/gi)) {
         site.sitemapUrls++;
         const lm = m[1].match(/<lastmod>\s*([^<\s]+)\s*<\/lastmod>/i)?.[1];
+        const loc = m[1].match(/<loc>\s*([^<\s]+)\s*<\/loc>/i)?.[1];
+        if (loc && lm && /^\d{4}-\d{2}-\d{2}/.test(lm)) lastmods.set(pathKey(loc), lm.slice(0, 25));
         if (!lm) site.sitemapNoLastmod++;
         else if (!site.newestLastmod || lm > site.newestLastmod) site.newestLastmod = lm.slice(0, 25);
       }
@@ -142,7 +148,7 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
       if (!/html/i.test(r.type) || (r.status >= 300 && r.status < 400)) continue;   // a redirect off the site isn't followed
       const p = parsePage(r.text, u.toString(), r.status, r.ms);
       const { links, ...facts } = p;
-      pages.push(facts);
+      pages.push({ ...facts, lastmod: lastmods.get(pathKey(u.toString())) ?? null });
       for (const l of links) if (!seen.has(l)) queue.push(l);
     } catch { /* unreachable page: skip */ }
   }

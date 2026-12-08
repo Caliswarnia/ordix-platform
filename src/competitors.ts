@@ -65,10 +65,10 @@ export async function recordCrawl(db: DbConfig, opts: CrawlOptions | undefined,
     { a: c.agencyId, c: c.clientId, d: c.domain, r: c.role, by: c.actor, pu: c.purpose });
   try {
     const { pages, blocked, site } = await crawlSite(c.domain, opts);
-    q(`INSERT INTO crawl_pages (crawl_id, agency_id, client_id, url, status, ms, title, description, h1, words, schema_types, internal_links, canonical, noindex, images, images_no_alt)
+    q(`INSERT INTO crawl_pages (crawl_id, agency_id, client_id, url, status, ms, title, description, h1, words, schema_types, internal_links, canonical, noindex, images, images_no_alt, lastmod)
          SELECT :'id'::uuid, :'a'::uuid, :'c'::uuid, p->>'url', (p->>'status')::int, (p->>'ms')::int, p->>'title', p->>'description', p->>'h1', (p->>'words')::int,
                 ARRAY(SELECT jsonb_array_elements_text(p->'schemaTypes')), (p->>'internalLinks')::int,
-                coalesce(p->>'canonical', ''), coalesce((p->>'noindex')::boolean, false), coalesce((p->>'images')::int, 0), coalesce((p->>'imagesNoAlt')::int, 0)
+                coalesce(p->>'canonical', ''), coalesce((p->>'noindex')::boolean, false), coalesce((p->>'images')::int, 0), coalesce((p->>'imagesNoAlt')::int, 0), nullif(p->>'lastmod', '')
          FROM jsonb_array_elements(:'p'::jsonb) p ON CONFLICT DO NOTHING;
        UPDATE site_crawls SET finished_at = now(), pages = :'n'::int, blocked = :'b'::int, site = :'s'::jsonb WHERE id = :'id'::uuid; SELECT 'null'::json;`,
       { id, a: c.agencyId, c: c.clientId, p: JSON.stringify(pages), n: String(pages.length), b: String(blocked), s: JSON.stringify(site) });

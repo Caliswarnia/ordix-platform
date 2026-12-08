@@ -287,6 +287,30 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Search Console clicks per page, the last 28 days against the 28 before and the last 90 days, without a signed-in
+   *  person (Content inventory; the caller checks access). Cached 30 minutes. */
+  async function pageData(clientId: string): Promise<{ connected: boolean; error?: string; through?: string; pages?: { page: string; clicks: number; impressions: number; position: number | null; clicksPrev: number; clicks90: number; impressions90: number }[] }> {
+    const site = selected(clientId, ['search_console_site'])[0];
+    if (!site) return { connected: false };
+    try {
+      return await cached(`pages|${clientId}|${site.ext}`, async () => {
+        if (site.status !== 'connected') throw new GoogleError(409, 'Reconnect this Google account', true);
+        const token = await accessToken(site.conn);
+        const end = addDays(now(), -3), r = (from: number, to: number) => ({ startDate: day(addDays(end, from)), endDate: day(addDays(end, to)), dimensions: ['page'], rowLimit: 5000 });
+        const [cur, prev, q90] = await Promise.all([o.google.searchAnalytics(token, site.ext, r(-27, 0)), o.google.searchAnalytics(token, site.ext, r(-55, -28)), o.google.searchAnalytics(token, site.ext, r(-89, 0))]);
+        const all = new Map<string, { page: string; clicks: number; impressions: number; position: number | null; clicksPrev: number; clicks90: number; impressions90: number }>();
+        const row = (p: string) => all.get(p) ?? (all.set(p, { page: p, clicks: 0, impressions: 0, position: null, clicksPrev: 0, clicks90: 0, impressions90: 0 }), all.get(p)!);
+        for (const x of cur) Object.assign(row(x.keys[0]), { clicks: x.clicks, impressions: x.impressions, position: Math.round(x.position * 10) / 10 });
+        for (const x of prev) row(x.keys[0]).clicksPrev = x.clicks;
+        for (const x of q90) Object.assign(row(x.keys[0]), { clicks90: x.clicks, impressions90: x.impressions });
+        return { connected: true, through: day(end), pages: [...all.values()] };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, error: (e as Error).message };
+      throw e;
+    }
+  }
+
   /** Search Console insights (Ahrefs GSC Insights): every query and page for the last 28 days against the 28 before,
    *  clicks from anonymous queries, devices and countries, positions 4-20 with impressions (striking distance),
    *  top-5 queries with low click-through, falling queries, and queries where several pages compete. Read live, cached 30 minutes. */
@@ -403,6 +427,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, searchInsights, ads, adsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, searchInsights, ads, adsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

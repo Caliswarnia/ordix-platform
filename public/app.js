@@ -338,7 +338,7 @@
       return can(a[0], 'view');
     });
     // Keywords (research and rank tracking) sits right after SEO.
-    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['clusters', 'Keyword clusters'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console']); }
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['clusters', 'Keyword clusters'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console'], ['inventory', 'Content inventory']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -367,7 +367,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'clusters', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'clusters', 'inventory', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -396,6 +396,7 @@
     if (route.tab === 'mentions') loadMentions();
     if (route.tab === 'batch') loadBatch();
     if (route.tab === 'clusters') loadClusters();
+    if (route.tab === 'inventory') loadInventory();
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
@@ -466,6 +467,43 @@
       $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
         root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
         api('POST', '/api/clients/' + clientId + '/alerts/prefs', { kinds: ks, email: $('al-e').checked }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); });
+    });
+  }
+
+  // Content inventory: every page with its search clicks, what's wrong, a suggested action and the team's decision.
+  function loadInventory(filter) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/inventory').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, n = d.counts; filter = filter || 'work';
+      var FL = { broken: ['Broken', 'p-bad'], declining: ['Declining', 'p-bad'], no_traffic: ['No search traffic', 'p-warn'], outdated: ['Out of date', 'p-warn'], thin: ['Thin', 'p-warn'], noindex: ['Noindex', 'p-info'], canonical: ['Canonical elsewhere', 'p-info'] };
+      var ACT = ['keep', 'update', 'expand', 'merge', 'redirect', 'remove'];
+      var notes = [];
+      if (!d.crawledAt) notes.push('No site audit yet: run one in Site health so every page is listed (until then only pages Search Console knows appear).');
+      if (!d.search.connected) notes.push('Search Console isn’t connected, so clicks and “no search traffic” can’t be judged. Connect it in Connected accounts.');
+      else if (d.search.error) notes.push('Search Console: ' + d.search.error);
+      var html = (notes.length ? '<div class="card"><div class="card-b">' + notes.map(function (x) { return '<p class="small">' + esc(x) + '</p>'; }).join('') + '</div></div>' : '') +
+        '<div class="tiles">' + [['Pages', n.pages], ['Need work', n.needsWork], ['Declining', n.declining], ['No search traffic', n.noTraffic], ['Out of date', n.outdated], ['Thin', n.thin], ['Broken', n.broken]].map(function (k) {
+          return '<div class="card tile"><span class="k">' + k[0] + '</span><span class="v">' + k[1] + '</span></div>'; }).join('') + '</div>';
+      var F = [['work', 'Need work'], ['all', 'All'], ['declining', 'Declining'], ['no_traffic', 'No traffic'], ['outdated', 'Out of date'], ['thin', 'Thin'], ['broken', 'Broken'], ['decided', 'Decided']];
+      var list = d.pages.filter(function (p) { return filter === 'all' ? true : filter === 'work' ? p.suggest !== 'keep' : filter === 'decided' ? !!p.decision : p.flags.indexOf(filter) >= 0; });
+      function num(v) { return v == null ? '—' : Number(v).toLocaleString(); }
+      html += '<div class="card"><div class="card-h"><h3>Pages</h3><div class="row">' + F.map(function (b) { return '<button class="btn btn-s' + (filter === b[0] ? ' btn-p' : '') + '" data-if="' + b[0] + '">' + b[1] + '</button>'; }).join('') + '</div></div><div class="card-b">' +
+        '<p class="small muted">' + (d.crawledAt ? 'Pages from the site audit of ' + esc(when(d.crawledAt)) : '') + (d.search.through ? ' · Search Console clicks: last 28 days (vs the 28 before) through ' + esc(d.search.through) : '') + '</p>' +
+        (list.length ? '<table><thead><tr><th>Page</th><th>Clicks 28d</th><th>Before</th><th>90 days</th><th>Words</th><th>Updated</th><th>Suggested</th><th>Decision</th></tr></thead><tbody>' + list.slice(0, 500).map(function (p) {
+          return '<tr><td><a href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">' + esc(p.title || p.key) + '</a><div class="small muted">' + esc(p.key) + (p.crawled ? '' : ' · not in the audit') + '</div>' +
+            '<div>' + p.flags.map(function (f) { return '<span class="pill ' + FL[f][1] + '">' + FL[f][0] + '</span>'; }).join(' ') + '</div></td>' +
+            '<td>' + num(p.clicks) + '</td><td>' + num(p.clicksPrev) + '</td><td>' + num(p.clicks90) + '</td><td>' + num(p.words) + '</td><td>' + esc(p.lastmod ? p.lastmod.slice(0, 10) : '—') + '</td>' +
+            '<td><b>' + esc(p.suggest) + '</b>' + (p.why ? '<div class="small muted">' + esc(p.why) + '</div>' : '') + '</td><td>' +
+            (d.edit ? '<select data-iu="' + esc(p.url) + '" aria-label="Decision for ' + esc(p.key) + '"><option value="">—</option>' + ACT.map(function (a) { return '<option' + (p.decision && p.decision.action === a ? ' selected' : '') + '>' + a + '</option>'; }).join('') + '</select>'
+              : esc(p.decision ? p.decision.action : '—')) + (p.decision ? '<div class="small muted">' + esc(p.decision.by) + '</div>' : '') + '</td></tr>'; }).join('') + '</tbody></table>' +
+          (list.length > 500 ? '<p class="small muted">Showing the first 500 of ' + list.length + '.</p>' : '')
+          : '<p class="muted">Nothing in this view.</p>') + '</div></div>';
+      $('panel').innerHTML = html;
+      root.querySelectorAll('[data-if]').forEach(function (b) { b.addEventListener('click', function () { loadInventory(b.dataset.if); }); });
+      root.querySelectorAll('[data-iu]').forEach(function (s) { s.addEventListener('change', function () { if (!s.value) return;
+        api('POST', '/api/clients/' + clientId + '/inventory/decide', { url: s.dataset.iu, action: s.value, note: '' }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); }); });
     });
   }
 
