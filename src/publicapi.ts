@@ -21,8 +21,8 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 /** The read routes /v1 serves (paths after /api). */
 export const V1: RegExp[] = [
   /^\/session$/, /^\/clients$/,
-  /^\/clients\/[0-9a-f-]{36}\/(seo|search-console|traffic-sources|keywords|site|backlinks|link-profile|competitors|competitors\/analysis|traffic|market|ai|mentions|inventory|web-analytics|gbp|portfolios|clusters|batch|ad-research|volatility|reports|alerts|ads|social|indexnow)$/,
-  /^\/(portfolios|clusters|batches|ad-research)\/[0-9a-f-]{36}$/,
+  /^\/clients\/[0-9a-f-]{36}\/(seo|search-console|traffic-sources|keywords|site|backlinks|link-profile|competitors|competitors\/analysis|traffic|market|ai|mentions|inventory|web-analytics|gbp|portfolios|clusters|batch|ad-research|volatility|logs|reports|alerts|ads|social|indexnow)$/,
+  /^\/(portfolios|clusters|batches|ad-research|log-analyses)\/[0-9a-f-]{36}$/,
 ];
 
 interface Tool { name: string; description: string; path: (a: Record<string, string>) => string; args: string[] }

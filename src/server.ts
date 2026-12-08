@@ -39,6 +39,7 @@ import { createMentions } from './mentions.ts';
 import { createBatch } from './batch.ts';
 import { createAdResearch } from './adresearch.ts';
 import { createVolatility } from './volatility.ts';
+import { createLogs, type Verify } from './logs.ts';
 import { createClusters } from './clusters.ts';
 import { createInventory } from './inventory.ts';
 import { createIndexNow } from './indexnow.ts';
@@ -98,6 +99,7 @@ export interface AppOptions {
   prSyncMs?: number;                                      // how often pull request status is re-read (tests: 0)
   marketFetch?: typeof fetch;                             // DataForSEO calls for competitor market data (tests pass a fake)
   cmsFetch?: typeof fetch;                                // WordPress and Webflow calls for applying site fixes (tests pass a fake)
+  logVerify?: Verify;                                     // log analysis: bot address checks by DNS (tests pass a fake)
   studioAi?: StudioAi;                                    // the AI studio's calls to Claude, ChatGPT and Gemini (tests pass a fake)
   videoRunner?: Runner;                                   // FFmpeg and ffprobe (tests pass a fake)
   stripe?: StripeConfig;                                  // billing for agencies (off without it)
@@ -172,6 +174,7 @@ export function createAppServer(o: AppOptions): Server {
   const clusters = createClusters({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const batch = createBatch({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const volatility = createVolatility({ db: o.db });
+  const logs = createLogs({ db: o.db, verify: o.logVerify });
   const adResearch = createAdResearch({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const portfolios = createPortfolios({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   if (o.portfolioSchedule) {
@@ -197,7 +200,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

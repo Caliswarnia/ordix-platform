@@ -1536,12 +1536,13 @@
             (acts ? '<div class="row">' + acts + '</div>' : '') + '</div>';
         }).join('') + '</div></div>';
       });
-      $('panel').innerHTML = html + '<div id="site-ai"></div><div id="indexnow"></div>';
+      $('panel').innerHTML = html + '<div id="site-ai"></div><div id="indexnow"></div><div id="logs"></div>';
       prNote = null;
       wireChart();
       wireSite(clientId, d);
       loadIndexNow(clientId);
       loadFixAi(clientId);
+      loadLogs(clientId);
     });
   }
   // IndexNow, under Site health: the key, whether the site serves the key file, and pages sent to Bing and the others.
@@ -1623,6 +1624,55 @@
       };
       box.querySelectorAll('input[type=checkbox]').forEach(function (c) { c.addEventListener('change', save); });
     });
+  }
+  // Server log analysis, under Site health (045): which bots visit, what Googlebot crawls, and where it hits errors.
+  function loadLogs(clientId, openId) {
+    api('GET', '/api/clients/' + clientId + '/logs').then(function (r) {
+      var box = $('logs'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, html = '<div class="card"><div class="card-h"><h3>Server log analysis</h3></div><div class="card-b">' +
+        '<p class="small muted">Which search engines, AI crawlers and SEO tools visit the site, what Googlebot crawls and where it hits errors. Upload the web server’s access log (Apache or nginx combined format, or JSON lines such as Cloudflare Logpush; .gz is fine). Only totals are kept: no IP addresses or visitor details.</p>';
+      if (d.edit) html += '<form id="lg-f" class="row" novalidate><input type="file" id="lg-file" accept=".log,.txt,.gz,.json,.jsonl,text/plain" aria-label="Access log file"> <input id="lg-n" maxlength="120" placeholder="Name (optional)" aria-label="Name"> <button class="btn btn-s btn-p">Analyse</button> <span class="small muted" id="lg-st">Up to ' + d.maxMb + ' MB · ' + d.perDay + ' a day</span></form>';
+      if (d.analyses.length > 1) html += '<p class="small">Earlier: ' + d.analyses.map(function (a) { return '<button class="btn btn-s" data-lg="' + a.id + '">' + esc(a.name) + '</button>'; }).join(' ') + '</p>';
+      box.innerHTML = html + '</div><div id="lg-out"></div></div>';
+      var f = $('lg-f');
+      if (f) f.addEventListener('submit', function (e) {
+        e.preventDefault(); var file = $('lg-file').files[0], btn = f.querySelector('button'), st = $('lg-st');
+        if (!file) { toast('Choose the log file first'); return; }
+        btn.disabled = true; st.textContent = 'Reading…';
+        var read = /\.gz$/i.test(file.name) && window.DecompressionStream ? new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).text() : file.text();
+        read.then(function (text) {
+          if (text.length > d.maxMb * 1e6) { btn.disabled = false; st.textContent = ''; toast('That log is over ' + d.maxMb + ' MB unzipped. Upload a shorter period.'); return; }
+          st.textContent = 'Analysing ' + Math.round(text.length / 1e5) / 10 + ' MB…';
+          return api('POST', '/api/clients/' + clientId + '/logs', { name: $('lg-n').value, text: text }).then(function (x) {
+            btn.disabled = false; st.textContent = '';
+            if (x.status !== 200) { toast((x.data || {}).error || 'That didn’t work'); return; }
+            toast(num(x.data.parsed) + ' requests read'); loadLogs(clientId, x.data.id);
+          });
+        }, function () { btn.disabled = false; st.textContent = ''; toast('Couldn’t read that file'); });
+      });
+      box.querySelectorAll('[data-lg]').forEach(function (b) { b.addEventListener('click', function () { api('GET', '/api/log-analyses/' + b.dataset.lg).then(function (x) { if (x.status === 200) drawLog(x.data); }); }); });
+      if (openId) api('GET', '/api/log-analyses/' + openId).then(function (x) { if (x.status === 200) drawLog(x.data); });
+      else if (d.latest) drawLog(d.latest);
+    });
+  }
+  var LOG_KIND = { search: 'Search engine', ai: 'AI', seo: 'SEO tool', other: 'Other' };
+  function drawLog(a) {
+    var box = $('lg-out'); if (!box) return;
+    var html = '<div class="card-b"><p class="small"><b>' + esc(a.name) + '</b> · ' + (a.from ? esc(a.from.slice(0, 10)) + ' to ' + esc((a.to || a.from).slice(0, 10)) + ' · ' : '') + num(a.parsed) + ' requests' + (a.skipped ? ' (' + num(a.skipped) + ' lines not read)' : '') + ' · ' + num(a.people) + ' from people · analysed ' + esc(when(a.at)) + ' by ' + esc(a.by) + '</p>';
+    html += a.bots.length ? '<div class="tw"><table><thead><tr><th>Bot</th><th>Kind</th><th class="num">Hits</th><th class="num">Pages</th><th class="num">2xx</th><th class="num">3xx</th><th class="num">4xx</th><th class="num">5xx</th><th>Last visit</th><th>Real?</th></tr></thead><tbody>' +
+      a.bots.map(function (b) { var v = b.verified; return '<tr><td>' + esc(b.name) + '</td><td>' + LOG_KIND[b.kind] + '</td><td class="num">' + num(b.hits) + '</td><td class="num">' + num(b.pages) + '</td><td class="num">' + num(b.statuses['2xx']) + '</td><td class="num">' + num(b.statuses['3xx']) +
+        '</td><td class="num">' + num(b.statuses['4xx']) + '</td><td class="num">' + num(b.statuses['5xx']) + '</td><td>' + (b.lastSeen ? esc(b.lastSeen.slice(0, 16).replace('T', ' ')) : '—') + '</td><td class="small">' +
+        (v ? (v.fakeHits ? '<span class="pill p-warn">' + num(v.fakeHits) + ' hits fake</span>' : '<span class="pill p-good">verified</span>') + ' <span class="muted">' + v.real + ' of ' + v.checked + ' addresses</span>' : '') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="muted">No bots in this log.</p>';
+    if (a.days.length > 1) { var mx = Math.max.apply(null, a.days.map(function (x) { return x.google; }).concat([1]));
+      html += '<p class="small"><b>Googlebot by day</b></p><svg class="spark wide" viewBox="0 0 ' + a.days.length * 10 + ' 40" aria-label="Googlebot requests by day">' + a.days.map(function (x, i) {
+        var h = Math.max(1, Math.round(x.google / mx * 40)); return '<rect x="' + i * 10 + '" y="' + (40 - h) + '" width="8" height="' + h + '"><title>' + esc(x.day) + ': Googlebot ' + x.google + ', Bing ' + x.bing + ', AI ' + x.ai + '</title></rect>'; }).join('') + '</svg>'; }
+    var g = a.googlebot;
+    if (g.errors.length) html += '<p class="small"><b>Googlebot errors</b></p><div class="tw"><table><thead><tr><th>Page</th><th class="num">Answer</th><th class="num">Hits</th></tr></thead><tbody>' + g.errors.map(function (x) { return '<tr><td class="mono small">' + esc(x.path) + '</td><td class="num"><span class="pill p-bad">' + x.status + '</span></td><td class="num">' + num(x.hits) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    if (g.topPages.length) html += '<details class="small"><summary><b>Pages Googlebot crawled most</b></summary><table><tbody>' + g.topPages.map(function (x) { return '<tr><td class="mono">' + esc(x.path) + '</td><td class="num">' + num(x.hits) + '</td><td class="num">' + x.status + '</td></tr>'; }).join('') + '</tbody></table></details>';
+    if (g.auditedPages) html += '<p class="small"><b>' + num(g.notCrawledCount) + ' of ' + num(g.auditedPages) + ' audited pages</b> got no Googlebot visit in this log' + (g.notCrawledCount ? ': link to them from busier pages and keep them in the sitemap.' : '.') + '</p>' +
+      (g.notCrawled.length ? '<details class="small"><summary>Show them</summary><ul class="mono">' + g.notCrawled.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></details>' : '');
+    else html += '<p class="small muted">Run a site audit to also see which pages Googlebot skipped.</p>';
+    box.innerHTML = html + '</div>';
   }
   function wireSite(clientId, d) {
     $('panel').querySelectorAll('[data-merge]').forEach(function (b) { b.addEventListener('click', function () {
