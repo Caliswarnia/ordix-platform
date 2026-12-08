@@ -5,6 +5,7 @@
 //   - a domain looked up in the last 20 hours is reused (no new charge); at most 30 new look-ups a day per client.
 // Estimates come from DataForSEO's ranking data (position × search volume × click-through), not real visits.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
@@ -66,8 +67,8 @@ export function createTraffic(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     const cached = recent(clientId, domain);
     if (cached) return { ...cached, reused: true };
     const c = info(clientId), cred = credFor(c.agencyId);
-    if (q<number>(`SELECT to_json(count(*)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'domain_overview' AND error IS NULL AND pulled_at > now() - interval '24 hours';`, { c: clientId }) >= PER_DAY)
-      throw new AuthError(429, `That’s ${PER_DAY} traffic look-ups for this client today. Try again tomorrow.`);
+    pullGate(o.db, clientId, { daily: () => { if (q<number>(`SELECT to_json(count(*)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'domain_overview' AND error IS NULL AND pulled_at > now() - interval '24 hours';`, { c: clientId }) >= PER_DAY)
+      throw new AuthError(429, `That’s ${PER_DAY} traffic look-ups for this client today. Try again tomorrow.`); } });
     const key = `${clientId}|${domain}`;
     if (running.has(key)) throw new AuthError(409, 'Already looking that up');
     running.add(key);

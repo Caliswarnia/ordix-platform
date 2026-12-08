@@ -8,6 +8,7 @@
 //   - on-page check (SEO edit): the same for a live page on the client's own site, plus one H1, image alt text,
 //     schema, canonical and noindex. Drafts and pages are read in memory and never stored.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
@@ -129,8 +130,10 @@ export function createWriting(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     if (hit) return { ...hit, reused: true };
     const cred = credOf(info(clientId).agencyId);
     if (!cred) { if (required) throw new AuthError(409, 'Add the agency’s DataForSEO API login first (Competitors tab, owner only)'); return null; }
-    if (q<number>(`SELECT to_json(count(*)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'serp_brief' AND error IS NULL AND pulled_at > now() - interval '24 hours';`, { c: clientId }) >= PER_DAY) {
-      if (required) throw new AuthError(429, `That’s ${PER_DAY} topic research pulls for this client today. Try again tomorrow.`); return null; }
+    try {
+      pullGate(o.db, clientId, { daily: () => { if (q<number>(`SELECT to_json(count(*)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'serp_brief' AND error IS NULL AND pulled_at > now() - interval '24 hours';`, { c: clientId }) >= PER_DAY)
+        throw new AuthError(429, `That’s ${PER_DAY} topic research pulls for this client today. Try again tomorrow.`); } });
+    } catch (e) { if (required) throw e; return null; }
     let cost = 0;
     try {
       const r = await dataForSeo(f, cred, 'POST', '/serp/google/organic/live/advanced', { keyword, location_name: location, language_code: 'en', depth: 10, people_also_ask_click_depth: 1 });

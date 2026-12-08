@@ -6,10 +6,12 @@
 //     answers in the app (e.g. /v1/clients, /v1/clients/:id/keywords). Read-only: anything but GET is refused;
 //     Ordix ops is never reachable. 120 requests a minute per key;
 //   - MCP (streamable HTTP, stateless JSON-RPC): POST /mcp with the same header. Tools: list_clients,
-//     get_client_data (one area of one client), get_item (a keyword grouping, batch or portfolio).
+//     get_client_data (one area of one client), get_item (a keyword grouping, batch or portfolio);
+//   - Looker Studio: GET /v1/looker/datasets and /v1/looker/data/<dataset>/<client id> (src/looker.ts).
 import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { datasets as lookerDatasets, data as lookerData } from './looker.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Get = (path: string, m: Member) => Promise<unknown>;
@@ -122,6 +124,14 @@ export function createPublicApi(o: { db: DbConfig; get: Get; version?: string })
     if (method !== 'GET') throw new AuthError(405, 'The Ordix API is read-only: use GET');
     const rest = path.replace(/^\/v1\/?/, '');
     if (!rest || /^ops(\/|$)/.test(rest)) throw new AuthError(404, 'Not found');
+    // Looker Studio connector (see src/looker.ts and connectors/looker-studio/).
+    if (rest === 'looker/datasets') return { datasets: lookerDatasets() };
+    const lk = rest.match(/^looker\/data\/([a-z_]+)\/([0-9a-f-]{36})$/);
+    if (lk) {
+      const out = await lookerData(lk[1], lk[2], p => o.get(p, m));
+      if (!out) throw new AuthError(404, 'No such dataset');
+      return out;
+    }
     return o.get('/api/' + rest, m);
   }
 

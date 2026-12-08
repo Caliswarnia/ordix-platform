@@ -63,6 +63,8 @@
 //   POST /api/clients/:id/market/discover | ad-keywords   paid DataForSEO pull (once a day)   competitors: edit
 //   POST /api/clients/:id/market/backlinks   authority and link gap, added to Backlinks   competitors: view + backlinks: edit
 //   POST /api/agency/dataforseo           { login, password } the agency's DataForSEO API login   owner
+//   GET  /api/agency/budgets              DataForSEO monthly budgets (agency and per client) and this month's spend   owner
+//   POST /api/agency/budgets              { clientId?, monthlyUsd, cooldownMinutes?, active? } set one (no clientId: every client)   owner
 //   POST /api/changes/:id                 { status: approved | rejected | done }         competitors: approve (done: edit)
 //   GET  /api/clients/:id/backlinks       link opportunities with quality and outreach   backlinks: view
 //   POST /api/clients/:id/backlinks/discover   directories, associations, AI-cited sites backlinks: edit
@@ -184,6 +186,7 @@ import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
 import type { Infra } from './infra.ts';
 import type { MarketData } from './marketdata.ts';
+import { createBudgets } from './budget.ts';
 import { LAPSED_MESSAGE, type Billing } from './billing.ts';
 import type { Keywords } from './keywords.ts';
 import type { Traffic } from './traffic.ts';
@@ -221,6 +224,7 @@ export function dbMessage(e: unknown, fallback: string): string {
 }
 
 export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; portfolios: Portfolios }) {
+  const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -691,6 +695,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'unpublish' && parts.length === 4) return o.studio.publish(m, id, false);
       if (parts[3] === 'to-social' && parts.length === 4) return o.studio.toSocial(m, id);
       if (parts[3] === 'image' && parts.length === 4) { const b = await body(req); return o.studio.makeImage(m, id, str(b, 'prompt', 500)); }
+    }
+    if (path === '/api/agency/budgets') {
+      if (method === 'GET') return budgets.list(m);
+      if (method === 'POST') return budgets.set(m, await body(req));
     }
     if (method === 'POST' && path === '/api/agency/dataforseo') {
       const b = await body(req);

@@ -2073,6 +2073,17 @@
   }
   // Market data (DataForSEO, the agency's own account): discovered competitors, their Google Ads keywords and the
   // backlink gap, plus links to their ads in the Meta Ad Library and Google Ads Transparency Center.
+  // DataForSEO budget, under Market data: with a monthly budget, pulls aren't held to once a day (042).
+  function budgetHtml(d) {
+    var b = d.budget, html = '<div><b class="small">How often data can be pulled</b>';
+    html += b ? '<p class="small">Budget: <b>$' + Number(b.monthlyUsd).toFixed(2) + ' a month</b> ' + (b.scope === 'agency' ? '(every client’s default)' : '(this client)') + ' · $' + Number(b.spent).toFixed(2) + ' used this month. Pulls run as often as needed until it’s used up' + (b.cooldownMinutes ? ', with at least ' + b.cooldownMinutes + ' min between refreshes of the same data' : '') + '.</p>'
+      : '<p class="small muted">No budget: each kind of pull runs at most once or a few times a day. With a monthly budget, data can be pulled as often as needed until the budget is used.</p>';
+    if (d.owner) html += '<form id="bud-f" class="row"><label class="small" for="bud-u">$ a month</label><input id="bud-u" type="number" min="1" step="1" value="' + (b ? Number(b.monthlyUsd) : 50) + '">' +
+      '<label class="small" for="bud-c">min between refreshes</label><input id="bud-c" type="number" min="0" max="1440" value="' + (b ? b.cooldownMinutes : 60) + '">' +
+      '<select id="bud-s" aria-label="Budget for"><option value="client"' + (b && b.scope === 'agency' ? '' : ' selected') + '>for this client</option><option value="agency"' + (b && b.scope === 'agency' ? ' selected' : '') + '>for every client</option></select>' +
+      '<button class="btn btn-s btn-p" type="submit">Save budget</button>' + (b ? '<button class="btn btn-s" type="button" id="bud-off">Turn off</button>' : '') + '</form>';
+    return html + '</div>';
+  }
   function loadMarket(clientId) {
     api('GET', '/api/clients/' + clientId + '/market').then(function (r) {
       var box = $('cmp-market'); if (!box || route.client !== clientId || r.status !== 200) return;
@@ -2087,7 +2098,7 @@
             '<div class="full"><p class="err" id="dfs-err"></p><button class="btn btn-p" type="submit">Connect DataForSEO</button></div></form>' : '<p class="small muted">The agency owner can connect it here.</p>');
       } else {
         html += '<div class="row">' + btn('mk-disc', 'Find competitors', d.edit) + btn('mk-ads', 'Their Google Ads keywords', d.edit && d.rivals.length) + btn('mk-bl', 'Backlink gap', d.rivals.length && can('backlinks', 'edit')) + '</div>' +
-          '<p class="small muted">Each pull is charged to the agency’s DataForSEO balance and can run once a day. Searches are for the United States, in English.</p>';
+          '<p class="small muted">Each pull is charged to the agency’s DataForSEO balance. Searches are for the United States, in English.</p>' + budgetHtml(d);
       }
       html += '</div>';
       if (p.discover && p.discover.result && p.discover.result.found) html += '<div class="card-b"><b class="small">Sites that compete in Google search</b> ' + stamp(p.discover) +
@@ -2106,6 +2117,19 @@
       if (d.ads.length) html += '<div class="card-b"><b class="small">Their ads</b><p class="small muted">Live ads in the public ad libraries (opens Meta and Google). Meta’s library is searched by company name; if the brand advertises under another name, search that there.</p><ul class="small">' + d.ads.map(function (a) {
         return '<li>' + esc(a.name ? a.name + ' (' + a.domain + ')' : a.domain) + ': <a href="' + esc(a.meta) + '" target="_blank" rel="noopener">Facebook and Instagram ads</a> · <a href="' + esc(a.google) + '" target="_blank" rel="noopener">Google ads</a></li>'; }).join('') + '</ul></div>';
       box.innerHTML = html + '</div>';
+      if ($('bud-f')) $('bud-f').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api('POST', '/api/agency/budgets', { clientId: $('bud-s').value === 'client' ? clientId : null, monthlyUsd: Number($('bud-u').value), cooldownMinutes: Number($('bud-c').value) }).then(function (x) {
+          if (x.status !== 200) { toast(x.data.error); return; } toast('Budget saved'); loadMarket(clientId);
+        });
+      });
+      if ($('bud-off')) $('bud-off').addEventListener('click', function () {
+        var b = d.budget;
+        if (!confirm('Turn off this budget? ' + (b.scope === 'agency' ? 'Clients without their own budget go back to the daily limits.' : 'This client then follows the budget for every client, if there is one, or the daily limits.'))) return;
+        api('POST', '/api/agency/budgets', { clientId: b.scope === 'client' ? clientId : null, monthlyUsd: b.monthlyUsd, cooldownMinutes: b.cooldownMinutes, active: false }).then(function (x) {
+          if (x.status !== 200) { toast(x.data.error); return; } toast('Budget turned off'); loadMarket(clientId);
+        });
+      });
       if ($('dfs-f')) $('dfs-f').addEventListener('submit', function (e) {
         e.preventDefault(); $('dfs-err').textContent = 'Checking with DataForSEO…';
         api('POST', '/api/agency/dataforseo', { login: $('dfs-l').value, password: $('dfs-p').value }).then(function (x) {

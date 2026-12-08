@@ -4,6 +4,7 @@
 // totals' history. Creating or editing one costs nothing; "Refresh now" is once a day per portfolio, and portfolios
 // that have been refreshed at least once refresh weekly on their own (unless weekly is off). At most 10 per client.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { parseTargets, bulkMetrics, type BatchRow } from './batch.ts';
@@ -131,8 +132,8 @@ export function createPortfolios(o: { db: DbConfig; secrets: SecretStore; fetchF
     const p = owned(m, id);
     need(m, p.clientId, 'edit');
     if (p.archived) throw new AuthError(409, 'That portfolio is archived');
-    if (q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM portfolio_snapshots WHERE portfolio_id = :'i'::uuid AND taken_by NOT LIKE 'system:%' AND at > now() - interval '1 day'));`, { i: id }))
-      throw new AuthError(429, 'Refreshed by hand in the last day. Try again tomorrow.');
+    pullGate(o.db, p.clientId, { daily: () => { if (q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM portfolio_snapshots WHERE portfolio_id = :'i'::uuid AND taken_by NOT LIKE 'system:%' AND at > now() - interval '1 day'));`, { i: id }))
+      throw new AuthError(429, 'Refreshed by hand in the last day. Try again tomorrow.'); }, last: () => q<string | null>(`SELECT to_json(max(at)) FROM portfolio_snapshots WHERE portfolio_id = :'i'::uuid;`, { i: id }) });
     return snapshot(id, m.email);
   }
 

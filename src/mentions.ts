@@ -8,6 +8,7 @@
 //   - "Check links" reads up to 20 unchecked pages (public hosts only, robots.txt obeyed, nothing kept but the answer).
 // Every pull is recorded in market_data_pulls (kind 'mentions') with what DataForSEO charged.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
@@ -112,8 +113,8 @@ export function createMentions(o: { db: DbConfig; secrets: SecretStore; fetchFn?
 
   async function search(m: Member, clientId: string) {
     need(m, clientId, 'edit');
-    if (q<number>(`SELECT to_json(count(*)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'mentions' AND error IS NULL AND pulled_at > now() - interval '1 day';`, { c: clientId }) >= 3)
-      throw new AuthError(429, 'That’s 3 searches for this client today. Try again tomorrow.');
+    pullGate(o.db, clientId, { daily: () => { if (q<number>(`SELECT to_json(count(*)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'mentions' AND error IS NULL AND pulled_at > now() - interval '1 day';`, { c: clientId }) >= 3)
+      throw new AuthError(429, 'That’s 3 searches for this client today. Try again tomorrow.'); } });
     return pull(m.email, clientId, 'search');
   }
 

@@ -4,6 +4,7 @@
 // counts (DataForSEO Labs bulk_traffic_estimation, Google US, English). About ten requests at most per batch.
 // Competitors edit runs a batch (at most 5 a day per client); Competitors view sees past batches and downloads CSV.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo } from './marketdata.ts';
@@ -92,8 +93,8 @@ export function createBatch(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
     if (targets.length > MAX_TARGETS) throw new AuthError(400, `Up to ${MAX_TARGETS.toLocaleString('en-US')} at a time (that’s ${targets.length.toLocaleString('en-US')})`);
     const ref = credRef(clientId);
     if (!ref) throw new AuthError(409, 'Add the agency’s DataForSEO API login first (Competitors tab, owner only)');
-    if (q<number>(`SELECT to_json(count(*)) FROM batch_runs WHERE client_id = :'c'::uuid AND created_at > now() - interval '1 day';`, { c: clientId }) >= PER_DAY)
-      throw new AuthError(429, `That’s ${PER_DAY} batches for this client today. Try again tomorrow.`);
+    pullGate(o.db, clientId, { daily: () => { if (q<number>(`SELECT to_json(count(*)) FROM batch_runs WHERE client_id = :'c'::uuid AND created_at > now() - interval '1 day';`, { c: clientId }) >= PER_DAY)
+      throw new AuthError(429, `That’s ${PER_DAY} batches for this client today. Try again tomorrow.`); } });
     const cred = o.secrets.get(ref);
     let rows: BatchRow[], cost = 0;
     try { ({ rows, cost } = await bulkMetrics(f, cred, targets)); }

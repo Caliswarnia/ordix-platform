@@ -6,6 +6,7 @@
 //     10 shares at least 3 pages with its own. Hubs go biggest first, so clusters don't chain into one another.
 // The list is pasted or taken from the client's tracked keywords. Runs are kept (keyword_clusters).
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo } from './marketdata.ts';
@@ -107,8 +108,9 @@ export function createClusters(o: { db: DbConfig; secrets: SecretStore; fetchFn?
     const words = i.source === 'tracked' ? tracked.map(t => t.keyword) : parseKeywords(i.text);
     if (words.length < 2) throw new AuthError(400, i.source === 'tracked' ? 'Track at least 2 keywords first, or paste a list' : 'Paste at least 2 keywords, one per line');
     if (words.length > lim.max) throw new AuthError(400, `Up to ${lim.max.toLocaleString('en-US')} keywords ${method === 'serp' ? 'when grouping by Google results' : 'at a time'} (that’s ${words.length.toLocaleString('en-US')})`);
-    if (q<number>(`SELECT to_json(count(*)) FROM keyword_clusters WHERE client_id = :'c'::uuid AND method = :'m' AND created_at > now() - interval '1 day';`, { c: clientId, m: method }) >= lim.perDay)
-      throw new AuthError(429, `That’s ${lim.perDay} ${method === 'serp' ? 'Google-results groupings' : 'groupings'} for this client today. Try again tomorrow.`);
+    const daily = () => { if (q<number>(`SELECT to_json(count(*)) FROM keyword_clusters WHERE client_id = :'c'::uuid AND method = :'m' AND created_at > now() - interval '1 day';`, { c: clientId, m: method }) >= lim.perDay)
+      throw new AuthError(429, `That’s ${lim.perDay} ${method === 'serp' ? 'Google-results groupings' : 'groupings'} for this client today. Try again tomorrow.`); };
+    if (method === 'serp') pullGate(o.db, clientId, { daily }); else daily();   // grouping by wording is free: its limit stays
     let list: Kw[] = words.map(k => ({ keyword: k, volume: known.get(k)?.volume ?? null, difficulty: known.get(k)?.difficulty ?? null, intent: null }));
     let clusters: Cluster[], cost = 0;
     if (method === 'words') clusters = clusterByWords(list);

@@ -6,6 +6,7 @@
 //     and device, checked in Google's top 100 once a day (scheduled, or "Check now"), kept as history.
 // Every pull is recorded in market_data_pulls with what DataForSEO charged; the tab shows this month's spend.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate, lastPullAt } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
@@ -93,7 +94,7 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
     need(m, clientId, 'edit');
     const seed = cleanKeyword(seedIn), location = cleanLocation(locationIn);
     if (seed.length < 2) throw new AuthError(400, 'Enter a keyword to research');
-    if (pulls(clientId, 'keyword_ideas', 24) >= RESEARCH_PER_DAY) throw new AuthError(429, `That’s ${RESEARCH_PER_DAY} research pulls for this client today. Try again tomorrow.`);
+    pullGate(o.db, clientId, { daily: () => { if (pulls(clientId, 'keyword_ideas', 24) >= RESEARCH_PER_DAY) throw new AuthError(429, `That’s ${RESEARCH_PER_DAY} research pulls for this client today. Try again tomorrow.`); } });
     return paid(m.email, clientId, 'keyword_ideas', async (cred, _d, spend) => {
       const r = await dataForSeo(f, cred, 'POST', '/dataforseo_labs/google/keyword_ideas/live', { keywords: [seed], location_name: location, language_code: 'en',
         limit: 100, include_seed_keyword: true, order_by: ['keyword_info.search_volume,desc'] });
@@ -111,7 +112,7 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
   async function ranking(m: Member, clientId: string) {
     need(m, clientId, 'edit');
     if (!client(clientId)?.domain) throw new AuthError(400, 'Add the client’s website first');
-    if (pulls(clientId, 'ranked_keywords', 20)) throw new AuthError(429, 'Already pulled today. The list below is current; try again tomorrow.');
+    pullGate(o.db, clientId, { daily: () => { if (pulls(clientId, 'ranked_keywords', 20)) throw new AuthError(429, 'Already pulled today. The list below is current; try again tomorrow.'); }, last: () => lastPullAt(o.db, clientId, 'ranked_keywords') });
     return paid(m.email, clientId, 'ranked_keywords', async (cred, domain, spend) => {
       const r = await dataForSeo(f, cred, 'POST', '/dataforseo_labs/google/ranked_keywords/live', { target: bare(domain), location_code: 2840, language_code: 'en',
         item_types: ['organic'], limit: 200, order_by: ['keyword_data.keyword_info.search_volume,desc'] });
@@ -134,7 +135,7 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
     if (!rivals.length) rivals = q<string[]>(`SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed';`, { c: clientId }).map(bare);
     rivals = [...new Set(rivals)].slice(0, 3);
     if (!rivals.length) throw new AuthError(400, 'Confirm competitors in the Competitors tab, or enter up to 3 competitor domains');
-    if (pulls(clientId, 'content_gap', 24) >= 3) throw new AuthError(429, 'That’s 3 content gap pulls for this client today. Try again tomorrow.');
+    pullGate(o.db, clientId, { daily: () => { if (pulls(clientId, 'content_gap', 24) >= 3) throw new AuthError(429, 'That’s 3 content gap pulls for this client today. Try again tomorrow.'); } });
     return paid(m.email, clientId, 'content_gap', async (cred, _d, spend) => {
       const merged = new Map<string, { keyword: string; volume: number; difficulty: number | null; cpc: number | null; intent: string | null; rivals: Record<string, number> }>();
       for (const r of rivals) {

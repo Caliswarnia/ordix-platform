@@ -8,6 +8,7 @@
 //     business, Google Maps' top 20 at each point; weekly (scheduled) or "Scan now" (once a day per keyword).
 // Every pull is recorded in market_data_pulls with what DataForSEO charged.
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
@@ -118,7 +119,7 @@ export function createLocal(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
     const c = client(clientId); if (!c) throw new AuthError(404, 'Not found');
     const p = profile(clientId);
     if (!p?.name) throw new AuthError(400, 'Save the business name and address first');
-    if (pulls(clientId, 'gbp_info', 24) >= 5) throw new AuthError(429, 'That’s 5 lookups for this client today. Try again tomorrow.');
+    pullGate(o.db, clientId, { daily: () => { if (pulls(clientId, 'gbp_info', 24) >= 5) throw new AuthError(429, 'That’s 5 lookups for this client today. Try again tomorrow.'); } });
     const cred = credFor(c.agencyId);
     let cost = 0;
     try {
@@ -247,8 +248,8 @@ export function createLocal(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
     const c = as<string | null>(m, `SELECT to_json(client_id) FROM local_keywords WHERE id = :'i'::uuid;`, { i: keywordId });
     if (!c) throw new AuthError(404, 'Not found');
     need(m, c, 'edit');
-    if (q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM local_scans WHERE keyword_id = :'i'::uuid AND scanned_at > now() - interval '20 hours'));`, { i: keywordId }))
-      throw new AuthError(429, 'Scanned today already. The grid below is current; try again tomorrow.');
+    pullGate(o.db, c, { daily: () => { if (q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM local_scans WHERE keyword_id = :'i'::uuid AND scanned_at > now() - interval '20 hours'));`, { i: keywordId }))
+      throw new AuthError(429, 'Scanned today already. The grid below is current; try again tomorrow.'); }, last: () => q<string | null>(`SELECT to_json(max(scanned_at)) FROM local_scans WHERE keyword_id = :'i'::uuid;`, { i: keywordId }) });
     return scanKeyword(keywordId, m.email);
   }
   /** The weekly job: active keywords not scanned in 7 days, where the agency has DataForSEO and may act (billing). 20 a pass. */

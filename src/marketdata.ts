@@ -9,6 +9,7 @@
 // Competitors' ads on Meta and Google: links to the public Meta Ad Library and Google Ads Transparency Center.
 // Searches are for the United States in English (DataForSEO location 2840).
 import { query, asMember, type DbConfig } from './db.ts';
+import { pullGate, lastPullAt, budgetFor } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import type { Backlinks } from './backlinks.ts';
@@ -102,7 +103,7 @@ export function createMarketData(o: { db: DbConfig; secrets: SecretStore; backli
     const c = clientInfo(clientId);
     if (!c.domain) throw new AuthError(400, 'Add the client’s website first');
     const cred = credFor(c.agencyId);
-    if (lastPull(clientId, kind)) throw new AuthError(429, 'Already pulled today. The results below are current; try again tomorrow.');
+    pullGate(o.db, clientId, { daily: () => { if (lastPull(clientId, kind)) throw new AuthError(429, 'Already pulled today. The results below are current; try again tomorrow.'); }, last: () => lastPullAt(o.db, clientId, kind) });
     const key = `${clientId}|${kind}`;
     if (running.has(key)) throw new AuthError(409, 'Already running');
     running.add(key);
@@ -200,7 +201,7 @@ export function createMarketData(o: { db: DbConfig; secrets: SecretStore; backli
       'names', (SELECT coalesce(json_object_agg(domain, name), '{}') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed'));`, { c: clientId });
     const connected = q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM clients c JOIN agency_api_keys k ON k.agency_id = c.agency_id AND k.provider = 'dataforseo' WHERE c.id = :'c'::uuid));`, { c: clientId });
     const spent = q<number>(`SELECT to_json(coalesce(sum(cost_usd), 0)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND pulled_at > date_trunc('month', now());`, { c: clientId });
-    return { ...d, connected, spentThisMonth: Number(spent), ads: d.rivals.map(domain => ({ domain, name: d.names[domain] ?? null, ...adLibraryLinks(domain, d.names[domain]) })) };
+    return { ...d, connected, spentThisMonth: Number(spent), budget: budgetFor(o.db, clientId), ads: d.rivals.map(domain => ({ domain, name: d.names[domain] ?? null, ...adLibraryLinks(domain, d.names[domain]) })) };
   }
 
   return { saveKey, discover, adKeywords, backlinkGap, overview };
