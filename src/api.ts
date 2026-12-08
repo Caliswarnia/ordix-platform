@@ -104,6 +104,9 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/clusters        past keyword groupings                            seo: view
+//   POST /api/clients/:id/clusters        { name, method: words|serp, source: text|tracked, text }   seo: edit
+//   GET  /api/clusters/:id                one grouping with its clusters                    seo: view
 //   GET  /api/clients/:id/batch           past batch analyses                               competitors: view
 //   POST /api/clients/:id/batch           { name, text } metrics for up to 2,000 domains/URLs (DataForSEO, 5 a day)   competitors: edit
 //   GET  /api/batches/:id                 one batch with its rows                           competitors: view
@@ -166,6 +169,7 @@ import type { Alerts } from './alerts.ts';
 import type { Reports } from './reports.ts';
 import type { Mentions } from './mentions.ts';
 import type { Batch } from './batch.ts';
+import type { Clusters } from './clusters.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -189,7 +193,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -482,6 +486,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
             str(b, 'location', 120), str(b, 'device'));
         }
       }
+      if (parts[3] === 'clusters' && parts.length === 4) {
+        if (method === 'GET') return o.clusters.overview(m, clientId);
+        if (method === 'POST') { const b = await body(req, 3e5);
+          return o.clusters.run(m, clientId, { name: str(b, 'name', 120), method: str(b, 'method'), source: str(b, 'source'), text: typeof b.text === 'string' ? b.text.slice(0, 2.5e5) : '' }); }
+      }
       if (parts[3] === 'batch' && parts.length === 4) {
         if (method === 'GET') return o.batch.overview(m, clientId);
         if (method === 'POST') { const b = await body(req, 3e5); return o.batch.run(m, clientId, { name: str(b, 'name', 120), text: typeof b.text === 'string' ? b.text.slice(0, 2.5e5) : '' }); }
@@ -590,6 +599,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };
     }
+    if (method === 'GET' && parts[1] === 'clusters' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.clusters.get(m, parts[2]);
     if (method === 'GET' && parts[1] === 'batches' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.batch.get(m, parts[2]);
     if (method === 'POST' && parts[1] === 'mentions' && UUID.test(parts[2] ?? '') && parts[3] === 'outreach' && parts.length === 4) return o.mentions.toOutreach(m, parts[2]);
     if (method === 'POST' && parts[1] === 'reports' && UUID.test(parts[2] ?? '') && parts[3] === 'send' && parts.length === 4) {

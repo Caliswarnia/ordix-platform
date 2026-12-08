@@ -338,7 +338,7 @@
       return can(a[0], 'view');
     });
     // Keywords (research and rank tracking) sits right after SEO.
-    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console']); }
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['clusters', 'Keyword clusters'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -367,7 +367,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'clusters', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -395,6 +395,7 @@
     if (route.tab === 'backlinks') loadBacklinks();
     if (route.tab === 'mentions') loadMentions();
     if (route.tab === 'batch') loadBatch();
+    if (route.tab === 'clusters') loadClusters();
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
@@ -465,6 +466,55 @@
       $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
         root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
         api('POST', '/api/clients/' + clientId + '/alerts/prefs', { kinds: ks, email: $('al-e').checked }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); });
+    });
+  }
+
+  // Keyword clusters: a keyword list grouped into topics one page can target (by wording, or by shared Google results).
+  function loadClusters(openId) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/clusters').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, L = d.limits, html = '';
+      if (d.edit) html += '<div class="card"><div class="card-h"><h3>Group keywords into topics</h3><span class="small muted">Each topic is a page to write or improve</span></div>' +
+        '<form id="cl-f" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="cl-m">Group by</label><select id="cl-m"><option value="words">Wording (free, up to ' + L.words.max.toLocaleString() + ')</option>' +
+          '<option value="serp"' + (d.connected ? '' : ' disabled') + '>Google results (DataForSEO, up to ' + L.serp.max + ', about $0.002 each)</option></select></div>' +
+        '<div class="field"><label for="cl-s">Keywords</label><select id="cl-s"><option value="text">Pasted below</option><option value="tracked"' + (d.tracked >= 2 ? '' : ' disabled') + '>Tracked keywords (' + d.tracked + ')</option></select></div>' +
+        '<div class="field full"><label for="cl-n">Name (optional)</label><input id="cl-n" maxlength="120"></div>' +
+        '<div class="field full"><label for="cl-t">Keywords, one per line</label><textarea id="cl-t" rows="8" placeholder="temp agency phoenix\ntemporary staffing agency phoenix\nforklift jobs"></textarea></div></div>' +
+        '<p class="small muted">Google results: keywords whose top 10 share at least 3 pages go together, so one page can rank for all of them. ' + (d.connected ? '' : 'Needs the agency’s DataForSEO login (Competitors tab, owner).') + '</p>' +
+        '<button class="btn btn-p">Group</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Past groupings</h3></div><div class="card-b">' + (d.runs.length ? '<table><thead><tr><th>Name</th><th>By</th><th>Keywords</th><th>Topics</th><th>Cost</th><th>Run</th><th></th></tr></thead><tbody>' + d.runs.map(function (x) {
+        return '<tr><td>' + esc(x.name) + '</td><td>' + (x.method === 'serp' ? 'Google results' : 'Wording') + '</td><td>' + x.keywords + '</td><td>' + x.clusters + '</td><td>$' + Number(x.cost).toFixed(2) + '</td><td>' + esc(when(x.at)) + '</td><td><button class="btn btn-s" data-co="' + x.id + '">Open</button></td></tr>'; }).join('') + '</tbody></table>'
+        : '<p class="muted">No groupings yet.</p>') + '</div></div><div id="cl-out"></div>';
+      $('panel').innerHTML = html;
+      var cf = $('cl-f');
+      if (cf) {
+        $('cl-s').addEventListener('change', function () { $('cl-t').disabled = $('cl-s').value === 'tracked'; });
+        cf.addEventListener('submit', function (e) { e.preventDefault(); var btn = cf.querySelector('button'); btn.disabled = true; btn.textContent = 'Grouping…';
+          api('POST', '/api/clients/' + clientId + '/clusters', { name: $('cl-n').value, method: $('cl-m').value, source: $('cl-s').value, text: $('cl-t').value }).then(function (x) {
+            if (x.status !== 200) { btn.disabled = false; btn.textContent = 'Group'; toast(x.data.error); return; }
+            toast(x.data.keywords + ' keywords in ' + x.data.clusters + ' topics' + (x.data.cost ? ' ($' + Number(x.data.cost).toFixed(2) + ')' : '')); loadClusters(x.data.id); }); });
+      }
+      root.querySelectorAll('[data-co]').forEach(function (b) { b.addEventListener('click', function () { showClusters(b.dataset.co); }); });
+      if (openId) showClusters(openId);
+    });
+  }
+  function showClusters(id) {
+    api('GET', '/api/clusters/' + id).then(function (r) {
+      if (!$('cl-out')) return;
+      if (r.status !== 200) { toast(r.data.error); return; }
+      var g = r.data, multi = g.clusters.filter(function (c) { return c.keywords.length > 1; }), single = g.clusters.filter(function (c) { return c.keywords.length === 1; });
+      function vol(v) { return v == null ? '—' : Number(v).toLocaleString(); }
+      $('cl-out').innerHTML = '<div class="card"><div class="card-h"><h3>' + esc(g.name) + '</h3><span class="small muted">' + g.clusters.length + ' topics from ' + g.keywords + ' keywords · ' + (g.method === 'serp' ? 'by Google results' : 'by wording') + '</span></div><div class="card-b">' +
+        multi.map(function (c) {
+          return '<details class="cluster"><summary><b>' + esc(c.name) + '</b> <span class="small muted">' + c.keywords.length + ' keywords · ' + vol(c.volume) + ' searches/mo' + (c.intent ? ' · ' + esc(c.intent) : '') + '</span></summary>' +
+            (c.pages.length ? '<p class="small muted">Pages ranking for these now: ' + c.pages.map(esc).join(', ') + '</p>' : '') +
+            '<table><thead><tr><th>Keyword</th><th>Searches/mo</th><th>Difficulty</th><th>Intent</th></tr></thead><tbody>' + c.keywords.map(function (k) {
+              return '<tr><td>' + esc(k.keyword) + '</td><td>' + vol(k.volume) + '</td><td>' + (k.difficulty == null ? '—' : k.difficulty) + '</td><td>' + esc(k.intent || '—') + '</td></tr>'; }).join('') + '</tbody></table></details>'; }).join('') +
+        (single.length ? '<h4>On their own (' + single.length + ')</h4><p class="small">' + single.map(function (c) { return esc(c.name); }).join(' · ') + '</p>' : '') +
+        (multi.length ? '' : '<p class="muted">No keywords grouped together.</p>') + '</div></div>';
     });
   }
 

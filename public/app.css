@@ -234,3 +234,8 @@ img.thumb { max-width: 220px; border-radius: 8px; border: 1px solid var(--line);
 video.player { width: 100%; max-width: 640px; max-height: 480px; border-radius: 8px; background: #000; margin-top: 8px; }
 
 button.linkish { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-align: left; }
+
+/* Keyword clusters */
+details.cluster { border-bottom: 1px solid var(--line, #e5e7eb); padding: 8px 0; }
+details.cluster summary { cursor: pointer; }
+details.cluster table { margin-top: 8px; }
