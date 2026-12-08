@@ -104,6 +104,7 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/search-console  Search Console insights: all queries and pages vs the prior 28 days, opportunities   seo: view
 //   GET  /api/clients/:id/alerts          the client's alerts (areas the person can see) and their own choices   any of seo/site/backlinks view
 //   POST /api/clients/:id/alerts/prefs    { kinds, email } which alerts this person gets                  (their own)
 //   GET  /api/clients/:id/local           business profile, listings, local keywords with their latest map grid   seo: view
@@ -364,6 +365,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'POST' && parts[3] === 'connections' && (parts[4] === 'google' || parts[4] === 'meta' || parts[4] === 'x') && parts.length === 5)
         return { url: o.connections.start(m, clientId, parts[4]) };
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
+      if (method === 'GET' && parts[3] === 'search-console' && parts.length === 4) return o.connections.searchInsights(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);

@@ -47,6 +47,21 @@ const fakeFetch: FetchFn = async (url, init) => {
         rows.push({ keys: [new Date(d).toISOString().slice(0, 10)], clicks: 10, impressions: 200, ctr: 0.05, position: 12 });
       return json(200, { rows });
     }
+    const recent = Date.parse(b.endDate) > Date.now() - 20 * 86400000;
+    if (!b.dimensions.length) return json(200, { rows: [recent ? { clicks: 400, impressions: 9000, ctr: 0.044, position: 9.2 } : { clicks: 300, impressions: 8000, ctr: 0.0375, position: 10.1 }] });
+    if (b.dimensions.join() === 'query' && b.rowLimit === 25000) return json(200, { rows: recent ? [
+      { keys: ['family dentist mesa'], clicks: 120, impressions: 900, ctr: 0.13, position: 2.4 },
+      { keys: ['dentist near me'], clicks: 15, impressions: 2000, ctr: 0.0075, position: 3.1 },
+      { keys: ['teeth whitening mesa'], clicks: 9, impressions: 600, ctr: 0.015, position: 11.4 },
+      { keys: ['emergency dentist'], clicks: 6, impressions: 80, ctr: 0.075, position: 7 }]
+      : [{ keys: ['family dentist mesa'], clicks: 100, impressions: 800, ctr: 0.125, position: 2.9 }, { keys: ['emergency dentist'], clicks: 30, impressions: 300, ctr: 0.1, position: 2 },
+         { keys: ['root canal cost'], clicks: 12, impressions: 200, ctr: 0.06, position: 5 }] });
+    if (b.dimensions.join() === 'query,page') return json(200, { rows: [
+      { keys: ['dentist near me', 'https://desertsmiles.example/'], clicks: 10, impressions: 1200, ctr: 0.008, position: 3 },
+      { keys: ['dentist near me', 'https://desertsmiles.example/mesa'], clicks: 5, impressions: 800, ctr: 0.006, position: 4 },
+      { keys: ['family dentist mesa', 'https://desertsmiles.example/'], clicks: 120, impressions: 900, ctr: 0.13, position: 2.4 }] });
+    if (b.dimensions[0] === 'device') return json(200, { rows: [{ keys: ['MOBILE'], clicks: 250, impressions: 6000 }, { keys: ['DESKTOP'], clicks: 150, impressions: 3000 }] });
+    if (b.dimensions[0] === 'country') return json(200, { rows: [{ keys: ['usa'], clicks: 390, impressions: 8800 }] });
     if (b.dimensions[0] === 'query') return json(200, { rows: [{ keys: ['family dentist mesa'], clicks: 120, impressions: 900, ctr: 0.13, position: 2.4 }] });
     return json(200, { rows: [{ keys: ['https://desertsmiles.example/'], clicks: 200, impressions: 3000, ctr: 0.07, position: 6 }] });
   }
@@ -138,6 +153,20 @@ test('the SEO tab shows Search Console and Analytics numbers', async () => {
   assert.equal(d.totals.position, 12);
   assert.equal(d.queries[0].query, 'family dentist mesa');
   assert.deepEqual(d.analytics, { sessions: 1500, keyEvents: 42, users: 1100 });
+});
+
+test('Search Console insights: all queries vs the month before, anonymous clicks, opportunities, competing pages', async () => {
+  const d = (await owner('GET', `/api/clients/${dental}/search-console`)).data;
+  assert.equal(d.connected, true, JSON.stringify(d));
+  assert.equal(d.totals.clicks, 400); assert.equal(d.totals.clicksPrev, 300); assert.equal(d.totals.position, 9.2);
+  assert.equal(d.totals.anonymousClicks, 250); assert.equal(d.totals.anonymousShare, 62.5);
+  assert.deepEqual(d.queries.map((q: any) => [q.key, q.clicksPrev]), [['family dentist mesa', 100], ['dentist near me', 0], ['teeth whitening mesa', 0], ['emergency dentist', 30]]);
+  assert.deepEqual(d.striking.map((q: any) => q.key), ['teeth whitening mesa', 'emergency dentist']);
+  assert.deepEqual(d.lowCtr.map((q: any) => q.key), ['dentist near me']);
+  assert.deepEqual(d.falling.map((q: any) => [q.key, q.clicksPrev, q.clicks]), [['emergency dentist', 30, 6], ['root canal cost', 12, 0]]);
+  assert.deepEqual(d.cannibal.map((c: any) => [c.query, c.pages.length]), [['dentist near me', 2]]);
+  assert.deepEqual(d.devices[0], { device: 'MOBILE', clicks: 250, impressions: 6000 });
+  assert.equal((await other('GET', `/api/clients/${dental}/search-console`)).status, 403);
 });
 
 test('people without connect access can’t connect; client admins can for their own client', async () => {

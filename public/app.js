@@ -338,7 +338,7 @@
       return can(a[0], 'view');
     });
     // Keywords (research and rank tracking) sits right after SEO.
-    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['writing', 'Writing'], ['local', 'Local']); }
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -365,7 +365,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'alerts', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -398,6 +398,47 @@
     if (route.tab === 'writing') loadWriting();
     if (route.tab === 'local') loadLocal();
     if (route.tab === 'alerts') loadAlerts();
+    if (route.tab === 'gsc') loadGsc();
+  }
+
+  // Search Console insights: every query and page, what's close to page one, low click-through, falling queries, pages competing.
+  function loadGsc() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/search-console').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200 || d.error) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error || 'That didn’t load') + '</b>' + (d.reconnect ? '<span>Reconnect Google in Connected accounts.</span>' : '') + '</div></div>'; return; }
+      if (!d.connected) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>Connect Search Console first</b><span>Connect Google in Connected accounts and choose this client’s Search Console site.</span></div></div>'; return; }
+      var t = d.totals, n = function (x) { return x == null ? '—' : num(x); };
+      var delta = function (c, p, lowerBetter) { if (p == null || c == null) return ''; var dd = Math.round((c - p) * 10) / 10; if (!dd) return ''; var good = lowerBetter ? dd < 0 : dd > 0;
+        return ' <span class="' + (good ? 'up' : 'down') + ' small">' + (dd > 0 ? '+' : '') + (lowerBetter ? dd : num(dd)) + '</span>'; };
+      var canTrack = can('seo', 'edit');
+      var qrow = function (x, i, list) { return [(canTrack ? '<input type="checkbox" data-gq="' + list + ':' + i + '" aria-label="Select ' + esc(x.key) + '"> ' : '') + esc(x.key), n(x.clicks) + delta(x.clicks, x.clicksPrev), n(x.impressions), x.ctr + '%', (x.position == null ? '—' : x.position) + delta(x.position, x.positionPrev, true)]; };
+      var lists = { striking: d.striking, lowCtr: d.lowCtr, falling: d.falling, queries: d.queries };
+      var html = '<div class="tiles"><div class="card tile"><span class="k">Clicks (28 days)</span><span class="v">' + num(t.clicks) + delta(t.clicks, t.clicksPrev) + '</span></div>' +
+        '<div class="card tile"><span class="k">Impressions</span><span class="v">' + num(t.impressions) + delta(t.impressions, t.impressionsPrev) + '</span></div>' +
+        '<div class="card tile"><span class="k">Avg. position</span><span class="v">' + t.position + delta(t.position, t.positionPrev, true) + '</span></div>' +
+        '<div class="card tile"><span class="k">Anonymous queries</span><span class="v small">' + t.anonymousShare + '% of clicks</span></div></div>' +
+        '<p class="small muted">' + esc(d.site) + ' · ' + esc(d.from) + ' to ' + esc(d.through) + ' vs the 28 days before · ' + num(t.queries) + ' queries, ' + num(t.pages) + ' pages</p>';
+      var cols = ['Query', 'Clicks', 'Impressions', 'CTR', 'Position'];
+      if (d.striking.length) html += table('Close to page one (positions 4–20 with impressions)', cols, d.striking.map(function (x, i) { return qrow(x, i, 'striking'); }));
+      if (d.lowCtr.length) html += table('Top 5 but few clicks (rewrite the title and description)', cols, d.lowCtr.map(function (x, i) { return qrow(x, i, 'lowCtr'); }));
+      if (d.falling.length) html += table('Falling queries', cols, d.falling.map(function (x, i) { return qrow(x, i, 'falling'); }));
+      if (d.cannibal.length) html += table('Queries where several pages compete', ['Query', 'Impressions', 'Pages'], d.cannibal.map(function (x) {
+        return [esc(x.query), n(x.impressions), x.pages.map(function (p) { return '<div class="small">' + esc(p.page.replace(/^https?:\/\/(www\.)?/, '')) + ' · ' + num(p.impressions) + ' impr. · pos. ' + p.position + '</div>'; }).join('')]; }));
+      html += table('All queries (top 300 by clicks)', cols, d.queries.map(function (x, i) { return qrow(x, i, 'queries'); }));
+      html += table('Pages (top 200 by clicks)', ['Page', 'Clicks', 'Impressions', 'CTR', 'Position'], d.pages.map(function (x) { return ['<a href="' + esc(x.key) + '" target="_blank" rel="noopener noreferrer">' + esc(x.key.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80)) + '</a>', n(x.clicks) + delta(x.clicks, x.clicksPrev), n(x.impressions), x.ctr + '%', x.position + delta(x.position, x.positionPrev, true)]; }));
+      if (d.devices.length) html += table('Devices', ['Device', 'Clicks', 'Impressions'], d.devices.map(function (x) { return [esc(x.device.toLowerCase()), n(x.clicks), n(x.impressions)]; }));
+      if (d.countries.length) html += table('Countries', ['Country', 'Clicks', 'Impressions'], d.countries.map(function (x) { return [esc(x.country.toUpperCase()), n(x.clicks), n(x.impressions)]; }));
+      if (canTrack) html += '<div class="row"><button class="btn btn-p" id="gq-track">Track selected in Keywords</button></div>';
+      $('panel').innerHTML = html;
+      if ($('gq-track')) $('gq-track').addEventListener('click', function () {
+        var pick = []; root.querySelectorAll('[data-gq]:checked').forEach(function (c) { var v = c.dataset.gq.split(':'); var x = lists[v[0]][Number(v[1])]; if (x && pick.indexOf(x.key) < 0) pick.push(x.key); });
+        if (!pick.length) return toast('Select queries first');
+        api('POST', '/api/clients/' + clientId + '/keywords/track', { keywords: pick, location: 'United States', device: 'desktop' })
+          .then(function (x) { toast(x.status === 200 ? x.data.added + ' keyword(s) tracked in Keywords.' : x.data.error); });
+      });
+    });
   }
 
   // Alerts: changes Ordix found for this client, and which ones this person gets by email.

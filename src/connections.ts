@@ -286,6 +286,56 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Search Console insights (Ahrefs GSC Insights): every query and page for the last 28 days against the 28 before,
+   *  clicks from anonymous queries, devices and countries, positions 4-20 with impressions (striking distance),
+   *  top-5 queries with low click-through, falling queries, and queries where several pages compete. Read live, cached 30 minutes. */
+  async function searchInsights(m: Member, clientId: string) {
+    allowed(m, clientId, 'seo');
+    const site = selected(clientId, ['search_console_site'])[0];
+    if (!site) return { connected: false };
+    try {
+      return await cached(`gsc|${clientId}|${site.ext}`, async () => {
+        if (site.status !== 'connected') throw new GoogleError(409, 'Reconnect this Google account', true);
+        const token = await accessToken(site.conn);
+        const end = addDays(now(), -3);
+        const cur = { startDate: day(addDays(end, -27)), endDate: day(end) }, prev = { startDate: day(addDays(end, -55)), endDate: day(addDays(end, -28)) };
+        const sa = (r: { startDate: string; endDate: string }, dimensions: string[], rowLimit: number) => o.google.searchAnalytics(token, site.ext, { ...r, dimensions, rowLimit });
+        const [tot, totPrev, q, qp, pg, pgp, dev, ctry, qpage] = await Promise.all([sa(cur, [], 1), sa(prev, [], 1), sa(cur, ['query'], 25000), sa(prev, ['query'], 25000),
+          sa(cur, ['page'], 5000), sa(prev, ['page'], 5000), sa(cur, ['device'], 10), sa(cur, ['country'], 10), sa(cur, ['query', 'page'], 25000)]);
+        const t = tot[0] ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 }, tp = totPrev[0] ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 };
+        const named = q.reduce((a, r) => a + r.clicks, 0);
+        const join = (a: typeof q, b: typeof q) => { const old = new Map(b.map(r => [r.keys[0], r]));
+          return a.map(r => { const o2 = old.get(r.keys[0]); return { key: r.keys[0], clicks: r.clicks, impressions: r.impressions, ctr: Math.round(r.ctr * 1000) / 10, position: Math.round(r.position * 10) / 10,
+            clicksPrev: o2?.clicks ?? 0, positionPrev: o2 ? Math.round(o2.position * 10) / 10 : null }; }); };
+        const queries = join(q, qp), pages = join(pg, pgp);
+        const CTR = [0, 0.28, 0.15, 0.11, 0.08, 0.07];
+        const lost = new Map(qp.map(r => [r.keys[0], r]));
+        for (const r of q) lost.delete(r.keys[0]);
+        const byQuery = new Map<string, { page: string; impressions: number; clicks: number; position: number }[]>();
+        for (const r of qpage) { const l = byQuery.get(r.keys[0]) ?? []; l.push({ page: r.keys[1], impressions: r.impressions, clicks: r.clicks, position: Math.round(r.position * 10) / 10 }); byQuery.set(r.keys[0], l); }
+        const cannibal = [...byQuery.entries()].map(([query, l]) => { const imp = l.reduce((a, x) => a + x.impressions, 0);
+          return { query, impressions: imp, pages: l.filter(x => x.impressions >= Math.max(10, imp * 0.1)).sort((a, b) => b.impressions - a.impressions).slice(0, 5) }; })
+          .filter(x => x.pages.length >= 2 && x.impressions >= 50).sort((a, b) => b.impressions - a.impressions).slice(0, 30);
+        return { connected: true, site: site.label, from: cur.startDate, through: cur.endDate,
+          totals: { clicks: t.clicks, clicksPrev: tp.clicks, impressions: t.impressions, impressionsPrev: tp.impressions, ctr: Math.round(t.ctr * 1000) / 10,
+            position: Math.round(t.position * 10) / 10, positionPrev: Math.round(tp.position * 10) / 10, queries: q.length, pages: pg.length,
+            anonymousClicks: Math.max(0, t.clicks - named), anonymousShare: t.clicks ? Math.round(1000 * Math.max(0, t.clicks - named) / t.clicks) / 10 : 0 },
+          queries: queries.slice(0, 300), pages: pages.slice(0, 200),
+          devices: dev.map(r => ({ device: r.keys[0], clicks: r.clicks, impressions: r.impressions })),
+          countries: ctry.map(r => ({ country: r.keys[0], clicks: r.clicks, impressions: r.impressions })),
+          striking: queries.filter(r => r.position >= 4 && r.position <= 20 && r.impressions >= 50).sort((a, b) => b.impressions - a.impressions).slice(0, 50),
+          lowCtr: queries.filter(r => r.position <= 5 && r.impressions >= 100 && r.ctr / 100 < CTR[Math.max(1, Math.round(r.position))] / 2).sort((a, b) => b.impressions - a.impressions).slice(0, 30),
+          falling: [...queries.filter(r => r.clicksPrev - r.clicks >= 5 && r.clicks <= r.clicksPrev * 0.7),
+            ...[...lost.values()].filter(r => r.clicks >= 5).map(r => ({ key: r.keys[0], clicks: 0, impressions: 0, ctr: 0, position: null as unknown as number, clicksPrev: r.clicks, positionPrev: Math.round(r.position * 10) / 10 }))]
+            .sort((a, b) => (b.clicksPrev - b.clicks) - (a.clicksPrev - a.clicks)).slice(0, 50),
+          cannibal };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, error: (e as Error).message, reconnect: (e as GoogleError).reconnect };
+      throw e;
+    }
+  }
+
   /** The Paid media tab: Meta ad spend by week, totals and top campaigns for the selected ad account. */
   async function ads(m: Member, clientId: string) {
     allowed(m, clientId, 'ads');
@@ -352,6 +402,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, ads, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, searchInsights, ads, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;
