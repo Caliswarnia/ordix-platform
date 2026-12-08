@@ -208,7 +208,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   async function runDue(): Promise<number> {
     const due = q<Post[]>(`BEGIN; SELECT set_config('app.actor', 'system:scheduler', true) \\g /dev/null
       WITH p AS (UPDATE social_posts SET status = 'publishing' WHERE id IN (
-          SELECT id FROM social_posts WHERE status = 'scheduled' AND scheduled_at <= now() ORDER BY scheduled_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+          SELECT id FROM social_posts WHERE status = 'scheduled' AND scheduled_at <= now() AND agency_may_act(agency_id) ORDER BY scheduled_at LIMIT 20 FOR UPDATE SKIP LOCKED)
         RETURNING *)
       SELECT coalesce(json_agg(to_json(p)), '[]') FROM p; COMMIT;`);
     for (const p of due ?? []) await publish('system:scheduler', p);

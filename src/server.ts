@@ -28,6 +28,7 @@ import { createMarketData } from './marketdata.ts';
 import { createStudio, PAGE_HEADERS, type StudioAi } from './studio.ts';
 import { createVideo, type Runner } from './video.ts';
 import { createInfra } from './infra.ts';
+import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -68,6 +69,9 @@ export interface AppOptions {
   cmsFetch?: typeof fetch;                                // WordPress and Webflow calls for applying site fixes (tests pass a fake)
   studioAi?: StudioAi;                                    // the AI studio's calls to Claude, ChatGPT and Gemini (tests pass a fake)
   videoRunner?: Runner;                                   // FFmpeg and ffprobe (tests pass a fake)
+  stripe?: StripeConfig;                                  // billing for agencies (off without it)
+  billingFetch?: BillingFetch;                            // Stripe API calls (tests pass a fake)
+  billingSchedule?: boolean;                              // hourly per-client quantity sync (off in tests)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -106,7 +110,13 @@ export function createAppServer(o: AppOptions): Server {
   const studio = createStudio({ db: o.db, secrets: o.secrets, social, ai: o.studioAi, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const video = createVideo({ db: o.db, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', runner: o.videoRunner });
   const infra = createInfra({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra });
+  const billing = createBilling({ db: o.db, stripe: o.stripe, fetchFn: o.billingFetch, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  if (o.billingSchedule && billing.enabled) {
+    // Keep each subscription's quantity equal to the agency's active clients.
+    const tick = () => { billing.syncAll().catch(e => console.error(e)); };
+    setTimeout(tick, 2 * 60_000).unref(); setInterval(tick, 3600_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -138,11 +148,17 @@ export function createAppServer(o: AppOptions): Server {
         if (html === null) return send(404, { error: 'Not found' });
         res.writeHead(200, PAGE_HEADERS); res.end(html); return;
       }
+      // Stripe's webhook (signed; no session).
+      if (path === '/stripe/webhook' && req.method === 'POST') {
+        let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e6) throw new AuthError(413, 'Request too large'); }
+        return send(200, billing.webhook(raw, String(req.headers['stripe-signature'] ?? '')));
+      }
       if (await auth.handle(req, res, path)) return;
       // Video uploads stream straight to disk (up to 2 GB), so they skip the JSON body reader.
       const vu = path.match(/^\/api\/clients\/([0-9a-f-]{36})\/videos\/upload$/);
       if (vu && req.method === 'POST') {
         const m = auth.require(req);
+        if (!billing.mayAct(m)) throw new AuthError(402, LAPSED_MESSAGE);
         return send(200, await video.upload(m, vu[1], req, new URL(req.url ?? '/', 'http://localhost').searchParams.get('name') ?? ''));
       }
       // An FCPXML project for Final Cut Pro or DaVinci Resolve.
@@ -206,7 +222,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.META_APP_ID, clientSecret: process.env.META_APP_SECRET } : undefined;
   const xApp = process.env.X_CLIENT_ID && process.env.X_CLIENT_SECRET
     ? { clientId: process.env.X_CLIENT_ID, clientSecret: process.env.X_CLIENT_SECRET } : undefined;
-  createAppServer({ db, secrets, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
+  const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
+    ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
+  createAppServer({ db, secrets, stripe, billingSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

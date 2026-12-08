@@ -236,7 +236,7 @@ export function createAiSearch(o: { db: DbConfig; secrets: SecretStore; engines?
       WHERE c.archived_at IS NULL AND EXISTS (SELECT 1 FROM ai_questions q WHERE q.client_id = c.id AND q.active)
         AND EXISTS (SELECT 1 FROM agency_api_keys k WHERE k.agency_id = c.agency_id)
         AND NOT EXISTS (SELECT 1 FROM ai_checks x WHERE x.client_id = c.id AND x.run_month = :'mo'::date)
-        AND EXISTS (SELECT 1 FROM agencies a WHERE a.id = c.agency_id AND a.status = 'active');`, { mo: monthOf(now()) });
+        AND EXISTS (SELECT 1 FROM agencies a WHERE a.id = c.agency_id AND a.status = 'active') AND agency_may_act(c.agency_id);`, { mo: monthOf(now()) });
     for (const id of due) { try { await runClient(id); } catch { /* the next pass retries */ } }
     return due.length;
   }

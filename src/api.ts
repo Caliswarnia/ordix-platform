@@ -92,6 +92,10 @@
 //   POST /api/infra/actions/:id/approve   { code } authenticator code; non-destructive runs   owner
 //   POST /api/infra/actions/:id/confirm   { target } typed target; destructive runs        owner
 //   POST /api/infra/actions/:id/reject                                                     owner
+//   GET  /api/billing                     plan, standing, subscription, price          agency owner only (404 otherwise)
+//   POST /api/billing/checkout            -> { url } Stripe Checkout for the subscription   owner
+//   POST /api/billing/portal              -> { url } Stripe's customer portal (card, invoices, cancel)   owner
+//   While billing has lapsed every POST is refused (402) except billing and stopping things (see MAY_STOP).
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta/X app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -113,11 +117,16 @@ import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
 import type { Infra } from './infra.ts';
 import type { MarketData } from './marketdata.ts';
+import { LAPSED_MESSAGE, type Billing } from './billing.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
 const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
 const KINDS = ['directory', 'association', 'citation_source', 'competitor_link', 'local', 'industry', 'media', 'other'];
+// Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
+const MAY_STOP = [/^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
+  /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
+  /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function dbMessage(e: unknown, fallback: string): string {
@@ -132,7 +141,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -176,11 +185,17 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     const parts = path.split('/').filter(Boolean);   // ['api', ...]
 
     if (parts[1] === 'ops') return handleOps(req, method, parts, m);
+    if (method !== 'GET' && !MAY_STOP.some(r => r.test(path)) && !o.billing.mayAct(m)) throw new AuthError(402, LAPSED_MESSAGE);
+
+    if (method === 'GET' && path === '/api/billing') return o.billing.overview(m);
+    if (method === 'POST' && path === '/api/billing/checkout') return o.billing.checkout(m);
+    if (method === 'POST' && path === '/api/billing/portal') return o.billing.portal(m);
 
     if (method === 'GET' && path === '/api/session') {
       const agency = as<{ name: string; brandColor: string; portalDomain: string | null; slug: string }>(m,
         `SELECT json_build_object('name', name, 'slug', slug, 'brandColor', brand_color, 'portalDomain', portal_domain) FROM agencies;`);
       return { person: { email: m.email, fullName: m.fullName }, staff: o.ops.isStaff(m.personId), workspace: m.workspace, workspaces: m.workspaces, access: access(m), agency,
+               billing: o.billing.enabled ? o.billing.standing(m) : null,
                templates: Object.entries(TEMPLATES).map(([key, t]) => ({ key, title: t.title, clientLevel: t.clientLevel })) };
     }
 
@@ -196,8 +211,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (!name) throw new AuthError(400, 'Enter the client’s name');
       const cms = ['wordpress', 'webflow', 'other'].includes(str(b, 'cms')) ? str(b, 'cms') as 'wordpress' | 'webflow' | 'other' : 'other';
       const domain = str(b, 'domain').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
-      try { return { id: addClient(o.db, m.workspace.membershipId, m.email, { name, domain, cms }) }; }
+      let id: string;
+      try { id = addClient(o.db, m.workspace.membershipId, m.email, { name, domain, cms }); }
       catch (e) { throw new AuthError(400, dbMessage(e, 'Check the client details')); }
+      o.billing.afterClientAdded(m);   // the subscription follows the number of active clients
+      return { id };
     }
 
     if (method === 'GET' && path === '/api/team') {

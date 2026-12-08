@@ -127,6 +127,10 @@
       document.title = S.agency.name;
       if (S.workspace.clientId) { route.page = 'client'; route.client = S.workspace.clientId; }
       var back = new URLSearchParams(location.search);
+      if (back.get('billing') && S.billing && S.workspace.isOwner) {
+        route = { page: 'billing' }; history.replaceState(null, '', '/');
+        if (back.get('billing') === 'done') setTimeout(function () { toast('Thanks. Your subscription is being set up; this page updates in a moment.'); }, 200);
+      }
       if (back.get('connected') && back.get('client')) {
         route = { page: 'client', client: back.get('client'), tab: 'accounts' };
         history.replaceState(null, '', '/');
@@ -143,10 +147,11 @@
     if (!isClient) {
       nav += '<h4>Agency</h4>' + navBtn('overview', 'Dashboard') + navBtn('clients', 'Clients');
       nav += '<h4>Clients</h4>' + clients.map(function (c) { return navBtn('client', c.name, c.id); }).join('');
-      if (can('team', 'view') || can('branding', 'edit')) nav += '<h4>Admin</h4>';
+      if (can('team', 'view') || can('branding', 'edit') || (w.isOwner && S.billing)) nav += '<h4>Admin</h4>';
       if (can('team', 'view')) nav += navBtn('team', 'Team and access');
       if (can('branding', 'edit')) nav += navBtn('branding', 'Branding');
       if (can('team', 'view')) nav += navBtn('activity', 'Activity log');
+      if (w.isOwner && S.billing) nav += navBtn('billing', 'Billing');
     } else {
       nav += '<h4>' + esc(w.client) + '</h4>' + navBtn('client', 'Workspace', w.clientId);
     }
@@ -160,6 +165,7 @@
     var links = '';
     if (!isClient && can('branding', 'edit')) links += '<button class="acct-i" role="menuitem" data-go="branding">Branding</button>';
     if (!isClient && can('team', 'view')) links += '<button class="acct-i" role="menuitem" data-go="team">Team and access</button>';
+    if (!isClient && w.isOwner && S.billing) links += '<button class="acct-i" role="menuitem" data-go="billing">Billing</button>';
     if (S.staff) links += '<button class="acct-i" role="menuitem" data-go="ops">Ordix ops</button>';
     if (links) menu += '<div class="acct-sec">' + links + '</div>';
     menu += '<div class="acct-sec"><button class="acct-i" role="menuitem" id="signout">Sign out</button></div>';
@@ -170,7 +176,7 @@
       (isClient ? '' : '<button class="btn btn-s" data-page="overview">Dashboard</button>') +
       '<div class="acct"><button class="acct-btn" id="acct" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">' + esc(initials) + '</button>' +
       '<div class="acct-menu" id="acct-menu" role="menu" hidden>' + menu + '</div></div></div></header>' +
-      '<div class="shell"><nav class="rail" aria-label="Sections">' + nav + '</nav><main class="main" id="main">' + inner + '</main></div>';
+      '<div class="shell"><nav class="rail" aria-label="Sections">' + nav + '</nav><main class="main" id="main">' + billingNotice() + inner + '</main></div>';
     $('ask-open').addEventListener('click', function () { openAsk(); });
     var acct = $('acct'), acctMenu = $('acct-menu');
     function closeMenu() { acctMenu.hidden = true; acct.setAttribute('aria-expanded', 'false'); }
@@ -198,6 +204,7 @@
     if (p === 'team') return loadTeam();
     if (p === 'branding') { shell(viewBranding()); return wireBranding(); }
     if (p === 'activity') return loadActivity();
+    if (p === 'billing') return loadBilling();
     if (p === 'ops' && S.staff) return loadOps();
   }
 
@@ -588,7 +595,7 @@
   var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
-      : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', ops: 'Ordix ops' }[route.page] || route.page };
+      : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', billing: 'Billing', ops: 'Ordix ops' }[route.page] || route.page };
   }
   function md(t) {   // a little formatting for answers: bold, bullet lists and line breaks (text is escaped first)
     return esc(t).split(/\n{2,}/).map(function (para) {
@@ -1767,6 +1774,47 @@
         if (r.status !== 200) { $('b-err').textContent = r.data.error; return; }
         toast('Branding saved'); loadApp();
       });
+    });
+  }
+
+  // Billing (the agency owner; off unless the server has Stripe set up)
+  function billingNotice() {
+    var b = S.billing, owner = S.workspace.isOwner && !S.workspace.clientId;
+    if (!b || route.page === 'billing') return '';
+    var go = owner ? '<button class="btn btn-s" data-page="billing">Billing</button>' : '';
+    if (!b.mayAct) return '<div class="notice bad" role="status"><span>Ordix is read-only: the agency\u2019s subscription has lapsed. Nothing is deleted, and you can still pause and stop things.' +
+      (owner ? '' : ' Ask the agency owner to renew it.') + '</span>' + go + '</div>';
+    if (owner && b.standing === 'grace') return '<div class="notice warn" role="status"><span>A payment didn\u2019t go through. Update the card by ' + esc(new Date(b.graceUntil).toLocaleDateString()) + ' to keep Ordix running.</span>' + go + '</div>';
+    if (owner && b.standing === 'trial' && b.trialEndsAt && new Date(b.trialEndsAt) - Date.now() < 5 * 864e5)
+      return '<div class="notice" role="status"><span>Your free trial ends ' + esc(new Date(b.trialEndsAt).toLocaleDateString()) + '.</span>' + go + '</div>';
+    return '';
+  }
+  function loadBilling() {
+    api('GET', '/api/billing').then(function (r) {
+      if (r.status !== 200) return shell('<div class="empty"><b>' + esc(r.data.error) + '</b></div>');
+      var b = r.data, date = function (x) { return x ? new Date(x).toLocaleDateString() : '\u2014'; };
+      var price = b.price && b.price.amount != null ? new Intl.NumberFormat([], { style: 'currency', currency: b.price.currency.toUpperCase() }).format(b.price.amount / 100) + ' per client per ' + b.price.interval : '';
+      var STAND = { comped: ['Free', 'p-good'], trial: ['Free trial', 'p-info'], active: ['Active', 'p-good'], grace: ['Payment failed', 'p-warn'], lapsed: ['Lapsed (read-only)', 'p-bad'] };
+      var st = STAND[b.standing] || [b.standing, ''];
+      var head = '<div class="page-head"><div><h1>Billing</h1><p>Your Ordix subscription. Card details stay with Stripe; Ordix never sees them.</p></div></div>';
+      if (b.plan === 'comped') return shell(head + '<div class="card"><div class="card-b"><p><span class="pill p-good">Free</span> Your agency doesn\u2019t pay for Ordix' + (b.compReason ? ' (' + esc(b.compReason) + ')' : '') + '.</p></div></div>');
+      var tiles = '<div class="tiles">' +
+        '<div class="card tile"><span class="k">Status</span><span class="v small"><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></span></div>' +
+        '<div class="card tile"><span class="k">Active clients</span><span class="v">' + esc(String(b.activeClients)) + '</span></div>' +
+        '<div class="card tile"><span class="k">' + (b.hasSubscription ? (b.cancelAtPeriodEnd ? 'Ends' : 'Renews') : 'Trial ends') + '</span><span class="v small">' + esc(date(b.hasSubscription ? b.periodEnd : b.trialEndsAt)) + '</span></div></div>';
+      var body = '<div class="card"><div class="card-b">' + (price ? '<p>' + esc(price) + '. The number of clients updates on its own (prorated) as you add clients.</p>' : '') +
+        (b.standing === 'grace' ? '<p class="err">A payment didn\u2019t go through. Update your card by ' + esc(date(b.graceUntil)) + ', or Ordix becomes read-only (nothing is deleted).</p>' : '') +
+        (b.standing === 'lapsed' ? '<p class="err">Ordix is read-only until the subscription is renewed. Nothing has been deleted.</p>' : '') +
+        '<p class="err" id="bl-err"></p><div class="row">' +
+        (b.hasSubscription ? '' : '<button class="btn btn-p" id="bl-start">' + (b.standing === 'lapsed' ? 'Renew subscription' : 'Start subscription') + '</button> ') +
+        (b.canManage ? '<button class="btn btn-s" id="bl-portal">Manage card, invoices and cancellation</button>' : '') + '</div></div></div>';
+      shell(head + tiles + body);
+      function go(path, btn) {
+        btn.disabled = true;
+        api('POST', path, {}).then(function (x) { if (x.status === 200 && /^https:\/\//.test(x.data.url)) location.href = x.data.url; else { btn.disabled = false; $('bl-err').textContent = x.data.error || 'Try again'; } });
+      }
+      if ($('bl-start')) $('bl-start').addEventListener('click', function () { go('/api/billing/checkout', this); });
+      if ($('bl-portal')) $('bl-portal').addEventListener('click', function () { go('/api/billing/portal', this); });
     });
   }
 

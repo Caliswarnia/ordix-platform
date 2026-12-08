@@ -135,7 +135,7 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
   /** Weekly audits for every client with a website (and no audit in the last 7 days). */
   async function runDue(): Promise<number> {
     const due = q<string[]>(`SELECT coalesce(json_agg(c.id), '[]') FROM clients c JOIN agencies a ON a.id = c.agency_id
-      WHERE c.domain IS NOT NULL AND c.archived_at IS NULL AND a.status = 'active'
+      WHERE c.domain IS NOT NULL AND c.archived_at IS NULL AND a.status = 'active' AND agency_may_act(a.id)
         AND NOT EXISTS (SELECT 1 FROM site_crawls s WHERE s.client_id = c.id AND s.purpose = 'audit' AND s.started_at > now() - interval '7 days');`);
     for (const id of due.slice(0, 5)) if (!running.has(id)) {
       running.add(id);
