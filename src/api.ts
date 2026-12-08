@@ -92,6 +92,12 @@
 //   POST /api/infra/actions/:id/approve   { code } authenticator code; non-destructive runs   owner
 //   POST /api/infra/actions/:id/confirm   { target } typed target; destructive runs        owner
 //   POST /api/infra/actions/:id/reject                                                     owner
+//   GET  /api/clients/:id/keywords        keyword research, what the site ranks for, tracked keywords with positions   seo: view
+//   POST /api/clients/:id/keywords/research   { seed, location } keyword ideas (DataForSEO; 40 a day)   seo: edit
+//   POST /api/clients/:id/keywords/ranking    what the site ranks for now (once a day)       seo: edit
+//   POST /api/clients/:id/keywords/track      { keywords: [{ keyword, volume, difficulty, cpc }], location, device }   seo: edit
+//   POST /api/clients/:id/keywords/check      check today's positions now                 seo: edit
+//   POST /api/keywords/:id/pause|resume                                                    seo: edit
 //   GET  /api/billing                     plan, standing, subscription, price          agency owner only (404 otherwise)
 //   POST /api/billing/checkout            -> { url } Stripe Checkout for the subscription   owner
 //   POST /api/billing/portal              -> { url } Stripe's customer portal (card, invoices, cancel)   owner
@@ -118,6 +124,7 @@ import type { Video } from './video.ts';
 import type { Infra } from './infra.ts';
 import type { MarketData } from './marketdata.ts';
 import { LAPSED_MESSAGE, type Billing } from './billing.ts';
+import type { Keywords } from './keywords.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -126,7 +133,7 @@ const KINDS = ['directory', 'association', 'citation_source', 'competitor_link',
 // Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
 const MAY_STOP = [/^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
   /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
-  /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/];
+  /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function dbMessage(e: unknown, fallback: string): string {
@@ -141,7 +148,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -421,6 +428,17 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.studio.generate(m, clientId, { kind: str(b, 'kind'), brief: str(b, 'brief', 4000), linkUrl: str(b, 'linkUrl', 500),
           networks: (Array.isArray(b.networks) ? b.networks : []).map(String).slice(0, 3) });
       }
+      if (parts[3] === 'keywords') {
+        if (method === 'GET' && parts.length === 4) return o.keywords.overview(m, clientId);
+        if (method === 'POST' && parts.length === 5) {
+          const b = await body(req);
+          if (parts[4] === 'research') return o.keywords.research(m, clientId, str(b, 'seed', 120), str(b, 'location', 120));
+          if (parts[4] === 'ranking') return o.keywords.ranking(m, clientId);
+          if (parts[4] === 'check') return o.keywords.checkNow(m, clientId);
+          if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
+            str(b, 'location', 120), str(b, 'device'));
+        }
+      }
       if (method === 'GET' && parts[3] === 'market' && parts.length === 4) return o.market.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'market' && parts.length === 5) {
         if (parts[4] === 'discover') return o.market.discover(m, clientId);
@@ -473,6 +491,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (parts[4] === 'confirm') return o.infra.confirm(m, parts[3], str(b, 'target', 200));
         if (parts[4] === 'reject') { o.infra.reject(m, parts[3]); return { ok: true }; }
       }
+    }
+    if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
+      o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };
     }
     if (method === 'POST' && parts[1] === 'videos' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'edit') { const { id, status } = o.video.edit(m, parts[2], await body(req)); return { id, status }; }

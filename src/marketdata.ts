@@ -17,7 +17,7 @@ type Member = SignedIn & { workspace: Workspace };
 type Kind = 'discover' | 'ad_keywords' | 'backlinks';
 const API = 'https://api.dataforseo.com/v3';
 const MAX_RIVALS = 5;
-const bare = (d: string) => String(d ?? '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '');
+export const bare = (d: string) => String(d ?? '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '');
 const BIG = /(^|\.)(wikipedia\.org|youtube\.com|amazon\.com|facebook\.com|linkedin\.com|indeed\.com|glassdoor\.com|reddit\.com|yelp\.com|google\.com|ziprecruiter\.com|x\.com|instagram\.com)$/;
 
 export function adLibraryLinks(domain: string) {
@@ -25,6 +25,22 @@ export function adLibraryLinks(domain: string) {
     meta: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&search_type=keyword_unordered&q=${encodeURIComponent(domain)}`,
     google: `https://adstransparency.google.com/?region=US&domain=${encodeURIComponent(domain)}`,
   };
+}
+
+/** One DataForSEO task (the agency's API login and password), with friendly errors; returns the result and its cost. */
+export async function dataForSeo(f: typeof fetch, cred: string, method: 'GET' | 'POST', path: string, task?: object): Promise<{ result: any; cost: number }> {
+  let r: Response;
+  try {
+    r = await f(`${API}${path}`, { method, redirect: 'error', headers: { authorization: `Basic ${Buffer.from(cred).toString('base64')}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: task ? JSON.stringify([task]) : undefined });
+  } catch { throw new AuthError(502, 'Ordix couldn’t reach DataForSEO. Try again.'); }
+  const d: any = await r.json().catch(() => ({}));
+  if (r.status === 401 || d?.status_code === 40100) throw new AuthError(400, 'DataForSEO rejected the API login. Check it under API Access in DataForSEO and save it again.');
+  if (r.status === 402 || d?.status_code === 40200 || d?.tasks?.[0]?.status_code === 40200) throw new AuthError(402, 'The DataForSEO balance is empty. Add funds in DataForSEO, then try again.');
+  const t = d?.tasks?.[0];
+  if (!r.ok || d?.status_code !== 20000 || !t || t.status_code !== 20000)
+    throw new AuthError(502, `DataForSEO couldn’t do that (${t?.status_message ?? d?.status_message ?? r.status}).`);
+  return { result: t.result?.[0] ?? null, cost: Number(d.cost ?? t.cost ?? 0) || 0 };
 }
 
 export function createMarketData(o: { db: DbConfig; secrets: SecretStore; backlinks: Backlinks; fetchFn?: typeof fetch }) {
@@ -37,20 +53,7 @@ export function createMarketData(o: { db: DbConfig; secrets: SecretStore; backli
   };
   const running = new Set<string>();
 
-  async function call(cred: string, method: 'GET' | 'POST', path: string, task?: object): Promise<{ result: any; cost: number }> {
-    let r: Response;
-    try {
-      r = await f(`${API}${path}`, { method, redirect: 'error', headers: { authorization: `Basic ${Buffer.from(cred).toString('base64')}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: task ? JSON.stringify([task]) : undefined });
-    } catch { throw new AuthError(502, 'Ordix couldn’t reach DataForSEO. Try again.'); }
-    const d: any = await r.json().catch(() => ({}));
-    if (r.status === 401 || d?.status_code === 40100) throw new AuthError(400, 'DataForSEO rejected the API login. Check it under API Access in DataForSEO and save it again.');
-    if (r.status === 402 || d?.status_code === 40200 || d?.tasks?.[0]?.status_code === 40200) throw new AuthError(402, 'The DataForSEO balance is empty. Add funds in DataForSEO, then try again.');
-    const t = d?.tasks?.[0];
-    if (!r.ok || d?.status_code !== 20000 || !t || t.status_code !== 20000)
-      throw new AuthError(502, `DataForSEO couldn’t do that (${t?.status_message ?? d?.status_message ?? r.status}).`);
-    return { result: t.result?.[0] ?? null, cost: Number(d.cost ?? t.cost ?? 0) || 0 };
-  }
+  const call = (cred: string, method: 'GET' | 'POST', path: string, task?: object) => dataForSeo(f, cred, method, path, task);
   const credFor = (agencyId: string) => {
     const ref = q<string | null>(`SELECT to_json(secret_ref) FROM agency_api_keys WHERE agency_id = :'a'::uuid AND provider = 'dataforseo';`, { a: agencyId });
     if (!ref) throw new AuthError(409, 'Add the agency’s DataForSEO API login first (Competitors tab, owner only)');

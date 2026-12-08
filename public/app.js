@@ -334,6 +334,8 @@
       if (a[0] === 'seo' || a[0] === 'social') return can(a[0], 'view') || can('ads', 'view');
       return can(a[0], 'view');
     });
+    // Keywords (research and rank tracking) sits right after SEO.
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -359,7 +361,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -388,6 +390,82 @@
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
+    if (route.tab === 'keywords') loadKeywords();
+  }
+
+  // Keywords: research (ideas, questions), what the site ranks for now, and daily rank tracking (DataForSEO).
+  function loadKeywords(note) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/keywords').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, edit = d.edit && d.connected, n = function (x) { return x == null ? '\u2014' : num(x); };
+      var kd = function (x) { return x == null ? '\u2014' : '<span class="pill ' + (x < 30 ? 'p-good' : x < 60 ? 'p-warn' : 'p-bad') + '">' + x + '</span>'; };
+      var cpc = function (x) { return x == null ? '\u2014' : '$' + Number(x).toFixed(2); };
+      var html = '';
+      if (!d.connected) html += '<div class="card"><div class="empty"><b>Connect DataForSEO first</b><span>The agency owner adds the agency\u2019s DataForSEO API login under Competitors \u2192 Market data. Research and rank checks are billed to that account.</span></div></div>';
+      var s = d.summary;
+      html += '<div class="tiles"><div class="card tile"><span class="k">Tracked keywords</span><span class="v">' + s.tracked + '</span></div>' +
+        '<div class="card tile"><span class="k">Top 3</span><span class="v">' + s.top3 + '</span></div><div class="card tile"><span class="k">Top 10</span><span class="v">' + s.top10 + '</span></div>' +
+        '<div class="card tile"><span class="k">DataForSEO this month</span><span class="v small">$' + d.spentThisMonth.toFixed(2) + '</span></div></div>';
+      if (note) html += '<p class="muted small">' + esc(note) + '</p>';
+      // Tracked keywords
+      var tr = d.tracked;
+      html += tr.length ? table('Rank tracking (Google top 100, checked daily)', ['Keyword', 'Position', '7 days', 'Best', 'Volume', 'Difficulty', 'Page', ''], tr.map(function (t) {
+        var ch = t.position && t.weekAgo ? t.weekAgo - t.position : null;
+        return [esc(t.keyword) + '<div class="muted small">' + esc(t.location) + ' · ' + esc(t.device) + (t.active ? '' : ' · paused') + '</div>',
+          t.checkedOn ? (t.position ? '<b>' + t.position + '</b>' : '<span class="muted">100+</span>') : '<span class="muted">Not checked yet</span>',
+          ch == null ? '\u2014' : '<span class="' + (ch > 0 ? 'up' : ch < 0 ? 'down' : '') + '">' + (ch > 0 ? '\u25B2' + ch : ch < 0 ? '\u25BC' + (-ch) : '0') + '</span>',
+          t.best || '\u2014', n(t.volume), kd(t.difficulty), t.url ? '<a class="small" href="' + esc(t.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 50)) + '</a>' : '',
+          d.edit ? '<button class="btn btn-s" data-kw="' + t.id + '" data-act="' + (t.active ? 'pause' : 'resume') + '">' + (t.active ? 'Pause' : 'Resume') + '</button>' : ''];
+      })) : '<div class="card"><div class="empty"><b>No tracked keywords yet</b><span>Research keywords below and track the ones that matter, or add them by hand.</span></div></div>';
+      if (edit) html += '<div class="card"><div class="card-h"><h3>Track keywords</h3>' + (tr.length ? '<button class="btn btn-s" id="kw-check">Check positions now</button>' : '') + '</div><form id="kw-add" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="kw-list">Keywords (one per line)</label><textarea id="kw-list" rows="3" placeholder="staffing agency phoenix"></textarea></div>' +
+        '<div class="field"><label for="kw-loc">Location</label><input id="kw-loc" value="United States" placeholder="Phoenix,Arizona,United States"></div>' +
+        '<div class="field"><label for="kw-dev">Device</label><select id="kw-dev"><option value="desktop">Desktop</option><option value="mobile">Mobile</option></select></div></div>' +
+        '<button class="btn btn-p">Track</button></form></div>';
+      // Research
+      var rs = d.research && d.research.result;
+      if (edit) html += '<div class="card"><div class="card-h"><h3>Keyword research</h3></div><form id="kw-r" class="card-b row" novalidate>' +
+        '<input id="kw-seed" class="inline" placeholder="A keyword, e.g. temp staffing" aria-label="Keyword to research" value="' + esc(rs ? rs.seed : '') + '">' +
+        '<input id="kw-rloc" class="inline" aria-label="Location" value="' + esc(rs ? rs.location : 'United States') + '"><button class="btn btn-p">Research</button></form></div>';
+      if (rs && rs.items.length) {
+        html += table('Ideas for \u201C' + rs.seed + '\u201D (' + rs.location + ')', [edit ? '<input type="checkbox" id="kw-all" aria-label="Select all">' : '', 'Keyword', 'Volume', 'Difficulty', 'CPC', 'Intent', 'Trend'], rs.items.map(function (k, i) {
+          var mx = Math.max.apply(null, k.trend.concat([1]));
+          return [edit ? '<input type="checkbox" data-ki="' + i + '" aria-label="Select ' + esc(k.keyword) + '">' : '', esc(k.keyword), n(k.volume), kd(k.difficulty), cpc(k.cpc), esc(k.intent || ''),
+            '<svg class="spark" viewBox="0 0 60 16" aria-hidden="true">' + k.trend.map(function (v, j) { var h = Math.max(1, Math.round(v / mx * 16)); return '<rect x="' + j * 5 + '" y="' + (16 - h) + '" width="3" height="' + h + '"></rect>'; }).join('') + '</svg>'];
+        }));
+        if (edit) html += '<div class="row"><button class="btn btn-p" id="kw-track-sel">Track selected</button></div>';
+        if (rs.questions.length) html += '<div class="card"><div class="card-h"><h3>Questions people ask</h3></div><div class="card-b"><ul>' + rs.questions.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div></div>';
+      }
+      // Ranking now
+      var rk = d.ranking && d.ranking.result;
+      html += '<div class="card"><div class="card-h"><h3>What the site ranks for now (Google, US)</h3>' + (edit ? '<button class="btn btn-s" id="kw-rank">' + (rk ? 'Refresh' : 'Find them') + '</button>' : '') + '</div>' +
+        (rk ? '<div class="card-b"><p class="muted small">' + num(rk.total) + ' keywords' + (rk.traffic != null ? ', about ' + num(rk.traffic) + ' visits a month from Google' : '') + ' · ' + esc(when(d.ranking.at)) + '</p></div>' : '<div class="card-b"><p class="muted">Not pulled yet.</p></div>') + '</div>';
+      if (rk && rk.items.length) html += table('Top ranking keywords', ['Keyword', 'Position', 'Volume', 'Est. visits', 'Page'], rk.items.slice(0, 100).map(function (k) {
+        return [esc(k.keyword), k.position || '\u2014', n(k.volume), n(k.traffic), k.url ? esc(k.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 50)) : ''];
+      }));
+      if (d.lastError && d.lastError.error) html += '<p class="err">Last DataForSEO error: ' + esc(d.lastError.error) + '</p>';
+      $('panel').innerHTML = html;
+      var done = function (x, msg) { if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); loadKeywords(msg); };
+      var busy = function (b) { if (b) { b.disabled = true; b.textContent = 'Working\u2026'; } };
+      root.querySelectorAll('[data-kw]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/keywords/' + b.dataset.kw + '/' + b.dataset.act, {}).then(function (x) { done(x); }); }); });
+      if ($('kw-add')) $('kw-add').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/keywords/track', { keywords: $('kw-list').value.split('\n').filter(function (x) { return x.trim(); }), location: $('kw-loc').value, device: $('kw-dev').value })
+          .then(function (x) { done(x, x.status === 200 ? x.data.added + ' keyword(s) tracked. Positions are checked once a day.' : ''); });
+      });
+      if ($('kw-check')) $('kw-check').addEventListener('click', function () { busy(this); api('POST', '/api/clients/' + clientId + '/keywords/check', {}).then(function (x) { done(x, x.status === 200 ? x.data.checked + ' keyword(s) checked.' : ''); }); });
+      if ($('kw-r')) $('kw-r').addEventListener('submit', function (e) { e.preventDefault(); busy(this.querySelector('button')); api('POST', '/api/clients/' + clientId + '/keywords/research', { seed: $('kw-seed').value, location: $('kw-rloc').value }).then(function (x) { done(x); }); });
+      if ($('kw-rank')) $('kw-rank').addEventListener('click', function () { busy(this); api('POST', '/api/clients/' + clientId + '/keywords/ranking', {}).then(function (x) { done(x); }); });
+      if ($('kw-all')) $('kw-all').addEventListener('change', function () { var on = this.checked; root.querySelectorAll('[data-ki]').forEach(function (c) { c.checked = on; }); });
+      if ($('kw-track-sel')) $('kw-track-sel').addEventListener('click', function () {
+        var pick = []; root.querySelectorAll('[data-ki]:checked').forEach(function (c) { var k = rs.items[Number(c.dataset.ki)]; pick.push({ keyword: k.keyword, volume: k.volume, difficulty: k.difficulty, cpc: k.cpc }); });
+        if (!pick.length) return toast('Select keywords first');
+        api('POST', '/api/clients/' + clientId + '/keywords/track', { keywords: pick, location: rs.location, device: 'desktop' })
+          .then(function (x) { done(x, x.status === 200 ? x.data.added + ' keyword(s) tracked. Positions are checked once a day.' : ''); });
+      });
+    });
   }
 
   // Connected accounts tab
@@ -592,7 +670,7 @@
   // The assistant: a panel on every page that answers questions from the data this person can see.
   // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
   var ask = { open: false, msgs: [], busy: false, status: null };
-  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
+  var TAB_NAMES = { seo: 'SEO', keywords: 'Keywords', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
       : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', billing: 'Billing', ops: 'Ordix ops' }[route.page] || route.page };

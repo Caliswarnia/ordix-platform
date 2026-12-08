@@ -28,6 +28,7 @@ import { createMarketData } from './marketdata.ts';
 import { createStudio, PAGE_HEADERS, type StudioAi } from './studio.ts';
 import { createVideo, type Runner } from './video.ts';
 import { createInfra } from './infra.ts';
+import { createKeywords } from './keywords.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import type { DbConfig } from './db.ts';
 
@@ -61,6 +62,7 @@ export interface AppOptions {
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
   socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)
+  rankSchedule?: boolean;                                 // daily rank checks for tracked keywords (off in tests)
   opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/GoDaddy/AWS calls for the ops agent and agency infrastructure (tests pass a fake)
   assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)
   githubFetch?: typeof fetch;                             // GitHub calls for site-fix pull requests (tests pass a fake)
@@ -116,7 +118,13 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { billing.syncAll().catch(e => console.error(e)); };
     setTimeout(tick, 2 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing });
+  const keywords = createKeywords({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
+  if (o.rankSchedule) {
+    // Daily rank checks: look every hour for clients whose tracked keywords weren't checked today (10 clients a pass).
+    const tick = () => { keywords.runDue().catch(e => console.error(e)); };
+    setTimeout(tick, 10 * 60_000).unref(); setInterval(tick, 3600_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -225,6 +233,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
   createAppServer({ db, secrets, stripe, billingSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
-    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
+    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }
