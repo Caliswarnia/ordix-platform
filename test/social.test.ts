@@ -34,6 +34,8 @@ const fakeMeta: FetchFn = async (url, init) => {
       return tok === `page-token-${p.slice(0, 3)}` ? json(200, p.endsWith('photos') ? { id: 'photo-1', post_id: `${p.slice(0, 3)}_9001` } : { id: `${p.slice(0, 3)}_9002` }) : json(400, { error: { code: 190 } });
     if (p === 'ig-777/media') return json(200, { id: 'container-1' });
     if (/^c-fb-\d\/comments$/.test(p) || p === 'c-ig-1/replies') return tok?.startsWith('page-token-') ? json(200, { id: `reply-${posts.length}` }) : json(400, { error: { code: 190 } });
+    if (/^\d+_\d+\/comments$/.test(p)) return tok?.startsWith('page-token-') ? json(200, { id: `fc-${p.split('/')[0]}` }) : json(400, { error: { code: 190 } });
+    if (p === 'ig-media-1/comments') return json(400, { error: { code: 100, message: 'Comments are turned off for this post' } });
     if (p === 'ig-777/media_publish') {
       if (igNotReadyOnce) { igNotReadyOnce = false; return json(400, { error: { code: 9007, message: 'Media ID is not available' } }); }
       return json(200, { id: 'ig-media-1' });
@@ -143,6 +145,21 @@ test('publishing now goes to Facebook and Instagram as the Page; Instagram is re
   assert.match(photo.get('caption')!, /hiring forklift drivers[\s\S]*\/jobs/);
   assert.equal(posts.filter(x => x.path === 'ig-777/media_publish').length, 2, 'retried once while not ready');
   assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { ...d, id: d.id, message: 'edit' })).data.error, /Only drafts/);
+});
+
+test('first comment: posted as the Page right after publishing; a comment that fails doesn’t fail the post', async () => {
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], message: 'Open house Friday',
+    image_url: 'https://app.ordixit.com/media/a.jpg', first_comment: '  #jobs #phoenix  ' })).data;
+  assert.equal(d.first_comment, '#jobs #phoenix');
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.equal(r.data.post.results.facebook.firstCommentId, 'fc-222_9001');
+  assert.match(r.data.post.results.instagram.firstCommentError, /turned off/);
+  assert.equal(r.data.post.results.instagram.id, 'ig-media-1');
+  const c = posts.filter(x => x.path === '222_9001/comments').pop()!.body;
+  assert.deepEqual([c.get('message'), c.get('access_token')], ['#jobs #phoenix', 'page-token-222']);
+  const copy = await buyer('POST', `/api/posts/${d.id}/duplicate`, {});
+  assert.equal(copy.data.post.first_comment, '#jobs #phoenix', 'duplicates keep it');
 });
 
 test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {

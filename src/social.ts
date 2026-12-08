@@ -27,7 +27,8 @@ const GBP_PER_DAY = 10;
 export const X_LIMIT = 280;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
-  scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string }>>;
+  first_comment: string;
+  scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string; firstCommentId?: string; firstCommentError?: string }>>;
   created_by: string; created_at: string; published_at: string | null;
 }
 const dbMessage = (e: unknown, fallback: string) => {
@@ -141,9 +142,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (!nets.length) throw new AuthError(400, 'Choose where to post');
     const at = s('scheduled_at', 40);
     if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
-    const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), link: s('link_url', 500), img: s('image_url', 500),
+    const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), fc: s('first_comment'), link: s('link_url', 500), img: s('image_url', 500),
                 at: at ? new Date(at).toISOString() : '' };
-    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz`;
+    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz`;
     try {
       if (id) {
         const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, id, c: clientId });
@@ -209,6 +210,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
             results[n] = n === 'facebook'
               ? await o.meta.publishToPage(token, p.page_id, { message: p.message, link: p.link_url || undefined, image: p.image_url || undefined })
               : await o.meta.publishToInstagram(token, p.page_id, { caption: [p.message, p.link_url].filter(Boolean).join('\n\n'), image: p.image_url });
+            if (p.first_comment?.trim() && results[n]?.id) {
+              try { results[n]!.firstCommentId = (await o.meta.commentOnPost(token, p.page_id, n as 'facebook' | 'instagram', results[n]!.id!, p.first_comment.trim())).id; }
+              catch (e) { if (!known(e)) throw e; results[n]!.firstCommentError = (e as Error).message; }
+            }
           } catch (e) {
             if (!known(e)) throw e;
             results[n] = { error: (e as Error).message };
@@ -241,6 +246,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
         const image = img ? await li.uploadImage(token, page.org, img) : undefined;
         results.linkedin = await li.post(token, page.org, { text: xText(p), image });
+        if (p.first_comment?.trim() && results.linkedin.id) {
+          try { results.linkedin.firstCommentId = (await li.comment(token, page.org, results.linkedin.id, p.first_comment.trim())).id; }
+          catch (e) { if (!known(e)) throw e; results.linkedin.firstCommentError = (e as Error).message; }
+        }
       } catch (e) {
         results.linkedin = { error: known(e) ? (e as Error).message : 'Publishing to LinkedIn failed. Try again.' };
       }
@@ -325,7 +334,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const head = table[0].map(h => h.trim().toLowerCase());
     const col = (...names: string[]) => head.findIndex(h => names.includes(h));
     const c = { date: col('date', 'day'), time: col('time'), nets: col('networks', 'network', 'where'), text: col('text', 'message', 'post', 'caption'),
-      link: col('link', 'url', 'link_url'), image: col('image', 'image_url', 'photo'), page: col('page', 'facebook page') };
+      link: col('link', 'url', 'link_url'), image: col('image', 'image_url', 'photo'), page: col('page', 'facebook page'), fc: col('first comment', 'first_comment', 'comment') };
     if (c.date < 0 || c.time < 0 || c.text < 0) throw new AuthError(400, 'The header row needs date, time and text columns (networks, link, image and page are optional)');
     const body = table.slice(1);
     if (body.length > BULK_MAX) throw new AuthError(400, `Up to ${BULK_MAX} posts at a time; this has ${body.length}`);
@@ -336,7 +345,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       const rawNets = cell(r, c.nets) ? cell(r, c.nets).toLowerCase().split(/\s*[;|/+]\s*|\s*,\s*/).filter(Boolean) : ['facebook'];
       const nets = [...new Set(rawNets.map(n => NET_ALIAS[n.trim()]))];
       const pageIn = cell(r, c.page), page = pageIn ? ov.pages.find(p => p.id === pageIn || p.label.toLowerCase() === pageIn.toLowerCase()) : ov.pages.length === 1 ? ov.pages[0] : undefined;
-      const post = { client_id: clientId, networks: nets.filter(Boolean) as Network[], message: text.slice(0, 2200), link_url: cell(r, c.link), image_url: cell(r, c.image), page_id: page?.id ?? '' } as Post;
+      const post = { client_id: clientId, networks: nets.filter(Boolean) as Network[], message: text.slice(0, 2200), first_comment: cell(r, c.fc).slice(0, 2200), link_url: cell(r, c.link), image_url: cell(r, c.image), page_id: page?.id ?? '' } as Post;
       let error = '';
       try {
         if (!at) throw new AuthError(400, 'Use a date like 2026-12-15 and a time like 09:30 or 9:30 AM');
@@ -354,7 +363,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (bad || !go) return { rows: view, ok: rows.length - bad, bad, created: 0, scheduled: 0, waiting: 0 };
     let scheduled = 0, waiting = 0;
     for (const r of rows) {
-      const d = saveDraft(m, clientId, null, { networks: r.post.networks, message: r.post.message, link_url: r.post.link_url, image_url: r.post.image_url, page_id: r.post.page_id, scheduled_at: r.at });
+      const d = saveDraft(m, clientId, null, { networks: r.post.networks, message: r.post.message, first_comment: r.post.first_comment, link_url: r.post.link_url, image_url: r.post.image_url, page_id: r.post.page_id, scheduled_at: r.at });
       const s = await submit(m, d.id);
       if (s.waiting) waiting++; else scheduled++;
     }
@@ -388,6 +397,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       q(`INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at)
            SELECT p.id, :'n', p.agency_id, p.client_id, c.id, nullif(c.author, ''), left(c.text, 8000), c.at FROM social_posts p,
              jsonb_to_recordset(:'rows'::jsonb) AS c(id text, author text, text text, at timestamptz) WHERE p.id = :'p'::uuid
+             AND c.id IS DISTINCT FROM (p.results -> :'n' ->> 'firstCommentId')
          ON CONFLICT (network, ext_id) DO UPDATE SET body = EXCLUDED.body, author = EXCLUDED.author; SELECT 'null'::json;`,
         { p: d.id, n: d.network, rows: JSON.stringify(list.slice(0, 50).map(c => ({ ...c, id: c.id.slice(0, 300), author: c.author.slice(0, 200) }))) });
     };
@@ -644,7 +654,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function duplicate(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
-    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '' });
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '' });
   }
 
   return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate };

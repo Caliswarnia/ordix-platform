@@ -99,6 +99,12 @@ export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN
         text: String(c.message?.text ?? ''), at: c.created?.time ? new Date(Number(c.created.time)).toISOString() : null, ownActor: String(c.actor ?? '') }))
         .filter((c: { id: string; text: string }) => c.id && c.text);
     },
+    /** Comments on a post as the page (the first comment). */
+    async comment(token: string, org: string, postUrn: string, text: string) {
+      const { headers } = await call('POST', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postUrn)}/comments`, { token,
+        json: { actor: `urn:li:organization:${org}`, object: postUrn, message: { text } } });
+      return { id: headers.get('x-restli-id') ?? '' };
+    },
     /** Replies to a comment as the page. */
     async reply(token: string, org: string, postUrn: string, commentUrn: string, text: string) {
       const { headers } = await call('POST', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(commentUrn)}/comments`, { token,

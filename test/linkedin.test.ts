@@ -182,6 +182,16 @@ test('posting to LinkedIn as the chosen page: escaped text with the link, an upl
   assert.match((await owner('POST', `/api/posts/${multi.data.id}/submit`, {})).data.error, /Connect the client’s X account first/);
 });
 
+test('LinkedIn first comment goes on the new post as the page', async () => {
+  calls.length = 0;
+  const r = await post('Open roles this week', { first_comment: 'Apply: https://echelonstaffingsolutions.com/jobs' });
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.equal(r.data.post.results.linkedin.firstCommentId, 'urn:li:comment:(urn:li:share:1,11)');
+  const c = calls.find(x => x.method === 'POST' && x.path.endsWith('/comments'))!;
+  assert.equal(decodeURIComponent(c.path), `/rest/socialActions/${r.data.post.results.linkedin.id}/comments`);
+  assert.deepEqual(c.body, { actor: 'urn:li:organization:111', object: r.data.post.results.linkedin.id, message: { text: 'Apply: https://echelonstaffingsolutions.com/jobs' } });
+});
+
 test('LinkedIn likes and comments are read back for published posts', async () => {
   const { createSocial } = await import('../src/social.ts');
   const { createConnections } = await import('../src/connections.ts');

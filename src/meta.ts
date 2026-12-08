@@ -171,6 +171,12 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
       }
       return out;
     },
+    /** Comments on a post the Page just published, as the Page (Facebook) or the Instagram account (the first comment). */
+    async commentOnPost(token: string, pageId: string, network: 'facebook' | 'instagram', postId: string, message: string) {
+      const pt = await pageToken(token, pageId);
+      const d = await post(`${postId}/comments`, pt, { message });
+      return { id: String(d.id ?? '') };
+    },
     /** Replies to a comment as the Page (Facebook) or the Instagram account. */
     async replyToComment(token: string, pageId: string, network: 'facebook' | 'instagram', commentId: string, message: string) {
       const pt = await pageToken(token, pageId);
