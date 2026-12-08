@@ -27,3 +27,12 @@ ALTER TABLE ai_checks ALTER COLUMN run_day SET NOT NULL,
   DROP CONSTRAINT ai_checks_question_id_engine_run_month_key,
   ADD CONSTRAINT ai_checks_question_engine_day UNIQUE (question_id, engine, run_day);
 CREATE INDEX ai_checks_client_day ON ai_checks (client_id, run_day DESC);
+-- Writers that don't give a day get the day it was checked (or the month's first day for a back-filled month).
+CREATE FUNCTION ai_checks_day() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.run_day IS NULL THEN
+    NEW.run_day := CASE WHEN date_trunc('month', NEW.checked_at AT TIME ZONE 'UTC')::date = NEW.run_month THEN (NEW.checked_at AT TIME ZONE 'UTC')::date ELSE NEW.run_month END;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER ai_checks_day BEFORE INSERT ON ai_checks FOR EACH ROW EXECUTE FUNCTION ai_checks_day();
