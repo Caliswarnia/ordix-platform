@@ -47,6 +47,7 @@ import { createIndexNow } from './indexnow.ts';
 import { createGbp } from './gbp.ts';
 import { createFixAi } from './fixai.ts';
 import { createPortfolios } from './portfolios.ts';
+import { createFeeds } from './feeds.ts';
 import { createWebStats } from './webstats.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
@@ -136,6 +137,7 @@ export function createAppServer(o: AppOptions): Server {
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   if (o.socialSchedule) {
     // Scheduled posts: look every minute for posts that are due.
     const tick = () => { social.runDue().catch(e => console.error(e)); };
@@ -143,6 +145,9 @@ export function createAppServer(o: AppOptions): Server {
     // How published posts are doing: read back hourly (each post every 3 hours at first, then daily, for 30 days).
     const stats = () => { social.refreshStats().catch(e => console.error(e)); };
     setTimeout(stats, 3 * 60_000).unref(); setInterval(stats, 3600_000).unref();
+    // Blog feeds: new items become drafts, each feed about hourly.
+    const feedTick = () => { feeds.runFeeds().catch(e => console.error(e)); };
+    setTimeout(feedTick, 7 * 60_000).unref(); setInterval(feedTick, 15 * 60_000).unref();
   }
   const site = createSiteHealth({ db: o.db, crawl: o.crawl, afterAudit: id => fixAi.afterAudit(id) });
   if (o.siteSchedule) {
@@ -214,7 +219,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
 

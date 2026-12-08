@@ -59,6 +59,9 @@
 //   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
 //   POST /api/clients/:id/snippets       { name, body }                                     social: edit
 //   POST /api/snippets/:id/remove         archive a snippet                                  social: edit
+//   GET  /api/clients/:id/feeds          blog feeds whose new items become drafts           social: view
+//   POST /api/clients/:id/feeds          { url, networks, page_id }                         social: edit
+//   POST /api/feeds/:id/remove|check      turn off, or check now                            social: edit
 //   POST /api/posts/:id/approve|reject                                                    social: approve
 //   POST /api/clients/:id/media           { data: data:image/...;base64, name } -> { url }  social or ads: edit
 //   GET  /api/clients/:id/social          Facebook Page followers and recent posts       social: view
@@ -197,6 +200,7 @@ import type { Backlinks, Kind } from './backlinks.ts';
 import type { Ops } from './ops.ts';
 import type { PaidMedia } from './paidmedia.ts';
 import type { Social } from './social.ts';
+import type { Feeds } from './feeds.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
@@ -250,7 +254,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds }) {
   const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
@@ -458,6 +462,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'social-comments' && parts.length === 4) return o.social.comments(m, clientId);
       if (method === 'GET' && parts[3] === 'posting-queue' && parts.length === 4) return o.social.queue(m, clientId);
       if (method === 'GET' && parts[3] === 'snippets' && parts.length === 4) return o.social.snippets(m, clientId);
+      if (method === 'GET' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.feeds(m, clientId);
+      if (method === 'POST' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.addFeed(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'snippets' && parts.length === 4) { const b = await body(req); return o.social.saveSnippet(m, clientId, b.name, b.body); }
       if (method === 'POST' && parts[3] === 'posting-queue' && parts.length === 4) { const b = await body(req); return o.social.setQueue(m, clientId, b.tz, b.slots); }
       if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
@@ -714,6 +720,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       }
     }
     if (method === 'POST' && parts[1] === 'snippets' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.social.removeSnippet(m, parts[2]);
+    if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.feeds.removeFeed(m, parts[2]);
+    if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'check' && parts.length === 4) return o.feeds.checkNow(m, parts[2]);
     if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'reply') return o.social.replyComment(m, parts[2], (await body(req)).text);
       if (parts[3] === 'done' || parts[3] === 'reopen') return o.social.markDone(m, parts[2], parts[3] === 'done');

@@ -15,6 +15,7 @@ import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createLinkedIn, littleText } from '../src/linkedin.ts';
 import { parseCsv, zonedTime } from '../src/social.ts';
+import { parseFeed, draftText } from '../src/feeds.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -94,8 +95,10 @@ async function onboard(email: string) {
 const secrets = new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'c'.repeat(64));
 const mediaDir = mkdtempSync(join(tmpdir(), 'ordix-media-'));
 const servers: Server[] = [];
+const feedBodies: Record<string, string> = {};
+const fakeFeed = async (url: string) => url in feedBodies ? new Response(feedBodies[url], { status: 200, headers: { 'content-type': 'application/rss+xml' } }) : new Response('nope', { status: 404 });
 async function startServer() {
-  const s = createAppServer({ db: cfg, secrets, mediaDir, linkedIn: createLinkedIn(fakeLi), linkedInApp: APP, publicUrl: 'https://app.ordixit.com' });
+  const s = createAppServer({ db: cfg, secrets, mediaDir, linkedIn: createLinkedIn(fakeLi), linkedInApp: APP, publicUrl: 'https://app.ordixit.com', crawl: { fetchFn: fakeFeed as never, checkHost: async h => h !== 'intranet.example' } });
   await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
   servers.push(s);
   base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
@@ -297,6 +300,49 @@ test('saved snippets per client, and duplicating any post into a new draft', asy
   assert.notEqual(dup.data.post.id, src.id);
   assert.deepEqual([dup.data.post.status, dup.data.post.message, dup.data.post.link_url, dup.data.post.networks, dup.data.post.scheduled_at], ['draft', 'Copy me', 'https://echelonstaffingsolutions.com/jobs', ['linkedin'], null]);
   assert.equal((await other('POST', `/api/posts/${src.id}/duplicate`, {})).status, 404, 'other agencies can’t see it');
+});
+
+const rss = (items: [string, string][]) => `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Echelon News</title><link>https://echelonstaffingsolutions.com</link>` +
+  items.map(([id, title]) => `<item><title><![CDATA[${title}]]></title><link>https://echelonstaffingsolutions.com/news/${id}</link><guid>${id}</guid><description>&lt;p&gt;${title} &amp;amp; more details here.&lt;/p&gt;</description><media:content url="https://echelonstaffingsolutions.com/img/${id}.jpg" medium="image"/></item>`).join('') + '</channel></rss>';
+
+test('blog feeds: parsing RSS and Atom; existing items are skipped, new ones become drafts (oldest first, 5 a check)', async () => {
+  const p = parseFeed(rss([['b', 'Second'], ['a', 'First & best']]));
+  assert.equal(p.title, 'Echelon News');
+  assert.deepEqual(p.items.map(i => [i.id, i.title, i.link, i.image]), [['b', 'Second', 'https://echelonstaffingsolutions.com/news/b', 'https://echelonstaffingsolutions.com/img/b.jpg'], ['a', 'First & best', 'https://echelonstaffingsolutions.com/news/a', 'https://echelonstaffingsolutions.com/img/a.jpg']]);
+  assert.equal(draftText(p.items[1]), 'First & best\n\n& more details here.');
+  const atom = parseFeed('<feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title><entry><id>tag:1</id><title type="html">Hello</title><link rel="alternate" href="https://blog.example/hello"/><summary>Hi there</summary></entry></feed>');
+  assert.deepEqual([atom.title, atom.items[0].id, atom.items[0].link, atom.items[0].summary], ['Blog', 'tag:1', 'https://blog.example/hello', 'Hi there']);
+  const url = `/api/clients/${echelon}/feeds`, feed = 'https://echelonstaffingsolutions.com/feed';
+  feedBodies[feed] = rss([['b', 'Second'], ['a', 'First']]);
+  feedBodies['https://echelonstaffingsolutions.com/'] = '<html><body>Home</body></html>';
+  assert.equal((await other('POST', url, { url: feed, networks: ['linkedin'] })).status, 403);
+  assert.match((await owner('POST', url, { url: 'https://intranet.example/feed', networks: ['linkedin'] })).data.error, /public internet/);
+  assert.match((await owner('POST', url, { url: 'https://echelonstaffingsolutions.com/', networks: ['linkedin'] })).data.error, /web page, not a feed/);
+  assert.match((await owner('POST', url, { url: feed, networks: [] })).data.error, /Choose where/);
+  const before1 = query<number>(cfg, `SELECT count(*) FROM social_posts WHERE client_id = '${echelon}';`);
+  const add = await owner('POST', url, { url: feed, networks: ['linkedin'] });
+  assert.equal(add.status, 200, JSON.stringify(add.data));
+  assert.deepEqual([add.data.found, add.data.feeds.length, add.data.feeds[0].title], [2, 1, 'Echelon News']);
+  assert.equal((await owner('POST', url, { url: feed, networks: ['linkedin'] })).status, 409, 'no duplicates');
+  const id = add.data.feeds[0].id;
+  assert.equal((await owner('POST', `/api/feeds/${id}/check`, {})).data.made, 0, 'existing articles are skipped');
+  feedBodies[feed] = rss([['i', 'I'], ['h', 'H'], ['g', 'G'], ['f', 'F'], ['e', 'E'], ['d', 'D'], ['c', 'C'], ['b', 'Second'], ['a', 'First']]);
+  assert.equal((await owner('POST', `/api/feeds/${id}/check`, {})).data.made, 5);
+  const made = query<{ message: string; status: string; by: string; link: string; img: string }[]>(cfg, `SELECT json_agg(json_build_object('message', message, 'status', status, 'by', created_by, 'link', link_url, 'img', image_url) ORDER BY created_at, message)
+    FROM social_posts WHERE client_id = '${echelon}' AND created_by = 'system:feeds';`);
+  assert.deepEqual(made.map(x => x.message.split('\n')[0]), ['C', 'D', 'E', 'F', 'G'], 'the oldest new ones first');
+  assert.deepEqual([made[0].status, made[0].by, made[0].link, made[0].img], ['draft', 'system:feeds', 'https://echelonstaffingsolutions.com/news/c', 'https://echelonstaffingsolutions.com/img/c.jpg']);
+  const again = await owner('POST', `/api/feeds/${id}/check`, {});
+  assert.equal(again.data.made, 2, 'the rest next time');
+  assert.equal(again.data.feeds[0].drafts, 7);
+  assert.equal((await owner('POST', `/api/feeds/${id}/check`, {})).data.made, 0);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM social_posts WHERE client_id = '${echelon}';`), before1 + 7);
+  delete feedBodies[feed];
+  const broken = await owner('POST', `/api/feeds/${id}/check`, {});
+  assert.match(broken.data.feeds[0].last_error, /answered 404/);
+  assert.equal((await other('POST', `/api/feeds/${id}/remove`, {})).status, 404);
+  assert.deepEqual((await owner('POST', `/api/feeds/${id}/remove`, {})).data.feeds, []);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_feeds' AND entity_id = '${id}';`), 2, 'added and removed are audited; hourly checks are not');
 });
 
 test('a lapsed 60-day token without a refresh token asks for a reconnect; with one, it refreshes', async () => {

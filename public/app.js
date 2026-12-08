@@ -1916,11 +1916,12 @@
       if (month.length) html += '<div class="tiles"><div class="card tile"><span class="k">Published, last 30 days</span><span class="v">' + month.length + '</span></div>' +
         (counted ? '<div class="card tile"><span class="k">Likes</span><span class="v">' + num(tot.likes) + '</span></div><div class="card tile"><span class="k">Comments</span><span class="v">' + num(tot.comments) + '</span></div><div class="card tile"><span class="k">Shares</span><span class="v">' + num(tot.shares) + '</span></div>'
           : '<div class="card tile"><span class="k">Likes and comments</span><span class="v small">Read back within a few hours of posting</span></div>') + '</div>';
-      html += '<div id="pq"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
       loadQueue(clientId, d.edit);
+      loadFeeds(clientId, d);
     });
   }
   function calendar(list) {
@@ -1937,6 +1938,51 @@
     return '<div class="card-b"><div class="row cal-nav"><button class="btn btn-s" id="cal-prev" aria-label="Previous month">‹</button><b>' +
       esc(first.toLocaleDateString([], { month: 'long', year: 'numeric' })) + '</b><button class="btn btn-s" id="cal-next" aria-label="Next month">›</button></div>' +
       '<div class="cal">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(function (w) { return '<div class="cal-h">' + w + '</div>'; }).join('') + cells + '</div></div>';
+  }
+  // Blog feeds: each new item of the client's RSS or Atom feed becomes a draft here.
+  var feedForm = false;
+  function loadFeeds(clientId, pd) {
+    api('GET', '/api/clients/' + clientId + '/feeds').then(function (r) {
+      var box = $('pf'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var list = r.data.feeds, nets = [['facebook', 'Facebook', pd.pages.length], ['instagram', 'Instagram (needs an image)', pd.pages.length], ['x', 'X', pd.xAccount], ['linkedin', 'LinkedIn', pd.linkedInPage], ['google', 'Google Business Profile', pd.gbpLocation]];
+      var html = '<div class="card"><div class="card-h"><h3>Blog feeds</h3>' + (pd.edit && !feedForm && list.length < r.data.max ? '<button class="btn btn-s" id="pf-add">Add a feed</button>' : '') + '</div><div class="card-b">';
+      if (feedForm) {
+        html += '<form id="pf-f" novalidate><div class="field"><label for="pf-url">Feed address</label><input id="pf-url" type="url" placeholder="https://example.com/feed"><span class="small muted">The blog’s RSS or Atom feed (WordPress: the site address followed by /feed).</span></div>' +
+          '<fieldset class="field nets"><legend class="small"><b>Drafts post to</b></legend>' + nets.map(function (n) {
+            return '<label class="row small"><input type="checkbox" data-pfn="' + n[0] + '"' + (n[2] ? '' : ' disabled') + (n[0] === nets.filter(function (x) { return x[2]; }).map(function (x) { return x[0]; })[0] ? ' checked' : '') + '> ' + esc(n[1]) + (n[2] ? '' : ' (not connected)') + '</label>'; }).join('') + '</fieldset>' +
+          (pd.pages.length > 1 ? '<div class="field"><label for="pf-page">Facebook Page</label><select id="pf-page">' + pd.pages.map(function (x) { return '<option value="' + esc(x.id) + '">' + esc(x.label) + '</option>'; }).join('') + '</select></div>' : '') +
+          '<p class="err" id="pf-err"></p><div class="row"><button type="button" class="btn" id="pf-cancel">Cancel</button><button class="btn btn-p" type="submit" id="pf-go">Add feed</button></div></form>';
+      } else if (!list.length) {
+        html += '<p class="small muted">Add the client’s blog, news or job feed: each new article becomes a draft here (title, summary, link and image) to review and schedule. Nothing posts by itself.</p>';
+      }
+      if (!feedForm && list.length) html += '<div class="tw"><table><thead><tr><th>Feed</th><th>Drafts to</th><th>Drafts made</th><th>Checked</th><th></th></tr></thead><tbody>' + list.map(function (f) {
+        return '<tr><td><b>' + esc(f.title || f.url) + '</b><div class="small muted mono">' + esc(f.url) + '</div>' + (f.last_error ? '<div class="err small">' + esc(f.last_error) + '</div>' : '') + '</td><td class="small">' + esc(f.networks.map(netName).join(', ')) + '</td><td>' + num(f.drafts) + '</td>' +
+          '<td class="small">' + (f.last_checked_at ? esc(when(f.last_checked_at)) : 'Not yet') + '</td><td><div class="row">' + (pd.edit ? '<button class="btn btn-s" data-pfc="' + f.id + '">Check now</button><button class="btn btn-s" data-pfr="' + f.id + '">Remove</button>' : '') + '</div></td></tr>';
+      }).join('') + '</tbody></table></div><p class="small muted">Checked about every hour. Up to 5 new items become drafts per check.</p>';
+      box.innerHTML = html + '</div></div>';
+      if ($('pf-add')) $('pf-add').addEventListener('click', function () { feedForm = true; loadFeeds(clientId, pd); });
+      if ($('pf-cancel')) $('pf-cancel').addEventListener('click', function () { feedForm = false; loadFeeds(clientId, pd); });
+      if ($('pf-f')) $('pf-f').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var chosen = Array.prototype.map.call(box.querySelectorAll('[data-pfn]:checked'), function (c) { return c.dataset.pfn; });
+        $('pf-go').disabled = true; $('pf-go').textContent = 'Reading the feed…';
+        api('POST', '/api/clients/' + clientId + '/feeds', { url: $('pf-url').value.trim(), networks: chosen, page_id: $('pf-page') ? $('pf-page').value : (pd.pages.length === 1 ? pd.pages[0].id : '') }).then(function (x) {
+          if (x.status !== 200) { $('pf-go').disabled = false; $('pf-go').textContent = 'Add feed'; $('pf-err').textContent = x.data.error || 'That didn’t work'; return; }
+          feedForm = false; toast('Feed added. ' + x.data.found + ' existing article' + (x.data.found === 1 ? ' was' : 's were') + ' skipped; new ones become drafts.'); loadFeeds(clientId, pd);
+        });
+      });
+      box.querySelectorAll('[data-pfc]').forEach(function (b) { b.addEventListener('click', function () {
+        b.disabled = true;
+        api('POST', '/api/feeds/' + b.dataset.pfc + '/check', {}).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error || 'That didn’t work');
+          toast(x.data.made ? x.data.made + ' new draft' + (x.data.made === 1 ? '' : 's') : 'No new articles'); loadPosts();
+        });
+      }); });
+      box.querySelectorAll('[data-pfr]').forEach(function (b) { b.addEventListener('click', function () {
+        if (!confirm('Stop turning this feed into drafts? Drafts already made stay.')) return;
+        api('POST', '/api/feeds/' + b.dataset.pfr + '/remove', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); loadFeeds(clientId, pd); });
+      }); });
+    });
   }
   // Posting queue: weekly posting times per client; "Add to queue" takes the next free one.
   var queueEdit = false;
