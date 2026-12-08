@@ -1,7 +1,8 @@
 // Google: OAuth sign-in for a client's own account, then read-only Search Console and Analytics data.
 // Every network call goes through `fetchFn`, so tests run against a simulated Google.
 //
-// Scopes are read-only: Ordix never changes anything in a client's Google account.
+// Search Console and Analytics are read-only. Business Profile (business.manage, 038) is the one write scope: Ordix
+// publishes posts and review replies only when a person with the right access does it in the Local tab.
 // Testing-mode note: until Google verifies the Ordix app, refresh tokens expire after 7 days;
 // a failed refresh marks the connection "needs reconnect".
 
@@ -9,7 +10,9 @@ export const GOOGLE_SCOPES = [
   'openid', 'email',
   'https://www.googleapis.com/auth/webmasters.readonly',
   'https://www.googleapis.com/auth/analytics.readonly',
+  'https://www.googleapis.com/auth/business.manage',
 ];
+const GBP = 'https://mybusiness.googleapis.com/v4';
 
 export type FetchFn = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) =>
   Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
@@ -46,8 +49,9 @@ export function createGoogle(o: { fetchFn?: FetchFn } = {}) {
       body: init.body === undefined ? undefined : JSON.stringify(init.body) });
     if (r.status === 401) throw new GoogleError(401, 'Google sign-in expired', true);
     if (r.status === 403) throw new GoogleError(403, 'This Google account doesn’t have access to that data');
+    if (r.status === 429) throw new GoogleError(429, 'Google’s limit for this API was reached. Try again in a minute.');
     if (!r.ok) throw new GoogleError(502, `Google returned an error (${r.status})`);
-    return r.json();
+    return r.json().catch(() => ({}));
   }
 
   return {
@@ -99,6 +103,37 @@ export function createGoogle(o: { fetchFn?: FetchFn } = {}) {
         body: { dateRanges: [{ startDate: r.startDate, endDate: r.endDate }], dimensions: r.dimensions.map(name => ({ name })), metrics: r.metrics.map(name => ({ name })),
           limit: r.limit ?? 1000, orderBys: [{ metric: { metricName: r.metrics[0] }, desc: true }] } });
       return ((d.rows ?? []) as any[]).map(x => ({ dims: (x.dimensionValues ?? []).map((v: any) => String(v?.value ?? '')), mets: (x.metricValues ?? []).map((v: any) => Number(v?.value ?? 0) || 0) }));
+    },
+    /** Business Profile locations this login manages, as "accounts/A/locations/L". */
+    async gbpLocations(token: string): Promise<{ id: string; label: string }[]> {
+      const a = await call('https://mybusinessaccountmanagement.googleapis.com/v1/accounts?pageSize=20', token);
+      const out: { id: string; label: string }[] = [];
+      for (const acct of (a.accounts ?? []).slice(0, 20)) {
+        const d = await call(`https://mybusinessbusinessinformation.googleapis.com/v1/${acct.name}/locations?readMask=name,title,storefrontAddress&pageSize=100`, token);
+        for (const l of d.locations ?? []) {
+          const addr = l.storefrontAddress ? [...(l.storefrontAddress.addressLines ?? []), l.storefrontAddress.locality].filter(Boolean).join(', ') : '';
+          out.push({ id: `${acct.name}/${l.name}`, label: `${l.title ?? l.name}${addr ? ` (${addr})` : ''}` });
+        }
+      }
+      return out;
+    },
+    async gbpReviews(token: string, location: string) {
+      return call(`${GBP}/${location}/reviews?pageSize=50&orderBy=updateTime%20desc`, token) as Promise<{ reviews?: any[]; averageRating?: number; totalReviewCount?: number }>;
+    },
+    async gbpReply(token: string, location: string, reviewId: string, comment: string) {
+      return call(`${GBP}/${location}/reviews/${encodeURIComponent(reviewId)}/reply`, token, { method: 'PUT', body: { comment } });
+    },
+    async gbpDeleteReply(token: string, location: string, reviewId: string) {
+      return call(`${GBP}/${location}/reviews/${encodeURIComponent(reviewId)}/reply`, token, { method: 'DELETE' });
+    },
+    async gbpPosts(token: string, location: string) {
+      return ((await call(`${GBP}/${location}/localPosts?pageSize=20`, token)).localPosts ?? []) as any[];
+    },
+    async gbpCreatePost(token: string, location: string, post: { summary: string; callToAction?: { actionType: string; url?: string } }) {
+      return call(`${GBP}/${location}/localPosts`, token, { method: 'POST', body: { languageCode: 'en-US', topicType: 'STANDARD', ...post } }) as Promise<{ name: string; searchUrl?: string; state?: string }>;
+    },
+    async gbpDeletePost(token: string, name: string) {
+      return call(`${GBP}/${name}`, token, { method: 'DELETE' });
     },
   };
 }

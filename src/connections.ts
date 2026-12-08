@@ -120,8 +120,8 @@ export function createConnections(o: ConnectionsConfig) {
 
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
       : p === 'google'
-      ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => [])]))
-          .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'search_console_site' : 'ga4_property' })))
+      ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => []), o.google.gbpLocations(access).catch(() => [])]))
+          .flatMap((list, i) => list.map(x => ({ ...x, kind: ['search_console_site', 'ga4_property', 'gbp_location'][i] })))
       : (await Promise.all([o.meta.adAccounts(access).catch(() => []), o.meta.pages(access).catch(() => [])]))
           .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'meta_ad_account' : 'meta_page' })));
     // Store what came back, replace any earlier connection of the same login for this client (keeping its

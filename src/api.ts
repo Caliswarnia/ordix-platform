@@ -106,6 +106,10 @@
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
 //   GET  /api/clients/:id/web-analytics   Ordix's own page-view stats, last 30 days vs the 30 before   seo: view
 //   POST /api/clients/:id/web-analytics/enable|disable|rotate  the tracking script and its key   site: edit
+//   GET  /api/clients/:id/gbp             Business Profile reviews, rating, posts (live from Google)   seo: view
+//   POST /api/clients/:id/gbp/posts       { summary, ctaType?, ctaUrl? } publish a post, 10 a day   seo: approve, or edit when live actions are immediate
+//   POST /api/clients/:id/gbp/posts/delete  { name } delete a post on Google                     same
+//   POST /api/clients/:id/gbp/reviews/:rid/reply[/delete]  { text } reply to a review, or remove the reply   same
 //   GET  /api/clients/:id/indexnow        IndexNow key, whether the key file was found, recent sends   site: view
 //   POST /api/clients/:id/indexnow/enable|disable|rotate|verify   key on/off/new, check the key file   site: edit
 //   POST /api/clients/:id/indexnow/key-pr  pull request adding the key file (repository connected)   site: edit
@@ -164,6 +168,7 @@ import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
 import type { IndexNow } from './indexnow.ts';
+import type { Gbp } from './gbp.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
@@ -205,7 +210,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -432,6 +437,13 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.sitePrs.connect(m, clientId, str(b, 'repo', 200), str(b, 'branch', 100), str(b, 'root', 200), typeof b.token === 'string' ? b.token : '');
       }
       if (method === 'POST' && parts[3] === 'repo' && parts[4] === 'disconnect' && parts.length === 5) { o.sitePrs.disconnect(m, clientId); return { ok: true }; }
+      if (parts[3] === 'gbp') {
+        if (method === 'GET' && parts.length === 4) return o.gbp.overview(m, clientId);
+        if (method === 'POST' && parts[4] === 'posts' && parts.length === 5) return o.gbp.post(m, clientId, await body(req));
+        if (method === 'POST' && parts[4] === 'posts' && parts[5] === 'delete' && parts.length === 6) return o.gbp.deletePost(m, clientId, str(await body(req), 'name', 400));
+        if (method === 'POST' && parts[4] === 'reviews' && parts[6] === 'reply' && parts.length === 7) return o.gbp.reply(m, clientId, parts[5] ?? '', (await body(req)).text);
+        if (method === 'POST' && parts[4] === 'reviews' && parts[6] === 'reply' && parts[7] === 'delete' && parts.length === 8) return o.gbp.deleteReply(m, clientId, parts[5] ?? '');
+      }
       if (parts[3] === 'indexnow') {
         if (method === 'GET' && parts.length === 4) return o.indexNow.info(m, clientId);
         if (method === 'POST' && parts.length === 5 && ['enable', 'disable', 'rotate'].includes(parts[4])) return o.indexNow.setup(m, clientId, parts[4] as 'enable' | 'disable' | 'rotate');

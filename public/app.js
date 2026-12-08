@@ -786,6 +786,55 @@
       rows += '</tr>'; }
     return '<table class="mapgrid" aria-label="Map-pack position at each grid point">' + rows + '</table>';
   }
+  // Google Business Profile, under Local: reviews with replies, and posts, for the location chosen in Connected accounts.
+  function loadGbp(clientId) {
+    api('GET', '/api/clients/' + clientId + '/gbp').then(function (r) {
+      var box = $('gbp'); if (!box || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { box.innerHTML = ''; return; }
+      var head = '<div class="card"><div class="card-h"><h3>Google Business Profile</h3>' + (d.location ? '<span class="small muted">' + esc(d.location) + '</span>' : '') + '</div><div class="card-b">';
+      if (!d.connected) { box.innerHTML = head + '<p class="small">' + (d.google ? 'Choose this client’s Business Profile location in Connected accounts. If none is listed, reconnect Google there so Ordix can manage the profile.'
+        : 'Connect the client’s Google account in Connected accounts (with a login that owns or manages the Business Profile), then choose the location.') + '</p></div></div>'; return; }
+      if (d.error) { box.innerHTML = head + '<p class="small down">' + esc(d.error) + '</p></div></div>'; return; }
+      var CTA = { LEARN_MORE: 'Learn more', BOOK: 'Book', ORDER: 'Order online', SHOP: 'Buy', SIGN_UP: 'Sign up', CALL: 'Call now' };
+      var html = head + (d.edit && !d.publish ? '<p class="small muted">Replies and posts are public; your agency asks someone with SEO approve access to publish them.</p>' : '') + '</div></div>' +
+        '<div class="tiles">' + [['Rating', d.rating == null ? '—' : Number(d.rating).toFixed(1) + ' ★'], ['Reviews', num(d.total || 0)], ['Without a reply', num(d.unanswered)]].map(function (k) {
+          return '<div class="card tile"><span class="k">' + k[0] + '</span><span class="v">' + k[1] + '</span></div>'; }).join('') + '</div>';
+      html += '<div class="card"><div class="card-h"><h3>Reviews</h3><span class="small muted">Newest 50</span></div><div class="card-b">' + (d.reviews.length ? d.reviews.map(function (v, i) {
+        return '<div class="fix"><p><b>' + (v.rating ? '★★★★★'.slice(0, v.rating) + '☆☆☆☆☆'.slice(0, 5 - v.rating) : '') + '</b> ' + esc(v.reviewer) + ' <span class="small muted">' + esc(v.at ? when(v.at) : '') + '</span></p>' +
+          (v.comment ? '<p>' + esc(v.comment) + '</p>' : '<p class="small muted">No text, rating only.</p>') +
+          (v.reply ? '<p class="small"><b>Reply:</b> ' + esc(v.reply.comment) + '</p>' : '') +
+          (d.publish ? '<div class="row"><textarea data-gr-t="' + i + '" rows="2" maxlength="4096" aria-label="Reply to ' + esc(v.reviewer) + '" placeholder="' + (v.reply ? 'Change the reply' : 'Write a reply') + '"></textarea> <button class="btn btn-s btn-p" data-gr="' + i + '">' + (v.reply ? 'Update reply' : 'Reply') + '</button>' +
+            (v.reply ? ' <button class="btn btn-s" data-grd="' + i + '">Remove reply</button>' : '') + '</div>' : '') + '</div>'; }).join('') : '<p class="muted">No reviews yet.</p>') + '</div></div>';
+      html += '<div class="card"><div class="card-h"><h3>Posts</h3></div><div class="card-b">' +
+        (d.publish ? '<form id="gp-f" novalidate><div class="field full"><label for="gp-s">New post (up to 1,500 characters)</label><textarea id="gp-s" rows="4" maxlength="1500"></textarea></div>' +
+          '<div class="row"><select id="gp-c" aria-label="Button"><option value="">No button</option>' + d.ctas.map(function (c) { return '<option value="' + c + '">' + CTA[c] + '</option>'; }).join('') + '</select> ' +
+          '<input id="gp-u" maxlength="500" placeholder="https://… (where the button goes)" aria-label="Button address"> <button class="btn btn-p" type="submit">Publish on Google</button></div></form>' : '') +
+        (d.posts.length ? '<table><thead><tr><th>Post</th><th>Button</th><th>When</th><th></th></tr></thead><tbody>' + d.posts.map(function (p, i) {
+          return '<tr><td>' + esc(p.summary.length > 200 ? p.summary.slice(0, 200) + '…' : p.summary) + (p.by ? '<div class="small muted">by ' + esc(p.by) + '</div>' : '') + '</td><td>' + esc(p.cta ? CTA[p.cta] || p.cta : '—') + '</td><td>' +
+            esc(p.at ? when(p.at) : '') + (p.state && p.state !== 'LIVE' ? ' <span class="pill p-warn">' + esc(p.state.toLowerCase()) + '</span>' : '') + '</td><td>' + (p.url ? '<a href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">View</a> ' : '') +
+            (d.publish ? '<button class="btn btn-s" data-gpd="' + i + '">Delete</button>' : '') + '</td></tr>'; }).join('') + '</tbody></table>' : '<p class="muted">No posts in the last while.</p>') + '</div></div>';
+      box.innerHTML = html;
+      var done = function (x, ok) { toast(x.status === 200 ? ok : (x.data || {}).error || 'That didn’t work'); loadGbp(clientId); };
+      box.querySelectorAll('[data-gr]').forEach(function (b) { b.addEventListener('click', function () {
+        var v = d.reviews[b.dataset.gr], t = box.querySelector('[data-gr-t="' + b.dataset.gr + '"]').value.trim();
+        if (!t) return toast('Write the reply first');
+        b.disabled = true; api('POST', '/api/clients/' + clientId + '/gbp/reviews/' + encodeURIComponent(v.id) + '/reply', { text: t }).then(function (x) { done(x, 'Reply published'); });
+      }); });
+      box.querySelectorAll('[data-grd]').forEach(function (b) { b.addEventListener('click', function () {
+        if (!confirm('Remove this reply from Google?')) return;
+        b.disabled = true; api('POST', '/api/clients/' + clientId + '/gbp/reviews/' + encodeURIComponent(d.reviews[b.dataset.grd].id) + '/reply/delete', {}).then(function (x) { done(x, 'Reply removed'); });
+      }); });
+      box.querySelectorAll('[data-gpd]').forEach(function (b) { b.addEventListener('click', function () {
+        if (!confirm('Delete this post from Google?')) return;
+        b.disabled = true; api('POST', '/api/clients/' + clientId + '/gbp/posts/delete', { name: d.posts[b.dataset.gpd].name }).then(function (x) { done(x, 'Post deleted'); });
+      }); });
+      if ($('gp-f')) $('gp-f').addEventListener('submit', function (e) { e.preventDefault();
+        if (!confirm('Publish this post on the client’s Google Business Profile?')) return;
+        api('POST', '/api/clients/' + clientId + '/gbp/posts', { summary: $('gp-s').value, ctaType: $('gp-c').value, ctaUrl: $('gp-u').value }).then(function (x) { done(x, 'Published on Google'); });
+      });
+    });
+  }
   function loadLocal(show) {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/local').then(function (r) {
@@ -822,7 +871,8 @@
         '<p class="small muted"><span class="pill g-top">1–3 map pack</span> <span class="pill g-mid">4–10</span> <span class="pill g-low">11–20</span> <span class="pill g-none">not in top 20</span></p></div>';
       else if (!kws.length) html += '<div class="empty"><span>No local keywords yet. Track the searches customers make nearby, like “plumber” or “dentist near me”.</span></div>';
       html += '</div>';
-      $('panel').innerHTML = html;
+      $('panel').innerHTML = html + '<div id="gbp"></div>';
+      loadGbp(clientId);
       var post = function (path, body) { return api('POST', path, body || {}); };
       $('lc-p').addEventListener('submit', function (e) { e.preventDefault(); if (!d.edit) return;
         post('/api/clients/' + clientId + '/local/profile', { name: $('lp-n').value, address: $('lp-a').value, phone: $('lp-ph').value, website: $('lp-w').value })
@@ -990,7 +1040,7 @@
   }
 
   // Connected accounts tab
-  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page' };
+  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page' };
   function connect(provider) {
     api('POST', '/api/clients/' + route.client + '/connections/' + provider, {}).then(function (r) {
       if (r.status !== 200) return toast(r.data.error);

@@ -40,6 +40,7 @@ import { createBatch } from './batch.ts';
 import { createClusters } from './clusters.ts';
 import { createInventory } from './inventory.ts';
 import { createIndexNow } from './indexnow.ts';
+import { createGbp } from './gbp.ts';
 import { createWebStats } from './webstats.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
@@ -101,7 +102,8 @@ export function createAppServer(o: AppOptions): Server {
   const auth = createAuth({ db: o.db, secrets: o.secrets, secureCookies: o.secureCookies });
   const metaApi = o.meta ?? createMeta();
   const xApi = o.x ?? createX();
-  const connections = createConnections({ db: o.db, secrets: o.secrets, google: o.google ?? createGoogle(), meta: metaApi,
+  const googleApi = o.google ?? createGoogle();
+  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, meta: metaApi,
     googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
@@ -172,12 +174,13 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { reports.runDue().catch(e => console.error(e)); };
     setTimeout(tick, 15 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
+  const gbp = createGbp({ db: o.db, google: googleApi, connections });
   const indexNow = createIndexNow({ db: o.db, fetchFn: o.indexNowFetch, prs: sitePrs });
   if (o.indexNowSchedule) {
     const tick = () => { indexNow.run().catch(e => console.error(e)); };
     setTimeout(tick, 3 * 60_000).unref(); setInterval(tick, 5 * 60_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow, gbp });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
