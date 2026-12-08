@@ -2158,6 +2158,53 @@
       });
     });
   }
+  // How the post will look on each chosen network (text as sent, link handling, limits).
+  function previewPost(d) {
+    var box = $('pc-prev'); if (!box) return;
+    var msg = $('pc-msg').value.trim(), link = $('pc-link').value.trim(), img = $('pc-img').value.trim(), fc = $('pc-fc') ? $('pc-fc').value.trim() : '';
+    var withLink = link && msg.indexOf(link) < 0 ? (msg ? msg + '\n\n' : '') + link : msg;
+    var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
+    if (!nets.length || (!msg && !img)) { box.innerHTML = ''; return; }
+    box.innerHTML = '<h4 class="small">Preview</h4><div class="prev-grid">' + nets.map(function (n) {
+      var text = n === 'facebook' && !img ? msg : withLink, notes = [];
+      if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
+      if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img) notes.push('Needs an image.'); }
+      if (n === 'x') { var c = Array.from(text.replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; notes.push(c + ' / ' + d.xLimit + ' characters' + (c > d.xLimit ? ' (too long)' : '')); }
+      if (n === 'google') { text = msg; if (msg.length > d.gbpLimit) notes.push('Over ' + num(d.gbpLimit) + ' characters (too long).'); if (link) notes.push('The link becomes a Learn more button.'); }
+      if (fc && (n === 'facebook' || n === 'instagram' || n === 'linkedin')) notes.push('First comment: ' + fc.slice(0, 80) + (fc.length > 80 ? '…' : ''));
+      var bad = /too long|Needs an image/.test(notes.join(' '));
+      return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">[image]</span>' : '') +
+        '<div class="post-txt small">' + esc(text.length > 600 ? text.slice(0, 600) + '…' : text) + '</div>' +
+        (n === 'google' && link ? '<span class="pill">Learn more</span>' : '') + notes.filter(Boolean).map(function (t) { return '<div class="small muted">' + esc(t) + '</div>'; }).join('') + '</div>';
+    }).join('') + '</div>';
+  }
+  // AI help in the post editor: write options from a brief, or rewrite the text. The person picks an option.
+  function wireAssist(clientId, after) {
+    var box = $('pc-ai'); if (!box) return;
+    var nets = function () { return [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; }); };
+    var run = function (mode, brief) {
+      var out = $('pc-ai-out'); out.innerHTML = '<p class="small muted">Asking the AI…</p>';
+      api('POST', '/api/clients/' + clientId + '/studio/assist', { mode: mode, text: $('pc-msg').value, brief: brief || '', networks: nets() }).then(function (r) {
+        if (r.status !== 200) { out.innerHTML = '<p class="err small">' + esc(r.data.error || 'That didn’t work') + '</p>'; return; }
+        out.innerHTML = r.data.options.map(function (t, i) {
+          return '<div class="ai-opt"><div class="post-txt small">' + esc(t) + '</div><div class="row">' + (mode === 'hashtags'
+            ? '<button type="button" class="btn btn-s" data-aiadd="' + i + '">Add to text</button><button type="button" class="btn btn-s" data-aifc="' + i + '">Use as first comment</button>'
+            : '<button type="button" class="btn btn-s btn-p" data-aiuse="' + i + '">Use this</button>') + '</div></div>'; }).join('') +
+          '<p class="small muted">' + (r.data.own ? 'The client’s own AI' : 'The agency’s Claude key') + ' wrote these. Check facts and fill in any [placeholders] before posting.</p>';
+        var pick = function (attr, fn) { out.querySelectorAll('[' + attr + ']').forEach(function (b) { b.addEventListener('click', function () { fn(r.data.options[+b.getAttribute(attr)]); out.innerHTML = ''; if (after) after(); }); }); };
+        pick('data-aiuse', function (t) { $('pc-msg').value = t; });
+        pick('data-aiadd', function (t) { var v = $('pc-msg').value.replace(/\s+$/, ''); $('pc-msg').value = (v ? v + '\n\n' : '') + t; });
+        pick('data-aifc', function (t) { $('pc-fc').value = t; });
+      });
+    };
+    $('pc-ai-write').addEventListener('click', function () {
+      var brief = prompt('What should the post be about? (a sentence or two)', ''); if (brief && brief.trim()) run('write', brief.trim());
+    });
+    box.querySelectorAll('[data-aimode]').forEach(function (b) { b.addEventListener('click', function () {
+      if (!$('pc-msg').value.trim()) return toast('Write some text first, or use Write with AI');
+      run(b.dataset.aimode);
+    }); });
+  }
   function renderComposer(d) {
     var p = composer.p, has = function (n) { return p.networks.indexOf(n) >= 0; };
     $('posts').innerHTML = '<div class="card"><div class="card-h"><h3>' + (p.id ? 'Edit post' : 'New post') + '</h3><button class="btn btn-s" id="pc-close">Close</button></div>' +
@@ -2170,13 +2217,14 @@
       '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label></fieldset>' +
-      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div></div>' +
+      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
         '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden></div>' +
         '<img id="pc-thumb" class="thumb" alt="" hidden></div>' +
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
+      '<div id="pc-prev" class="pc-prev"></div>' +
       '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
     var thumb = function () { var u = $('pc-img').value, t = $('pc-thumb'); var same = u.indexOf(location.origin + '/media/') === 0; t.hidden = !same; if (same) t.src = u; };
     var label = function () { var v = $('pc-at').value; $('pc-go').textContent = v && new Date(v).getTime() > Date.now() ? 'Schedule' : 'Post now'; $('pc-count').textContent = $('pc-msg').value.length + ' / 2,200';
@@ -2184,10 +2232,14 @@
         var lk = $('pc-link').value.trim(), m = $('pc-msg').value, t = lk && m.indexOf(lk) < 0 ? m + '\n\n' + lk : m;
         var n = Array.from(t.trim().replace(/https?:\/\/\S+/g, '#'.repeat(23))).length;
         $('pc-count').textContent += ' · X: ' + n + ' / ' + d.xLimit + (n > d.xLimit ? ' (too long for X)' : '');
-      } };
+      }
+      previewPost(d); };
     thumb(); label();
+    ['pc-fb', 'pc-ig', 'pc-li', 'pc-gb'].forEach(function (id) { $(id).addEventListener('change', label); });
+    $('pc-img').addEventListener('input', label); $('pc-fc').addEventListener('input', label);
     $('pc-img').addEventListener('input', thumb); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label); $('pc-link').addEventListener('input', label); $('pc-x').addEventListener('change', label);
     loadSnippets(composer.clientId, label);
+    wireAssist(composer.clientId, label);
 
     $('pc-close').addEventListener('click', function () { composer = null; loadPosts(); });
     $('pc-file').addEventListener('change', function () {

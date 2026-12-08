@@ -247,3 +247,13 @@ details.cluster table { margin-top: 8px; }
 .snips { margin-top: 6px; gap: 6px; }
 .snip { display: inline-flex; }
 .snip .btn + .btn { margin-left: -1px; padding-left: 6px; padding-right: 6px; }
+
+/* AI help in the post editor */
+.pc-ai { margin-top: 8px; }
+.ai-opt { border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 8px 10px; margin-top: 8px; display: grid; gap: 6px; }
+
+/* Per-network preview in the post editor */
+.pc-prev h4 { margin: 12px 0 6px; }
+.prev-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.prev { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; align-content: start; }
+.prev-bad { border-color: #c0392b; }

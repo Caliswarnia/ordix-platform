@@ -265,6 +265,38 @@ Don't put the link in the text (it's added separately). Hashtags: at most three,
   }
   const who_write = (who: ReturnType<typeof aiFor>, system: string, prompt: string) => ai.write(who.provider, who.key, who.model, system, prompt);
 
+  const ASSIST: Record<string, string> = {
+    write: 'Write three different options for this post from the brief.',
+    shorter: 'Rewrite the post three ways, each clearly shorter and punchier, keeping the meaning and any [placeholders].',
+    friendlier: 'Rewrite the post three ways in a warmer, friendlier, more conversational tone.',
+    professional: 'Rewrite the post three ways in a more polished, professional tone.',
+    hashtags: 'Suggest three different sets of 3 to 5 relevant hashtags for the post. Each option is only the hashtags, separated by spaces.',
+    fix: 'Fix spelling, grammar and punctuation. Give three options: the corrected post, and two lightly improved versions.',
+  };
+  /** Help in the post editor: write options from a brief, or rewrite the text (shorter, friendlier, professional,
+   *  hashtags, fix). Nothing is stored; the person picks an option into the editor. Same AI and hourly limit as the studio. */
+  async function assist(m: Member, clientId: string, b: { mode: string; text: string; brief: string; networks: string[] }) {
+    need(m, clientId, 'social', 'edit');
+    const mode = String(b.mode ?? '');
+    if (!ASSIST[mode]) throw new AuthError(400, 'Choose what the AI should do');
+    const text = String(b.text ?? '').trim().slice(0, 2200), brief = String(b.brief ?? '').trim().slice(0, 2000);
+    if (mode === 'write' && brief.length < 10) throw new AuthError(400, 'Describe the post in a sentence or two');
+    if (mode !== 'write' && !text) throw new AuthError(400, 'Write some text first');
+    const networks = [...new Set((Array.isArray(b.networks) ? b.networks : []).map(String).filter(n => ['facebook', 'instagram', 'x', 'linkedin', 'google'].includes(n)))];
+    const who = aiFor(clientId);
+    limit(clientId);
+    const where = networks.length ? networks.map(n => n === 'google' ? 'Google Business Profile' : n === 'x' ? 'X' : n[0].toUpperCase() + n.slice(1)).join(', ') : 'social media';
+    const xNote = networks.includes('x') && mode !== 'hashtags' ? ' Each option must fit on X: at most 240 characters.' : '';
+    const r = await who_write(who, `You are a social media copywriter for small businesses, writing for ${where}. ${ASSIST[mode]}${xNote}
+Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links that are in the text unchanged. Never invent facts (prices, phone numbers, reviews, statistics, awards); use a [placeholder] instead.`,
+      `${facts(m, clientId)}\n\n${mode === 'write' ? `Brief:\n${brief}` : `Post:\n${text}`}`);
+    const json = r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1);
+    let options: string[] = [];
+    try { options = (JSON.parse(json).options ?? []).map((t: unknown) => String(t ?? '').trim().slice(0, 2200)).filter(Boolean).slice(0, 3); } catch { /* handled below */ }
+    if (!options.length) throw new AuthError(502, `${AI_NAMES[who.provider]} didn’t answer in the expected form. Try again.`);
+    return { options, provider: who.provider, model: who.model, own: who.own };
+  }
+
   function draft(m: Member, id: string) {
     const d = as<any>(m, `SELECT to_json(s) FROM studio_drafts s WHERE id = :'id'::uuid;`, { id });
     if (!d) throw new AuthError(404, 'Draft not found');
@@ -341,7 +373,7 @@ Don't put the link in the text (it's added separately). Hashtags: at most three,
       WHERE s.slug = :'s' AND s.status = 'published' AND c.archived_at IS NULL AND a.status = 'active';`, { s: slug });
   }
 
-  return { overview, connect, disconnect, generate, save, publish, toSocial, makeImage, preview, page, aiFor };
+  return { overview, connect, disconnect, generate, assist, save, publish, toSocial, makeImage, preview, page, aiFor };
 }
 export type Studio = ReturnType<typeof createStudio>;
 

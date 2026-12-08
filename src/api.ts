@@ -94,6 +94,7 @@
 //   POST /api/clients/:id/studio/ai       { provider, model, imageModel, key } the client's own AI key   accounts: edit
 //   POST /api/clients/:id/studio/ai/disconnect                                               accounts: edit
 //   POST /api/clients/:id/studio/generate { kind: landing_page|site_page|social_post, brief, linkUrl, networks }   site edit (pages) / social edit (posts)
+//   POST /api/clients/:id/studio/assist   { mode: write|shorter|friendlier|professional|hashtags|fix, text, brief, networks } -> three options, nothing stored   social: edit
 //   POST /api/studio/:id                  { title?, content? } edit a draft                  as generate
 //   POST /api/studio/:id/publish|unpublish  publish at /p/<name> (as merge) or take it down (site edit)
 //   POST /api/studio/:id/to-social        the post becomes a Social draft                  social: edit
@@ -237,7 +238,7 @@ const LEVELS = ['none', 'view', 'edit', 'approve'];
 const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
 const KINDS = ['directory', 'association', 'citation_source', 'competitor_link', 'local', 'industry', 'media', 'other'];
 // Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
-const MAY_STOP = [/^\/api\/api-keys\/[^/]+\/revoke$/, /^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/clients\/[^/]+\/indexnow\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
+const MAY_STOP = [/^\/api\/api-keys\/[^/]+\/revoke$/, /^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/clients\/[^/]+\/indexnow\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/, /^\/api\/feeds\/[^/]+\/remove$/,
   /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
   /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/, /^\/api\/local-keywords\/[^/]+\/pause$/, /^\/api\/clients\/[^/]+\/alerts\/prefs$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -568,6 +569,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.studio.connect(m, clientId, { provider: str(b, 'provider'), model: str(b, 'model', 100), imageModel: str(b, 'imageModel', 100), key: typeof b.key === 'string' ? b.key.slice(0, 400) : '' });
       }
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts[5] === 'disconnect' && parts.length === 6) { o.studio.disconnect(m, clientId); return { ok: true }; }
+      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'assist' && parts.length === 5) { const b = await body(req); return o.studio.assist(m, clientId, b as never); }
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'generate' && parts.length === 5) {
         const b = await body(req);
         return o.studio.generate(m, clientId, { kind: str(b, 'kind'), brief: str(b, 'brief', 4000), linkUrl: str(b, 'linkUrl', 500),
