@@ -37,6 +37,7 @@ import { createAlerts } from './alerts.ts';
 import { createReports } from './reports.ts';
 import { createMentions } from './mentions.ts';
 import { createBatch } from './batch.ts';
+import { createAdResearch } from './adresearch.ts';
 import { createClusters } from './clusters.ts';
 import { createInventory } from './inventory.ts';
 import { createIndexNow } from './indexnow.ts';
@@ -169,6 +170,7 @@ export function createAppServer(o: AppOptions): Server {
   const inventory = createInventory({ db: o.db, connections, now: o.now });
   const clusters = createClusters({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const batch = createBatch({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
+  const adResearch = createAdResearch({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const portfolios = createPortfolios({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   if (o.portfolioSchedule) {
     const tick = () => { portfolios.runWeekly().catch(e => console.error(e)); };
@@ -193,7 +195,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

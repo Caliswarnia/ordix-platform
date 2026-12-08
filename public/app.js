@@ -351,7 +351,7 @@
       var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
     }
-    if (can('competitors', 'view')) { var cat = tabs.findIndex(function (t) { return t[0] === 'competitors'; }); if (cat >= 0) tabs.splice(cat + 1, 0, ['batch', 'Batch analysis'], ['portfolios', 'Portfolios']); }
+    if (can('competitors', 'view')) { var cat = tabs.findIndex(function (t) { return t[0] === 'competitors'; }); if (cat >= 0) tabs.splice(cat + 1, 0, ['adresearch', 'Ad research'], ['batch', 'Batch analysis'], ['portfolios', 'Portfolios']); }
     if (can('backlinks', 'view')) { var bat = tabs.findIndex(function (t) { return t[0] === 'backlinks'; }); if (bat >= 0) tabs.splice(bat + 1, 0, ['mentions', 'Mentions']); }
     if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
     if (can('seo', 'view') || can('site', 'view') || can('backlinks', 'view')) tabs.push(['alerts', 'Alerts']);
@@ -370,7 +370,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'portfolios', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'adresearch', 'batch', 'portfolios', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -398,6 +398,7 @@
     if (route.tab === 'backlinks') loadBacklinks();
     if (route.tab === 'mentions') loadMentions();
     if (route.tab === 'batch') loadBatch();
+    if (route.tab === 'adresearch') loadAdResearch();
     if (route.tab === 'portfolios') loadPortfolios();
     if (route.tab === 'clusters') loadClusters();
     if (route.tab === 'inventory') loadInventory();
@@ -708,6 +709,54 @@
     });
   }
 
+  // Ad research: who runs Google text ads and Shopping ads for the client's keywords, with the ad text (043).
+  function loadAdResearch(openId) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/ad-research').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, html = '';
+      if (d.edit) html += '<div class="card"><div class="card-h"><h3>Research ads</h3><span class="small muted">' + (d.connected ? 'Up to ' + d.max + ' keywords · ' + d.today + ' of ' + d.perDay + ' runs today · about $0.002 per keyword' : 'Needs the agency’s DataForSEO login (Competitors tab, owner)') + '</span></div>' +
+        '<form id="ar-f" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="ar-s">Keywords</label><select id="ar-s"><option value="list">Paste a list</option>' + (d.trackedCount ? '<option value="tracked">Tracked keywords (top ' + Math.min(d.trackedCount, d.max) + ' by volume)</option>' : '') + '</select></div>' +
+        '<div class="field"><label for="ar-l">Location</label><input id="ar-l" value="United States" placeholder="Phoenix,Arizona,United States"></div>' +
+        '<div class="field full" id="ar-tw"><label for="ar-t">Keywords, one per line</label><textarea id="ar-t" rows="5" placeholder="emergency plumber\nwater heater repair"></textarea></div></div>' +
+        '<button class="btn btn-p"' + (d.connected ? '' : ' disabled') + '>Find ads</button> <span class="small muted">Google desktop results. Ads change with the time of day and the searcher, so a run is a snapshot.</span></form></div>';
+      html += '<div id="ar-out"></div>';
+      if (d.runs.length) html += '<div class="card"><div class="card-h"><h3>Past runs</h3></div><div class="card-b"><table><thead><tr><th>Run</th><th>Location</th><th class="num">Keywords</th><th class="num">Advertisers</th><th class="num">Cost</th><th></th></tr></thead><tbody>' +
+        d.runs.map(function (x) { return '<tr><td>' + esc(when(x.at)) + ' · ' + esc(x.by) + '</td><td>' + esc(x.location || '') + '</td><td class="num">' + (x.error ? '<span class="err">' + esc(x.error) + '</span>' : x.keywords) + '</td><td class="num">' + (x.error ? '' : x.advertisers) +
+          '</td><td class="num">$' + Number(x.cost).toFixed(3) + '</td><td>' + (x.error ? '' : '<button class="btn btn-s" data-ar="' + x.id + '">Open</button>') + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+      $('panel').innerHTML = html;
+      var sel = $('ar-s');
+      if (sel) sel.addEventListener('change', function () { $('ar-tw').hidden = sel.value === 'tracked'; });
+      var fm = $('ar-f');
+      if (fm) fm.addEventListener('submit', function (e) { e.preventDefault(); var btn = fm.querySelector('button'); btn.disabled = true; btn.textContent = 'Searching…';
+        api('POST', '/api/clients/' + clientId + '/ad-research', { source: sel.value, text: $('ar-t').value, location: $('ar-l').value }).then(function (x) {
+          if (x.status !== 200) { btn.disabled = false; btn.textContent = 'Find ads'; toast(x.data.error); return; }
+          toast(x.data.advertisers.length + ' advertisers on ' + x.data.withAds + ' of ' + x.data.keywords.length + ' keywords ($' + Number(x.data.cost).toFixed(3) + ')');
+          loadAdResearch(x.data.id); }); });
+      $('panel').querySelectorAll('[data-ar]').forEach(function (b) { b.addEventListener('click', function () { showAdRun(b.dataset.ar); }); });
+      if (openId) showAdRun(openId); else if (d.latest) drawAdRun(d.latest);
+    });
+  }
+  function showAdRun(id) { api('GET', '/api/ad-research/' + id).then(function (r) { if (r.status !== 200) { toast(r.data.error); return; } drawAdRun(r.data); }); }
+  function drawAdRun(x) {
+    var box = $('ar-out'); if (!box) return;
+    var tag = function (a) { return (a.client ? ' <span class="pill p-info">client</span>' : '') + (a.competitor ? ' <span class="pill p-warn">competitor</span>' : '') + (a.new ? ' <span class="pill p-good">new</span>' : ''); };
+    var html = '<div class="card"><div class="card-h"><h3>Advertisers</h3><span class="small muted">' + esc(x.location) + ' · ' + esc(when(x.at)) + ' · ads on ' + x.withAds + ' of ' + x.keywords.length + ' keywords, Shopping on ' + x.withShopping + '</span></div><div class="card-b">' +
+      (x.advertisers.length ? '<div class="tw"><table><thead><tr><th>Advertiser</th><th class="num">Keywords</th><th class="num">Share</th><th class="num">At the top</th><th class="num">Avg ad position</th><th>Example ad</th></tr></thead><tbody>' +
+        x.advertisers.map(function (a) { return '<tr><td>' + esc(a.domain) + tag(a) + '</td><td class="num">' + a.keywords + '</td><td class="num">' + a.share + '%</td><td class="num">' + a.top + '</td><td class="num">' + a.avgRank +
+          '</td><td class="small"><b>' + esc(a.title) + '</b><br><span class="muted">' + esc(a.description) + '</span></td></tr>'; }).join('') + '</tbody></table></div>'
+        : '<p class="muted">No text ads showed for these keywords in this location.</p>') + '</div></div>';
+    if (x.sellers.length) html += '<div class="card"><div class="card-h"><h3>Shopping sellers</h3></div><div class="card-b"><table><thead><tr><th>Seller</th><th class="num">Keywords</th><th class="num">Products</th><th>Prices seen</th></tr></thead><tbody>' +
+      x.sellers.map(function (s) { return '<tr><td>' + esc(s.seller) + '</td><td class="num">' + s.keywords + '</td><td class="num">' + s.products + '</td><td class="small">' + esc(s.prices.join(', ')) + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+    html += '<div class="card"><div class="card-h"><h3>By keyword</h3></div><div class="card-b">' + x.keywords.map(function (k) {
+      return '<details class="small"><summary><b>' + esc(k.keyword) + '</b> · ' + k.ads.length + ' ad' + (k.ads.length === 1 ? '' : 's') + (k.shopping.length ? ' · ' + k.shopping.length + ' products' : '') + '</summary>' +
+        k.ads.map(function (a) { return '<div class="fix"><span class="pill">' + (a.where === 'top' ? 'Top' : 'Bottom') + ' ' + a.rank + '</span> <b>' + esc(a.title) + '</b> <span class="mono muted">' + esc(a.domain) + '</span><p>' + esc(a.description) + '</p></div>'; }).join('') +
+        (k.shopping.length ? '<ul>' + k.shopping.map(function (p) { return '<li>' + esc(p.title) + ' · ' + esc(p.seller) + (p.price ? ' · ' + esc(p.price) : '') + '</li>'; }).join('') + '</ul>' : '') +
+        (k.ads.length || k.shopping.length ? '' : '<p class="muted">No ads.</p>') + '</details>'; }).join('') + '</div></div>';
+    box.innerHTML = html;
+  }
   // Batch analysis: metrics for up to 2,000 domains or page URLs at once, kept per client, downloadable as CSV.
   function loadBatch(openId) {
     var clientId = route.client;
