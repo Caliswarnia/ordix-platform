@@ -1,0 +1,19 @@
+{
+  "timeZone": "Etc/UTC",
+  "runtimeVersion": "V8",
+  "exceptionLogging": "STACKDRIVER",
+  "urlFetchWhitelist": ["https://app.ordixit.com/"],
+  "oauthScopes": ["https://www.googleapis.com/auth/script.external_request"],
+  "dataStudio": {
+    "name": "Ordix",
+    "company": "Ordix",
+    "companyUrl": "https://app.ordixit.com",
+    "logoUrl": "https://app.ordixit.com/favicon.svg",
+    "addonUrl": "https://app.ordixit.com",
+    "supportUrl": "https://app.ordixit.com",
+    "description": "SEO, search, traffic, site health and review data from Ordix, read with an Ordix API key.",
+    "authType": ["KEY"],
+    "feeType": ["FREE"],
+    "sources": []
+  }
+}

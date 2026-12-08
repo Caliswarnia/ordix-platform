@@ -2617,6 +2617,7 @@
       if (r.status !== 200) return shell('<div class="empty"><b>' + esc((r.data || {}).error) + '</b></div>');
       var d = r.data, base = location.origin, when = function (t) { return t ? new Date(t).toLocaleDateString() : '—'; };
       var html = '<div class="page-head"><div><h1>API and MCP</h1><p>Read-only keys for your own scripts, dashboards and AI assistants. A key sees exactly what you see and can’t change anything.</p></div></div>';
+      html += '<div class="card"><div class="card-h"><h3>Looker Studio</h3></div><div class="card-b"><p class="small">Build dashboards from Ordix data: open your agency’s Ordix connector link in Looker Studio, paste a key, then choose a client and a dataset (Search Console, tracked keywords, site health, GA4 channels and AI visits, web analytics, Google reviews). The agency sets the connector up once; the steps are in <span class="mono">connectors/looker-studio/README.md</span>.</p></div></div>';
       if (fresh) html += '<div class="card"><div class="card-h"><h3>Your new key</h3></div><div class="card-b"><p class="small">Copy it now. Ordix stores only a fingerprint, so it won’t be shown again.</p>' +
         '<pre class="draft mono" id="ak-new"></pre><button class="btn btn-s" id="ak-copy">Copy key</button></div></div>';
       html += '<div class="card"><div class="card-h"><h3>Keys</h3></div>' + (d.keys.length ? '<div class="tw"><table><thead><tr><th>Name</th>' + (d.owner ? '<th>Person</th>' : '') +
