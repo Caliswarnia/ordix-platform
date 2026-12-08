@@ -71,10 +71,10 @@ before(async () => {
   // History: two days of rank checks, two map scans, one new high-severity site issue.
   psql(cfg, `INSERT INTO tracked_keywords (id, agency_id, client_id, keyword, added_by) SELECT k.id, c.agency_id, c.id, k.kw, 't' FROM clients c,
       (VALUES ('00000000-0000-0000-0000-000000000001'::uuid, 'temp agency'), ('00000000-0000-0000-0000-000000000002'::uuid, 'forklift jobs'), ('00000000-0000-0000-0000-000000000003'::uuid, 'steady one')) k(id, kw) WHERE c.id = '${echelon}';
-    INSERT INTO keyword_ranks (tracked_id, checked_on, position, ai_cited) VALUES
-      ('00000000-0000-0000-0000-000000000001', current_date - 1, 12, false), ('00000000-0000-0000-0000-000000000001', current_date, 8, true),
-      ('00000000-0000-0000-0000-000000000002', current_date - 1, 2, null), ('00000000-0000-0000-0000-000000000002', current_date, NULL, null),
-      ('00000000-0000-0000-0000-000000000003', current_date - 1, 30, null), ('00000000-0000-0000-0000-000000000003', current_date, 31, null);
+    INSERT INTO keyword_ranks (tracked_id, checked_on, position, ai_cited, ai_mode_cited) VALUES
+      ('00000000-0000-0000-0000-000000000001', current_date - 1, 12, false, null), ('00000000-0000-0000-0000-000000000001', current_date, 8, true, true),
+      ('00000000-0000-0000-0000-000000000002', current_date - 1, 2, null, null), ('00000000-0000-0000-0000-000000000002', current_date, NULL, null, null),
+      ('00000000-0000-0000-0000-000000000003', current_date - 1, 30, null, true), ('00000000-0000-0000-0000-000000000003', current_date, 31, null, false);
     INSERT INTO local_keywords (id, agency_id, client_id, keyword, added_by) SELECT '00000000-0000-0000-0000-00000000000a', agency_id, id, 'staffing', 't' FROM clients WHERE id = '${echelon}';
     INSERT INTO local_scans (keyword_id, scanned_at, scanned_by, grid, spacing_km, points, avg_rank, found, top3) VALUES
       ('00000000-0000-0000-0000-00000000000a', now() - interval '7 days', 't', 3, 1, '[1,2,3,4,5,6,7,8,9]', 9, 9, 1),
@@ -103,12 +103,12 @@ test('helpers: which moves alert; SigV4 headers; mail off without settings', asy
 
 test('detection: each change recorded once; analysts see only their areas', async () => {
   const a = alerts();
-  assert.equal(a.detect(), 5);
+  assert.equal(a.detect(), 6, 'an AI Mode change counts only when both checks asked AI Mode');
   assert.equal(a.detect(), 0, 'never twice');
   const o = (await seo('GET', `/api/clients/${echelon}/alerts`)).data;
   const titles = o.alerts.map((x: any) => x.title).sort();
   assert.deepEqual(titles, ['Google’s AI Overview for “temp agency” now cites the site', 'Map pack for “staffing”: top 3 at 5 of 9 points (was 1), average 4 (was 9)',
-    'New site issue: Home page is noindex', '“forklift jobs” fell from #2 to not in the top 100', '“temp agency” rose from #12 to #8'].sort().filter(t => o.kinds.includes('site') || !t.startsWith('New site')));
+    'Google AI Mode for “steady one” no longer cites the site', 'New site issue: Home page is noindex', '“forklift jobs” fell from #2 to not in the top 100', '“temp agency” rose from #12 to #8'].sort().filter(t => o.kinds.includes('site') || !t.startsWith('New site')));
   assert.equal(o.mail, true); assert.equal(o.prefs, null);
   assert.throws(() => psql(cfg, `DELETE FROM alerts;`));
 });

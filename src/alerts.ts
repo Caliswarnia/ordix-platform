@@ -33,9 +33,9 @@ export function createAlerts(o: { db: DbConfig; secrets: SecretStore; mailer: Ma
 
   /** Looks at the last 3 days of rank checks, map scans and site audits, and records what changed. */
   function detect(): number {
-    const ranks = q<{ id: string; clientId: string; keyword: string; location: string; on: string; cur: number | null; prev: number | null; aiCur: boolean | null; aiPrev: boolean | null }[]>(`
+    const ranks = q<{ id: string; clientId: string; keyword: string; location: string; on: string; cur: number | null; prev: number | null; aiCur: boolean | null; aiPrev: boolean | null; modeCur: boolean | null; modePrev: boolean | null }[]>(`
       SELECT coalesce(json_agg(json_build_object('id', t.id, 'clientId', t.client_id, 'keyword', t.keyword, 'location', t.location, 'on', l.checked_on,
-        'cur', l.position, 'prev', p.position, 'aiCur', l.ai_cited, 'aiPrev', p.ai_cited)), '[]')
+        'cur', l.position, 'prev', p.position, 'aiCur', l.ai_cited, 'aiPrev', p.ai_cited, 'modeCur', l.ai_mode_cited, 'modePrev', p.ai_mode_cited)), '[]')
       FROM tracked_keywords t
       JOIN LATERAL (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id ORDER BY r.checked_on DESC LIMIT 1) l ON l.checked_on >= current_date - 2
       JOIN LATERAL (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on < l.checked_on ORDER BY r.checked_on DESC LIMIT 1) p ON true
@@ -48,6 +48,8 @@ export function createAlerts(o: { db: DbConfig; secrets: SecretStore; mailer: Ma
         title: `“${r.keyword}” ${ch.good ? 'rose' : 'fell'} from ${pos(r.prev)} to ${pos(r.cur)}`, detail: { keyword: r.keyword, location: r.location, from: r.prev, to: r.cur } });
       if (r.aiCur !== null && r.aiPrev !== null && r.aiCur !== r.aiPrev) rows.push({ clientId: r.clientId, kind: 'ai', key: `ai:${r.id}:${r.on}`, good: r.aiCur,
         title: `Google’s AI Overview for “${r.keyword}” ${r.aiCur ? 'now cites' : 'no longer cites'} the site`, detail: { keyword: r.keyword, cited: r.aiCur } });
+      if (r.modeCur !== null && r.modePrev !== null && r.modeCur !== r.modePrev) rows.push({ clientId: r.clientId, kind: 'ai', key: `aimode:${r.id}:${r.on}`, good: r.modeCur,
+        title: `Google AI Mode for “${r.keyword}” ${r.modeCur ? 'now cites' : 'no longer cites'} the site`, detail: { keyword: r.keyword, cited: r.modeCur, aiMode: true } });
     }
     const scans = q<{ id: string; clientId: string; keyword: string; avg: number | null; prevAvg: number | null; top3: number; prevTop3: number; points: number }[]>(`
       SELECT coalesce(json_agg(json_build_object('id', s.id, 'clientId', k.client_id, 'keyword', k.keyword, 'avg', s.avg_rank, 'prevAvg', p.avg_rank, 'top3', s.top3, 'prevTop3', p.top3,

@@ -125,7 +125,7 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
     if (has('search')) { try { out.search = await o.connections.seoData(clientId); } catch (e) { out.search = { error: (e as Error).message }; } }
     if (has('ads')) { try { out.ads = await o.connections.adsData(clientId); } catch (e) { out.ads = { error: (e as Error).message }; } }
     if (has('keywords')) out.keywords = q(`SELECT coalesce(json_agg(x), '[]') FROM (
-        SELECT t.keyword, t.location, t.volume, e.position AS now, s.position AS before, e.rivals, e.ai_overview AS "aiOverview", e.ai_cited AS "aiCited", e.checked_on IS NOT NULL AS checked
+        SELECT t.keyword, t.location, t.volume, e.position AS now, s.position AS before, e.rivals, e.ai_overview AS "aiOverview", e.ai_cited AS "aiCited", e.ai_mode_cited AS "aiModeCited", e.checked_on IS NOT NULL AS checked
         FROM tracked_keywords t
         LEFT JOIN LATERAL (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on <= :'e'::date ORDER BY r.checked_on DESC LIMIT 1) e ON true
         LEFT JOIN LATERAL (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on < :'s'::date ORDER BY r.checked_on DESC LIMIT 1) s ON true
@@ -194,6 +194,8 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
           doc.bars(sov.slice(0, 6).map(v => ({ label: v.domain, value: v.share, text: `${v.share}%`, own: v.client }))); }
         const ai = ks.filter((k: any) => k.aiOverview !== null && k.aiOverview !== undefined);
         if (ai.length) doc.para(`Google showed an AI Overview for ${ai.filter((k: any) => k.aiOverview).length} of ${ai.length} keywords and cited the site in ${ai.filter((k: any) => k.aiCited).length}.`);
+        const mode = ks.filter((k: any) => k.aiModeCited !== null && k.aiModeCited !== undefined);
+        if (mode.length) doc.para(`Google AI Mode cited the site for ${mode.filter((k: any) => k.aiModeCited).length} of the ${mode.length} keywords checked there.`);
         const pos = (p: number | null) => (p ? `#${p}` : '100+');
         const moved = ks.map((k: any) => ({ ...k, d: (k.before ?? 101) - (k.now ?? 101) })).sort((a: any, z: any) => Math.abs(z.d) - Math.abs(a.d) || (a.now ?? 101) - (z.now ?? 101));
         doc.table(['Keyword', 'Position', 'Before', 'Change', 'Searches/mo'], moved.slice(0, 25).map((k: any) => [k.keyword, pos(k.now), k.before === undefined ? '—' : pos(k.before),

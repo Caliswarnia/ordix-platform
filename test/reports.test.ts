@@ -54,7 +54,7 @@ before(async () => {
   await owner('POST', '/api/team', { fullName: 'Sam Patel', email: 'sam@ordix.example', template: 'seo_specialist' });
   seo = await onboard('sam@ordix.example');
   psql(cfg, `INSERT INTO tracked_keywords (id, agency_id, client_id, keyword, added_by) SELECT '00000000-0000-0000-0000-000000000001', agency_id, id, 'temp agency', 't' FROM clients WHERE id = '${echelon}';
-    INSERT INTO keyword_ranks (tracked_id, checked_on, position) VALUES ('00000000-0000-0000-0000-000000000001', current_date - 20, 12), ('00000000-0000-0000-0000-000000000001', current_date, 4);`);
+    INSERT INTO keyword_ranks (tracked_id, checked_on, position, ai_mode_cited) VALUES ('00000000-0000-0000-0000-000000000001', current_date - 20, 12, true), ('00000000-0000-0000-0000-000000000001', current_date, 4, null);`);
 });
 after(() => { server.close(); drop(); });
 
@@ -82,6 +82,7 @@ test('make: a parseable branded PDF, downloadable by viewers, emailed as an atta
   const pdf = m.attachments![0].data.toString('latin1');
   assert.ok(pdf.startsWith('%PDF-')); assert.ok(pdf.trimEnd().endsWith('%%EOF'));
   assert.match(pdf, /Echelon/); assert.match(pdf, /temp agency/); assert.match(pdf, /Keyword rankings/);
+  assert.match(pdf, /Google AI Mode cited the site for 1 of the 1 keywords/);
   // Downloads: the SEO specialist (reports view) can; the PDF bytes never come back through the overview.
   const d = await seo('GET', `/api/reports/${r.data.id}/pdf`);
   assert.equal(d.status, 200); assert.equal(d.headers.get('content-type'), 'application/pdf');
