@@ -338,7 +338,7 @@
       return can(a[0], 'view');
     });
     // Keywords (research and rank tracking) sits right after SEO.
-    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['clusters', 'Keyword clusters'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console'], ['sources', 'Traffic sources'], ['inventory', 'Content inventory']); }
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['clusters', 'Keyword clusters'], ['writing', 'Writing'], ['local', 'Local'], ['gsc', 'Search Console'], ['sources', 'Traffic sources'], ['webstats', 'Web analytics'], ['inventory', 'Content inventory']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -367,7 +367,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'clusters', 'inventory', 'sources', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -398,6 +398,7 @@
     if (route.tab === 'clusters') loadClusters();
     if (route.tab === 'inventory') loadInventory();
     if (route.tab === 'sources') loadSources();
+    if (route.tab === 'webstats') loadWeb();
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
@@ -500,6 +501,51 @@
       html += '<div class="card"><div class="card-h"><h3>All sources</h3></div><div class="card-b">' + rows(d.sources.slice(0, 50), [[function (x) { return esc(x.source) + ' / ' + esc(x.medium); }, 'Source / medium'],
         [function (x) { return num(x.sessions) + chg(x.sessions, x.sessionsPrev); }, 'Sessions'], [function (x) { return num(x.keyEvents); }, 'Key events']]) + '</div></div>';
       $('panel').innerHTML = html;
+    });
+  }
+
+  // Web analytics: Ordix's own privacy-first page-view script (no cookies) and what it counted.
+  function loadWeb() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/web-analytics').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error || 'That didn’t load') + '</b></div></div>'; return; }
+      function chg(c, p) { if (!p) return c ? ' <span class="small">new</span>' : ''; var x = Math.round((c - p) / p * 100); return x ? ' <span class="small ' + (x > 0 ? 'up' : 'down') + '">' + (x > 0 ? '+' : '') + x + '%</span>' : ''; }
+      function rows(list, cols) { return list && list.length ? '<table><thead><tr>' + cols.map(function (c) { return '<th>' + c[1] + '</th>'; }).join('') + '</tr></thead><tbody>' + list.map(function (x) {
+        return '<tr>' + cols.map(function (c) { return '<td>' + (typeof c[0] === 'function' ? c[0](x) : esc(x[c[0]])) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>' : '<p class="muted">None in the last 30 days.</p>'; }
+      var s = d.site, tag = s ? '<script defer src="' + location.origin + '/a.js" data-site="' + s.key + '"></script>' : '';
+      var btns = d.manage ? (!s ? '<button class="btn btn-p" data-wa="enable">Turn on</button>' : s.active ? '<button class="btn btn-s" data-wa="rotate">New key</button> <button class="btn btn-s" data-wa="disable">Turn off</button>' : '<button class="btn btn-p" data-wa="enable">Turn back on</button>') : '';
+      var html = '<div class="card"><div class="card-h"><h3>Tracking script</h3><div class="row">' + btns + '</div></div><div class="card-b">' +
+        (!d.domain ? '<p class="small">Add this client’s website address first; only pages on that domain are counted.</p>' : '') +
+        (!s ? '<p class="small muted">Off. ' + (d.manage ? 'Turn it on to get a one-line script for ' + esc(d.domain || 'the site') + '.' : 'Someone who can edit Site health can turn it on.') + '</p>'
+          : '<p class="small">' + (s.active ? 'On.' : 'Off: events are ignored until it’s turned back on.') + ' Paste this before &lt;/head&gt; on every page of ' + esc(d.domain || 'the site') + ':</p><pre class="code">' + esc(tag) + '</pre>' +
+            '<p class="small muted">No cookies or stored IDs. A visitor is counted once a day from a hash that changes daily, so nobody can be followed across days or sites. Bots are left out.</p>') + '</div></div>';
+      if (s) {
+        html += '<div class="tiles">' + [['Visitors (30 days)', num(d.visitors) + chg(d.visitors, d.visitorsPrev)], ['Page views', num(d.pageviews) + chg(d.pageviews, d.pageviewsPrev)],
+          ['On the site now', num(d.live)], ['From AI assistants', num((d.channels.filter(function (c) { return c.channel === 'ai'; })[0] || {}).visitors || 0)]].map(function (k) { return '<div class="card tile"><span class="k">' + k[0] + '</span><span class="v">' + k[1] + '</span></div>'; }).join('') + '</div>';
+        if (!d.firstAt) html += '<div class="card"><div class="card-b"><p class="small muted">Nothing counted yet. Once the script is on the site, visits show here within a few seconds.</p></div></div>';
+        else {
+          var mx = Math.max.apply(null, d.days.map(function (x) { return x.visitors; }).concat([1]));
+          html += '<div class="card"><div class="card-h"><h3>Visitors by day</h3></div><div class="card-b"><svg class="spark wide" viewBox="0 0 ' + Math.max(1, d.days.length) * 10 + ' 40" aria-label="Visitors by day">' + d.days.map(function (x, i) {
+            var h = Math.max(1, Math.round(x.visitors / mx * 40)); return '<rect x="' + i * 10 + '" y="' + (40 - h) + '" width="8" height="' + h + '"><title>' + esc(x.day) + ': ' + x.visitors + ' visitors, ' + x.pageviews + ' views</title></rect>'; }).join('') + '</svg></div></div>';
+          var dv = d.devices || {}, dt = (dv.mobile || 0) + (dv.tablet || 0) + (dv.desktop || 0) || 1;
+          html += '<div class="card"><div class="card-h"><h3>Channels</h3><span class="small muted">' + ['desktop', 'mobile', 'tablet'].map(function (k) { return k + ' ' + Math.round((dv[k] || 0) / dt * 100) + '%'; }).join(' · ') + '</span></div><div class="card-b">' +
+            rows(d.channels, [['channel', 'Channel'], [function (x) { return num(x.visitors) + chg(x.visitors, x.visitorsPrev); }, 'Visitors']]) + '</div></div>';
+          html += '<div class="card"><div class="card-h"><h3>Sources</h3></div><div class="card-b">' + rows(d.sources, [['source', 'Source'], ['channel', 'Channel'], [function (x) { return num(x.visitors); }, 'Visitors']]) + '</div></div>';
+          html += '<div class="card"><div class="card-h"><h3>Top pages</h3></div><div class="card-b">' + rows(d.pages, [['path', 'Page'], [function (x) { return num(x.pageviews); }, 'Views'], [function (x) { return num(x.visitors); }, 'Visitors']]) + '</div></div>';
+          if (d.campaigns.length) html += '<div class="card"><div class="card-h"><h3>Campaigns</h3></div><div class="card-b">' + rows(d.campaigns, [['campaign', 'Campaign'], ['source', 'Source'], [function (x) { return num(x.visitors); }, 'Visitors']]) + '</div></div>';
+        }
+      }
+      $('panel').innerHTML = html;
+      Array.prototype.forEach.call($('panel').querySelectorAll('[data-wa]'), function (b) {
+        b.addEventListener('click', function () {
+          var a = b.getAttribute('data-wa');
+          if (a === 'rotate' && !confirm('Give this site a new key? The old script stops counting until the site uses the new one.')) return;
+          b.disabled = true;
+          api('POST', '/api/clients/' + clientId + '/web-analytics/' + a).then(function (x) { if (x.status !== 200) toast((x.data || {}).error || 'That didn’t work'); loadWeb(); });
+        });
+      });
     });
   }
 

@@ -104,6 +104,8 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/web-analytics   Ordix's own page-view stats, last 30 days vs the 30 before   seo: view
+//   POST /api/clients/:id/web-analytics/enable|disable|rotate  the tracking script and its key   site: edit
 //   GET  /api/clients/:id/inventory       every page with clicks, flags and suggested action  seo: view
 //   POST /api/clients/:id/inventory/decide { url, action, note } what to do with a page    seo: edit
 //   GET  /api/clients/:id/clusters        past keyword groupings                            seo: view
@@ -174,13 +176,14 @@ import type { Mentions } from './mentions.ts';
 import type { Batch } from './batch.ts';
 import type { Clusters } from './clusters.ts';
 import type { Inventory } from './inventory.ts';
+import type { WebStats } from './webstats.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
 const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
 const KINDS = ['directory', 'association', 'citation_source', 'competitor_link', 'local', 'industry', 'media', 'other'];
 // Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
-const MAY_STOP = [/^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
+const MAY_STOP = [/^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
   /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
   /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/, /^\/api\/local-keywords\/[^/]+\/pause$/, /^\/api\/clients\/[^/]+\/alerts\/prefs$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -197,7 +200,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -490,6 +493,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
             str(b, 'location', 120), str(b, 'device'));
         }
+      }
+      if (parts[3] === 'web-analytics') {
+        if (method === 'GET' && parts.length === 4) return o.web.overview(m, clientId);
+        if (method === 'POST' && parts.length === 5 && ['enable', 'disable', 'rotate'].includes(parts[4])) return o.web.setup(m, clientId, parts[4] as 'enable' | 'disable' | 'rotate');
       }
       if (parts[3] === 'inventory') {
         if (method === 'GET' && parts.length === 4) return o.inventory.overview(m, clientId);

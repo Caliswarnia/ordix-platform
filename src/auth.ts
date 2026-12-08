@@ -100,7 +100,7 @@ const cookieToken = (req: IncomingMessage) => {
 };
 // Behind the deploy's Caddy proxy (TRUST_PROXY=1) the client address is the last X-Forwarded-For entry,
 // which Caddy sets itself; otherwise the header is ignored so it can't be spoofed.
-const ipOf = (req: IncomingMessage) => {
+export const ipOf = (req: IncomingMessage) => {
   const fwd = process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim() : '';
   return (fwd || String(req.socket.remoteAddress ?? '')).replace(/^::ffff:/, '');
 };

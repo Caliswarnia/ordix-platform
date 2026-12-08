@@ -6,7 +6,7 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { createAuth, AuthError } from './auth.ts';
+import { createAuth, AuthError, ipOf } from './auth.ts';
 import { createApi } from './api.ts';
 import { LocalEncryptedStore, type SecretStore } from './secrets.ts';
 import { createConnections } from './connections.ts';
@@ -39,6 +39,7 @@ import { createMentions } from './mentions.ts';
 import { createBatch } from './batch.ts';
 import { createClusters } from './clusters.ts';
 import { createInventory } from './inventory.ts';
+import { createWebStats } from './webstats.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import type { DbConfig } from './db.ts';
@@ -73,6 +74,7 @@ export interface AppOptions {
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
   socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)
+  webFlushMs?: number;                                    // how often web analytics events are written (default 5 s)
   reportsSchedule?: boolean;                              // hourly: scheduled PDF reports that are due (off in tests)
   now?: () => Date;                                       // the clock for reports (tests)
   alertsSchedule?: boolean;                               // hourly alert checks and email digests (off in tests)
@@ -150,6 +152,9 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 20 * 60_000).unref(); setInterval(tick, 3 * 3600_000).unref();
   }
   const alerts = createAlerts({ db: o.db, secrets: o.secrets, mailer: o.mailer ?? createSesMailer(null), fetchFn: o.marketFetch, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const web = createWebStats({ db: o.db, now: o.now });
+  const webJs = web.script(o.publicUrl ?? 'http://127.0.0.1:8800');
+  setInterval(() => { try { web.flush(); } catch (e) { console.error(e); } }, o.webFlushMs ?? 5000).unref();
   const inventory = createInventory({ db: o.db, connections, now: o.now });
   const clusters = createClusters({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const batch = createBatch({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
@@ -164,7 +169,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { reports.runDue().catch(e => console.error(e)); };
     setTimeout(tick, 15 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -195,6 +200,17 @@ export function createAppServer(o: AppOptions): Server {
         const html = studio.page(pg[1]);
         if (html === null) return send(404, { error: 'Not found' });
         res.writeHead(200, PAGE_HEADERS); res.end(html); return;
+      }
+      // Web analytics: the script client sites load, and the page-view collector (public, cross-site, no cookies).
+      if (path === '/a.js' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'public, max-age=3600', 'cross-origin-resource-policy': 'cross-origin', 'access-control-allow-origin': '*' });
+        res.end(webJs); return;
+      }
+      if (path === '/a/e' && (req.method === 'POST' || req.method === 'OPTIONS')) {
+        if (req.method === 'POST') { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 3000) break; }
+          web.collect(raw, ipOf(req), String(req.headers['user-agent'] ?? '').slice(0, 400)); }
+        res.writeHead(202, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type', 'cache-control': 'no-store' });
+        res.end(); return;
       }
       // Stripe's webhook (signed; no session).
       if (path === '/stripe/webhook' && req.method === 'POST') {
