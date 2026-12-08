@@ -1,0 +1,100 @@
+// LinkedIn company pages (Community Management API): OAuth 2.0 (authorization code), the pages the member
+// administers, image upload and posting as the page. Access tokens last 60 days; LinkedIn gives refresh tokens
+// only to some apps (programmatic refresh), so without one the connection asks to be reconnected when it expires.
+//   authorize: https://www.linkedin.com/oauth/v2/authorization   token/refresh: POST https://www.linkedin.com/oauth/v2/accessToken
+//   revoke: POST https://www.linkedin.com/oauth/v2/revoke
+//   pages: GET /rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED, names: GET /rest/organizations/{id}
+//   image: POST /rest/images?action=initializeUpload { initializeUploadRequest: { owner } }, then PUT the bytes to uploadUrl
+//   post: POST /rest/posts (201; the post URN comes back in the x-restli-id header)
+// Every /rest call sends Linkedin-Version (YYYYMM; LINKEDIN_API_VERSION, default below) and X-Restli-Protocol-Version 2.0.0.
+
+export class LinkedInError extends Error {
+  status: number; reconnect: boolean;
+  constructor(status: number, message: string, reconnect = false) { super(message); this.status = status; this.reconnect = reconnect; }
+}
+export interface LinkedInApp { clientId: string; clientSecret: string; redirectUri: string }
+export const LINKEDIN_SCOPES = ['w_organization_social', 'rw_organization_admin'];
+export const LINKEDIN_VERSION = '202611';
+export const LINKEDIN_LIMIT = 3000;
+
+export function linkedInAuthUrl(app: LinkedInApp, state: string): string {
+  const p = new URLSearchParams({ response_type: 'code', client_id: app.clientId, redirect_uri: app.redirectUri, state, scope: LINKEDIN_SCOPES.join(' ') });
+  return `https://www.linkedin.com/oauth/v2/authorization?${p}`;
+}
+
+/** LinkedIn post text is "little text": these characters must be escaped or the post is cut short or refused. */
+export function littleText(s: string): string {
+  return s.replace(/[\\|{}@[\]()<>#*_~]/g, c => `\\${c}`);
+}
+
+export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN_VERSION) {
+  async function call(method: string, url: string, init: { token?: string; form?: Record<string, string>; json?: unknown; bytes?: Buffer }) {
+    const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'Ordix' };
+    let body: string | Buffer | undefined;
+    if (init.token) headers.authorization = `Bearer ${init.token}`;
+    if (url.startsWith('https://api.linkedin.com/rest/')) { headers['linkedin-version'] = version; headers['x-restli-protocol-version'] = '2.0.0'; }
+    if (init.form) { headers['content-type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(init.form).toString(); }
+    if (init.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.json); }
+    if (init.bytes) { headers['content-type'] = 'application/octet-stream'; body = init.bytes; }
+    let r: Response;
+    try { r = await fetchFn(url, { method, headers, body, redirect: 'error' }); }
+    catch { throw new LinkedInError(502, 'Ordix couldn’t reach LinkedIn. Try again.'); }
+    const data: any = await r.json().catch(() => ({}));
+    if (r.ok) return { data, headers: r.headers };
+    const detail = String(data?.message ?? data?.error_description ?? data?.error ?? '').slice(0, 200);
+    if (r.status === 401 || data?.error === 'invalid_grant') throw new LinkedInError(401, 'LinkedIn sign-in expired or was revoked. Reconnect LinkedIn.', true);
+    if (r.status === 403) throw new LinkedInError(403, `LinkedIn refused${detail ? `: ${detail}` : ''}. The person who connected must be an admin of the page.`);
+    if (r.status === 429) throw new LinkedInError(429, 'LinkedIn asked Ordix to slow down. Try again later.');
+    throw new LinkedInError(r.status >= 500 ? 502 : 400, `LinkedIn couldn’t do that (${r.status}${detail ? `: ${detail}` : ''}).`);
+  }
+  const tokens = (d: any) => {
+    if (!d?.access_token) throw new LinkedInError(502, 'LinkedIn didn’t return a token');
+    return { accessToken: String(d.access_token), expiresIn: Number(d.expires_in) || 5184000,
+      refreshToken: d.refresh_token ? String(d.refresh_token) : null, refreshExpiresIn: Number(d.refresh_token_expires_in) || null,
+      scopes: String(d.scope ?? '').split(/[\s,]+/).filter(Boolean) };
+  };
+  const orgId = (urn: unknown) => { const m = /^urn:li:organization:(\d+)$/.exec(String(urn ?? '')); return m ? m[1] : null; };
+
+  /** Pages (organizations) the member administers, with their names. */
+  async function pages(token: string): Promise<{ id: string; label: string }[]> {
+    const { data } = await call('GET', 'https://api.linkedin.com/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&count=100', { token });
+    const ids = [...new Set((data?.elements ?? []).map((e: any) => orgId(e?.organization ?? e?.organizationTarget)).filter(Boolean) as string[])].slice(0, 50);
+    return Promise.all(ids.map(async id => {
+      try { const { data: o } = await call('GET', `https://api.linkedin.com/rest/organizations/${id}`, { token }); return { id, label: String(o?.localizedName ?? `LinkedIn page ${id}`).slice(0, 200) }; }
+      catch { return { id, label: `LinkedIn page ${id}` }; }
+    }));
+  }
+
+  return {
+    pages,
+    async exchangeCode(app: LinkedInApp, code: string) {
+      const t = tokens((await call('POST', 'https://www.linkedin.com/oauth/v2/accessToken', { form: { grant_type: 'authorization_code', code, redirect_uri: app.redirectUri, client_id: app.clientId, client_secret: app.clientSecret } })).data);
+      if (t.scopes.length && !t.scopes.includes('w_organization_social')) throw new LinkedInError(400, 'LinkedIn didn’t allow posting to company pages. Connect again and allow it.');
+      return t;
+    },
+    async refresh(app: LinkedInApp, refreshToken: string) {
+      return tokens((await call('POST', 'https://www.linkedin.com/oauth/v2/accessToken', { form: { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: app.clientId, client_secret: app.clientSecret } })).data);
+    },
+    async revoke(app: LinkedInApp, token: string) {
+      await call('POST', 'https://www.linkedin.com/oauth/v2/revoke', { form: { token, client_id: app.clientId, client_secret: app.clientSecret } });
+    },
+    async uploadImage(token: string, org: string, bytes: Buffer): Promise<string> {
+      const { data } = await call('POST', 'https://api.linkedin.com/rest/images?action=initializeUpload', { token, json: { initializeUploadRequest: { owner: `urn:li:organization:${org}` } } });
+      const url = String(data?.value?.uploadUrl ?? ''), image = String(data?.value?.image ?? '');
+      if (!/^https:\/\/[^/]*linkedin\.com\//.test(url) || !image.startsWith('urn:li:image:')) throw new LinkedInError(502, 'LinkedIn didn’t accept the image');
+      await call('PUT', url, { token, bytes });
+      return image;
+    },
+    async post(token: string, org: string, p: { text: string; image?: string; altText?: string }) {
+      const { headers } = await call('POST', 'https://api.linkedin.com/rest/posts', { token, json: {
+        author: `urn:li:organization:${org}`, commentary: littleText(p.text), visibility: 'PUBLIC',
+        distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] },
+        ...(p.image ? { content: { media: { id: p.image, ...(p.altText ? { altText: p.altText.slice(0, 300) } : {}) } } } : {}),
+        lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false } });
+      const id = headers.get('x-restli-id');
+      if (!id) throw new LinkedInError(502, 'LinkedIn didn’t confirm the post');
+      return { id, url: `https://www.linkedin.com/feed/update/${id}/` };
+    },
+  };
+}
+export type LinkedIn = ReturnType<typeof createLinkedIn>;

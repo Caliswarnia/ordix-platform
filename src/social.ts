@@ -1,7 +1,7 @@
-// Social posting: drafts for a client's Facebook Page, linked Instagram account and X account, published now or
+// Social posting: drafts for a client's Facebook Page, linked Instagram account, X account and LinkedIn company page, published now or
 // on a schedule (Ordix publishes due posts itself), with the agency's live-actions setting deciding whether a post
 // needs approval first. Images can be uploaded; they're served at /media/<random name> so Meta can fetch them
-// (X gets the image uploaded to it directly). X posts are limited to 280 characters (a link counts as 23).
+// (X and LinkedIn get the image uploaded to them directly). X posts are limited to 280 characters (a link counts as 23).
 //
 // Drafts are written as the member (row-level security: social edit). Scheduling, approval and publishing run
 // after the access checks with the member (or the scheduler) as the recorded actor.
@@ -12,11 +12,12 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta } from './meta.ts';
 import { XError, createX, xLength, type X } from './x.ts';
+import { LinkedInError, createLinkedIn, type LinkedIn } from './linkedin.ts';
 import type { Connections } from './connections.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Network = 'facebook' | 'instagram' | 'x';
-const NETWORKS: Network[] = ['facebook', 'instagram', 'x'];
+type Network = 'facebook' | 'instagram' | 'x' | 'linkedin';
+const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin'];
 export const X_LIMIT = 280;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
@@ -30,7 +31,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   if (/instagram_needs_image/.test(msg)) return 'Instagram posts need an image';
   if (/something_to_post/.test(msg)) return 'Write something or add an image';
   if (/link_url_check|image_url_check/.test(msg)) return 'Links and images must start with https://';
-  if (/networks_check/.test(msg)) return 'Choose Facebook, Instagram, X or a mix';
+  if (/networks_check/.test(msg)) return 'Choose Facebook, Instagram, X, LinkedIn or a mix';
   if (/message_check/.test(msg)) return 'Posts can be up to 2,200 characters';
   if (/row-level security|permission denied/.test(msg)) return 'Your role doesn’t allow this';
   if (/violates (check|not-null|foreign key|unique)/.test(msg)) return fallback;
@@ -42,9 +43,16 @@ const MEDIA_TYPES: Record<string, { ext: string; magic: number[] }> = {
 };
 export const MEDIA_NAME = /^[0-9a-f]{32}\.(jpg|png)$/;
 
-export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; mediaDir: string; publicUrl: string; now?: () => Date }) {
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; mediaDir: string; publicUrl: string; now?: () => Date }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
+  const li = o.linkedIn ?? createLinkedIn();
+  /** The client's chosen LinkedIn company page (the selected one, else the only one) on an open connection. */
+  const linkedInPage = (clientId: string) => q<{ conn: string; org: string; label: string } | null>(`
+    SELECT json_build_object('conn', c.id, 'org', p.external_id, 'label', p.label) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
+    WHERE p.client_id = :'c'::uuid AND p.kind = 'linkedin_page' AND c.status = 'connected'
+      AND (p.selected OR (SELECT count(*) FROM connection_properties y WHERE y.connection_id = c.id AND y.kind = 'linkedin_page') = 1)
+    ORDER BY p.selected DESC, c.connected_at DESC LIMIT 1;`, { c: clientId });
   /** The client's connected X account (the newest open connection). */
   const xAccount = (clientId: string) => q<{ conn: string; username: string } | null>(`
     SELECT json_build_object('conn', c.id, 'username', ltrim(p.label, '@')) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
@@ -77,13 +85,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       FROM connection_properties p JOIN connections c ON c.id = p.connection_id
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT };
+    const lp = linkedInPage(clientId);
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
     const s = (k: string, max = 2200) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
     const nets = (Array.isArray(b.networks) ? b.networks : ['facebook']).map(String).filter(n => (NETWORKS as string[]).includes(n));
-    if (!nets.length) throw new AuthError(400, 'Choose Facebook, Instagram, X or a mix');
+    if (!nets.length) throw new AuthError(400, 'Choose Facebook, Instagram, X, LinkedIn or a mix');
     const at = s('scheduled_at', 40);
     if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
     const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), link: s('link_url', 500), img: s('image_url', 500),
@@ -116,6 +125,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (n > X_LIMIT) throw new AuthError(400, `X posts can be up to ${X_LIMIT} characters (a link counts as 23); this one is ${n}`);
       if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For X, upload the image in Ordix');
     }
+    if (p.networks.includes('linkedin')) {
+      if (!linkedInPage(p.client_id)) throw new AuthError(400, 'Connect the client’s LinkedIn page first (Connected accounts)');
+      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For LinkedIn, upload the image in Ordix');
+    }
   }
   /** An image uploaded to Ordix (needed for X, which takes the image's bytes rather than an address). */
   function localMedia(url: string): Buffer | null {
@@ -130,8 +143,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   async function publish(actor: string, p: Post): Promise<Post> {
     sys(actor, p.id, `status = 'publishing'`);
     const results: Post['results'] = {};
-    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError;
-    const metaNets = p.networks.filter(n => n !== 'x');
+    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError;
+    const metaNets = p.networks.filter(n => n === 'facebook' || n === 'instagram');
     if (metaNets.length) {
       const conn = q<string | null>(`
         SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
@@ -166,6 +179,19 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         results.x = await x.post(token, acct.username, { text: xText(p), mediaIds });
       } catch (e) {
         results.x = { error: known(e) ? (e as Error).message : 'Publishing to X failed. Try again.' };
+      }
+    }
+    if (p.networks.includes('linkedin')) {
+      try {
+        const page = linkedInPage(p.client_id);
+        if (!page) throw new AuthError(409, 'The client’s LinkedIn page isn’t connected. Reconnect LinkedIn in Connected accounts.');
+        const token = await o.connections.accessToken(page.conn);
+        const img = p.image_url ? localMedia(p.image_url) : null;
+        if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in Ordix');
+        const image = img ? await li.uploadImage(token, page.org, img) : undefined;
+        results.linkedin = await li.post(token, page.org, { text: xText(p), image });
+      } catch (e) {
+        results.linkedin = { error: known(e) ? (e as Error).message : 'Publishing to LinkedIn failed. Try again.' };
       }
     }
     const ok = p.networks.filter(n => results[n]?.id).length;

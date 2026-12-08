@@ -137,7 +137,7 @@
       if (back.get('connected') && back.get('client')) {
         route = { page: 'client', client: back.get('client'), tab: 'accounts' };
         history.replaceState(null, '', '/');
-        var who = back.get('connected') === 'x' ? 'X connected. Posts from the Social tab can now go to X.' : back.get('connected') === 'meta' ?'Meta connected. Choose the ad account for this client\u2019s dashboards.' : 'Google connected. Choose the site and property for this client\u2019s dashboards.';
+        var who = back.get('connected') === 'x' ? 'X connected. Posts from the Social tab can now go to X.' : back.get('connected') === 'linkedin' ? 'LinkedIn connected. Choose the company page to post as.' : back.get('connected') === 'meta' ?'Meta connected. Choose the ad account for this client\u2019s dashboards.' : 'Google connected. Choose the site and property for this client\u2019s dashboards.';
         setTimeout(function () { toast(who); }, 200);
       }
       render();
@@ -1194,7 +1194,7 @@
   }
 
   // Connected accounts tab
-  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page' };
+  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
   function connect(provider) {
     api('POST', '/api/clients/' + route.client + '/connections/' + provider, {}).then(function (r) {
       if (r.status !== 200) return toast(r.data.error);
@@ -1208,7 +1208,7 @@
       var edit = can('accounts', 'edit');
       var list = r.status === 200 ? r.data : [];
       var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google or Meta directly; no passwords are shared. Ordix reads the data for the dashboards and only makes changes someone starts in Ordix, such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
-        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
+        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button><button class="btn btn-p" data-connect="linkedin">Connect LinkedIn</button></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
       var cards = list.map(function (c) {
         var daysLeft = c.expiresAt ? Math.floor((Date.parse(c.expiresAt) - Date.now()) / 864e5) : null;
         var st = c.status !== 'connected' ? '<span class="pill p-warn">Sign-in expired</span>'
@@ -1220,14 +1220,14 @@
             return '<label class="row small"><input type="radio" name="' + esc(c.id + k) + '" data-prop="' + esc(p.id) + '"' + (p.selected ? ' checked' : '') + (edit ? '' : ' disabled') + '> ' + esc(p.label) + '</label>';
           }).join('') + '</div>';
         }).join('') || (c.provider === 'meta' ? '<p class="muted small">This Meta account has no ad accounts or pages. Connect the account that manages them.</p>'
-          : c.provider === 'x' ? '' : '<p class="muted small">This Google account has no Search Console sites or Analytics properties. Connect the account that manages them.</p>');
+          : c.provider === 'x' ? '' : c.provider === 'linkedin' ? '<p class="muted small">This LinkedIn login isn’t an admin of any company page.</p>' : '<p class="muted small">This Google account has no Search Console sites or Analytics properties. Connect the account that manages them.</p>');
         if (c.provider === 'x') props = '<p class="muted small">Posts from the Social tab can go to this X account. X charges the app’s API credits for each post.</p>';
         var reconnect = edit && (c.status !== 'connected' || (daysLeft !== null && daysLeft < 7));
-        return '<div class="card"><div class="card-h"><h3>' + ({ meta: 'Meta', x: 'X', google: 'Google' }[c.provider] || c.provider) + (c.account ? ' \u00b7 ' + esc(c.account) : '') + '</h3><div class="row">' + st +
+        return '<div class="card"><div class="card-h"><h3>' + ({ meta: 'Meta', x: 'X', google: 'Google', linkedin: 'LinkedIn' }[c.provider] || c.provider) + (c.account ? ' \u00b7 ' + esc(c.account) : '') + '</h3><div class="row">' + st +
           (reconnect ? '<button class="btn btn-s btn-p" data-connect="' + esc(c.provider) + '">Reconnect</button>' : '') +
           (edit ? '<button class="btn btn-s" data-disc="' + esc(c.id) + '">Disconnect</button>' : '') + '</div></div><div class="card-b">' + props +
           '<p class="muted small">Connected by ' + esc(c.connectedBy) + ' \u00b7 ' + esc(when(c.connectedAt)) + (c.agencyApp ? ' \u00b7 using your agency\u2019s own app' : '') +
-          (c.expiresAt ? ' \u00b7 Meta asks for a fresh sign-in every 60 days; this one lasts until ' + esc(new Date(c.expiresAt).toLocaleDateString([], { month: 'short', day: 'numeric' })) : '') + '</p></div></div>';
+          (c.expiresAt ? ' \u00b7 ' + (c.provider === 'linkedin' ? 'LinkedIn' : 'Meta') + ' asks for a fresh sign-in every 60 days; this one lasts until ' + esc(new Date(c.expiresAt).toLocaleDateString([], { month: 'short', day: 'numeric' })) : '') + '</p></div></div>';
       }).join('');
       $('panel').innerHTML = head + cards + '<div id="cms-card"></div><div id="repo-card"></div>';
       loadCms(clientId, edit);
@@ -1948,7 +1948,7 @@
     if ($('cal-next')) $('cal-next').addEventListener('click', function () { nav(1); });
     var open = function (p) { composer = { clientId: clientId, p: p }; renderComposer(d); };
     if ($('ps-new')) $('ps-new').addEventListener('click', function () {
-      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || !d.xAccount ? ['facebook'] : ['x'], message: '', link_url: '', image_url: '', scheduled_at: '' });
+      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage) ? ['facebook'] : d.xAccount ? ['x'] : ['linkedin'], message: '', link_url: '', image_url: '', scheduled_at: '' });
     });
     $('posts').querySelectorAll('[data-post]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.post; });
@@ -1971,10 +1971,11 @@
       '<form id="pc" class="card-b" novalidate>' +
       (d.pages.length ? '<div class="field"><label for="pc-page">Post as</label><select id="pc-page"><option value="">Choose a Page</option>' + d.pages.map(function (x) {
         return '<option value="' + esc(x.id) + '"' + (x.id === p.page_id ? ' selected' : '') + '>' + esc(x.label) + '</option>'; }).join('') + '</select></div>'
-        : d.xAccount ? '' : '<p class="err">Connect the client’s Meta or X account in Connected accounts first.</p>') +
+        : d.xAccount || d.linkedInPage ? '' : '<p class="err">Connect the client’s Meta, X or LinkedIn account in Connected accounts first.</p>') +
       '<fieldset class="field nets"><legend class="small"><b>Where</b></legend><label class="row small"><input type="checkbox" id="pc-fb"' + (has('facebook') ? ' checked' : '') + '> Facebook Page</label>' +
       '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label>' +
-      '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label></fieldset>' +
+      '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label></fieldset>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
@@ -2007,13 +2008,13 @@
     });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
-      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x'].filter(Boolean);
+      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin'].filter(Boolean);
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim();
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }
     function save() {
       collect();
-      if (!p.networks.length) { $('pc-err').textContent = 'Choose Facebook, Instagram, X or a mix'; return Promise.resolve(null); }
+      if (!p.networks.length) { $('pc-err').textContent = 'Choose Facebook, Instagram, X, LinkedIn or a mix'; return Promise.resolve(null); }
       return api('POST', '/api/clients/' + composer.clientId + '/posts', p).then(function (r) {
         if (r.status !== 200) { $('pc-err').textContent = r.data.error; return null; }
         p.id = r.data.id; return r.data;
@@ -2316,7 +2317,7 @@
           '<div class="field"><label for="sg-k">What</label><select id="sg-k">' + kinds.map(function (k) { return '<option value="' + k[0] + '">' + k[1] + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label for="sg-l">Link (call to action)</label><input id="sg-l" placeholder="https://"></div>' +
           '<div class="field full"><label for="sg-b">Brief</label><textarea id="sg-b" rows="4" placeholder="Who it’s for, the offer, the tone, anything it must say"></textarea></div>' +
-          '<div class="field full" id="sg-nets"><label>Networks</label><label class="small"><input type="checkbox" value="facebook" checked> Facebook</label> <label class="small"><input type="checkbox" value="instagram"> Instagram</label> <label class="small"><input type="checkbox" value="x"> X</label></div>' +
+          '<div class="field full" id="sg-nets"><label>Networks</label><label class="small"><input type="checkbox" value="facebook" checked> Facebook</label> <label class="small"><input type="checkbox" value="instagram"> Instagram</label> <label class="small"><input type="checkbox" value="x"> X</label> <label class="small"><input type="checkbox" value="linkedin"> LinkedIn</label></div>' +
           '<div class="full"><p class="small muted">The AI doesn’t invent prices, phone numbers or reviews: it leaves [placeholders] to fill in. Read every draft before using it.</p><p class="err" id="sg-err"></p><button class="btn btn-p" type="submit">Write it</button></div></form></div></div>';
       }
       var pages = d.drafts.filter(function (x) { return x.kind !== 'social_post'; }), posts = d.drafts.filter(function (x) { return x.kind === 'social_post'; });

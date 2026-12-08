@@ -1,0 +1,214 @@
+// LinkedIn company pages (047) against a simulated LinkedIn API: connecting (authorization code), the pages the
+// person administers as choices, posting text (escaped as "little text") with a link and an uploaded image as the
+// chosen page, the version headers, a lapsed 60-day token asking for a reconnect when there's no refresh token,
+// refreshing when there is one, a login with no pages refused, and disconnecting revoking the token.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAppServer } from '../src/server.ts';
+import { LocalEncryptedStore } from '../src/secrets.ts';
+import { createAgency } from '../src/access.ts';
+import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
+import { createLinkedIn, littleText } from '../src/linkedin.ts';
+import { query } from '../src/db.ts';
+import { freshDb, psql } from './helpers.ts';
+
+const { cfg, drop } = freshDb('linkedin');
+const APP = { clientId: 'ordix-li-client', clientSecret: 'ordix-li-secret' };
+const access = new Set<string>();
+let n = 0;
+const calls: { method: string; url: string; path: string; body: any; headers: Headers }[] = [];
+const fakeLi = (async (url: string | URL | Request, init?: RequestInit) => {
+  const u = new URL(String(url)), method = init?.method ?? 'GET', headers = new Headers(init?.headers as HeadersInit);
+  const ct = headers.get('content-type') ?? '';
+  const body = !init?.body ? undefined : ct.includes('json') ? JSON.parse(String(init.body)) : ct.includes('octet') ? init.body : Object.fromEntries(new URLSearchParams(String(init.body)));
+  calls.push({ method, url: String(url), path: u.pathname, body, headers });
+  const json = (status: number, data: unknown, h: Record<string, string> = {}) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...h } });
+  if (u.pathname === '/oauth/v2/accessToken') {
+    if (body.client_id !== APP.clientId || body.client_secret !== APP.clientSecret) return json(401, { error: 'invalid_client' });
+    if (body.grant_type === 'authorization_code') {
+      if (body.redirect_uri !== 'https://app.ordixit.com/oauth/linkedin/callback') return json(400, { error: 'invalid_request' });
+      const tok = `access-${++n}`; access.add(tok);
+      if (body.code === 'good') return json(200, { access_token: tok, expires_in: 5184000, scope: 'rw_organization_admin,w_organization_social' });
+      if (body.code === 'short') return json(200, { access_token: tok, expires_in: 300, scope: 'rw_organization_admin,w_organization_social' });
+      if (body.code === 'refreshable') return json(200, { access_token: tok, expires_in: 300, refresh_token: 'li-refresh-1', refresh_token_expires_in: 31536000, scope: 'rw_organization_admin,w_organization_social' });
+      if (body.code === 'nopages') { access.delete(tok); access.add('access-nopages'); return json(200, { access_token: 'access-nopages', expires_in: 5184000, scope: 'rw_organization_admin,w_organization_social' }); }
+      return json(400, { error: 'invalid_grant' });
+    }
+    if (body.grant_type === 'refresh_token') {
+      if (body.refresh_token !== 'li-refresh-1') return json(400, { error: 'invalid_grant' });
+      const tok = `access-${++n}`; access.add(tok);
+      return json(200, { access_token: tok, expires_in: 5184000, refresh_token: 'li-refresh-1', refresh_token_expires_in: 31000000 });
+    }
+  }
+  if (u.pathname === '/oauth/v2/revoke') return new Response('', { status: 200 });
+  const bearer = (headers.get('authorization') ?? '').replace(/^Bearer /, '');
+  if (!access.has(bearer)) return json(401, { status: 401, message: 'Invalid access token' });
+  if (u.hostname === 'api.linkedin.com' && (headers.get('linkedin-version') !== '202611' || headers.get('x-restli-protocol-version') !== '2.0.0')) return json(426, { message: 'version header missing' });
+  if (u.pathname === '/rest/organizationAcls') {
+    if (bearer === 'access-nopages') return json(200, { elements: [], paging: { count: 100, start: 0 } });
+    return u.searchParams.get('q') === 'roleAssignee' && u.searchParams.get('role') === 'ADMINISTRATOR' && u.searchParams.get('state') === 'APPROVED'
+      ? json(200, { elements: [{ role: 'ADMINISTRATOR', roleAssignee: 'urn:li:person:abc', state: 'APPROVED', organization: 'urn:li:organization:111' },
+          { role: 'ADMINISTRATOR', roleAssignee: 'urn:li:person:abc', state: 'APPROVED', organizationTarget: 'urn:li:organization:222' }] }) : json(400, {});
+  }
+  if (u.pathname === '/rest/organizations/111') return json(200, { id: 111, localizedName: 'Echelon Staffing Solutions' });
+  if (u.pathname === '/rest/organizations/222') return json(200, { id: 222, localizedName: 'Echelon Careers' });
+  if (u.pathname === '/rest/images' && u.searchParams.get('action') === 'initializeUpload')
+    return json(200, { value: { uploadUrlExpiresAt: Date.now() + 3600e3, uploadUrl: 'https://www.linkedin.com/dms-uploads/abc123/uploadedImage/0', image: 'urn:li:image:C4E10AQF' } });
+  if (u.pathname === '/dms-uploads/abc123/uploadedImage/0' && method === 'PUT') return new Response('', { status: 201 });
+  if (u.pathname === '/rest/posts' && method === 'POST') return new Response('', { status: 201, headers: { 'x-restli-id': `urn:li:share:${7000 + calls.length}` } });
+  return json(404, {});
+}) as typeof fetch;
+
+function client(base: () => string) {
+  let cookie = '';
+  return async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(base() + path, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'ordix', cookie }, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, data: (r.headers.get('content-type') ?? '').includes('json') ? await r.json() as any : await r.text() };
+  };
+}
+
+const personId = (email: string) => query<string>(cfg, `SELECT to_json(id) FROM people WHERE email = '${email}';`);
+let base = '';
+async function onboard(email: string) {
+  const temp = issueTemporaryPassword(cfg, personId(email), { resetMfa: false }, 't').temporaryPassword;
+  const call = client(() => base);
+  const r = await call('POST', '/auth/sign-in', { email, password: temp });
+  psql(cfg, `UPDATE person_sign_in SET last_totp_step = NULL WHERE person_id = '${personId(email)}';`);
+  await call('POST', '/auth/verify', { challenge: r.data.challenge, code: totp(fromBase32(r.data.secret), Math.floor(Date.now() / 30000)) });
+  await call('POST', '/auth/password', { current: temp, next: `${email}-passphrase` });
+  return call;
+}
+const secrets = new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'c'.repeat(64));
+const mediaDir = mkdtempSync(join(tmpdir(), 'ordix-media-'));
+const servers: Server[] = [];
+async function startServer() {
+  const s = createAppServer({ db: cfg, secrets, mediaDir, linkedIn: createLinkedIn(fakeLi), linkedInApp: APP, publicUrl: 'https://app.ordixit.com' });
+  await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
+  servers.push(s);
+  base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+}
+const PNG = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
+let owner: ReturnType<typeof client>, other: ReturnType<typeof client>;
+let echelon = '';
+const connection = () => query<{ id: string; status: string; account: string; ref: string | null; expires: string | null }>(cfg,
+  `SELECT json_build_object('id', id, 'status', status, 'account', account_email, 'ref', token_ref, 'expires', token_expires_at) FROM connections WHERE provider = 'linkedin' AND status <> 'disconnected' ORDER BY connected_at DESC LIMIT 1;`);
+async function connect(code: string) {
+  const start = await owner('POST', `/api/clients/${echelon}/connections/linkedin`, {});
+  assert.equal(start.status, 200, JSON.stringify(start.data));
+  return owner('POST', '/oauth/linkedin/finish', { query: `?state=${new URL(start.data.url).searchParams.get('state')}&code=${code}` });
+}
+async function post(message: string, extra: Record<string, unknown> = {}) {
+  const d = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin'], message, ...extra });
+  assert.equal(d.status, 200, JSON.stringify(d.data));
+  return owner('POST', `/api/posts/${d.data.id}/submit`, {});
+}
+
+before(async () => {
+  createAgency(cfg, { name: 'Ordix', slug: 'ordix', ownerEmail: 'owner@ordix.example', ownerName: 'Pat Owner' }, 't');
+  createAgency(cfg, { name: 'Copperline Marketing', slug: 'copperline', ownerEmail: 'kim@copperline.example', ownerName: 'Kim Lee' }, 't');
+  await startServer();
+  owner = await onboard('owner@ordix.example');
+  other = await onboard('kim@copperline.example');
+  echelon = (await owner('POST', '/api/clients', { name: 'Echelon Staffing Solutions', domain: 'echelonstaffingsolutions.com' })).data.id;
+});
+after(() => { for (const s of servers) s.close(); drop(); });
+
+test('little text: LinkedIn’s reserved characters are escaped', () => {
+  assert.equal(littleText('Hiring (Columbus) #jobs @Echelon_x [now] *new* ~ <a> | {b} \\'), 'Hiring \\(Columbus\\) \\#jobs \\@Echelon\\_x \\[now\\] \\*new\\* \\~ \\<a\\> \\| \\{b\\} \\\\');
+});
+
+test('connecting LinkedIn: authorization code, the pages the person administers become choices', async () => {
+  assert.equal((await other('POST', `/api/clients/${echelon}/connections/linkedin`, {})).status, 403);
+  const start = await owner('POST', `/api/clients/${echelon}/connections/linkedin`, {});
+  const u = new URL(start.data.url);
+  assert.equal(u.origin + u.pathname, 'https://www.linkedin.com/oauth/v2/authorization');
+  assert.equal(u.searchParams.get('redirect_uri'), 'https://app.ordixit.com/oauth/linkedin/callback');
+  assert.deepEqual(u.searchParams.get('scope')!.split(' ').sort(), ['rw_organization_admin', 'w_organization_social']);
+  const nop = await connect('nopages');
+  assert.equal(nop.status, 400); assert.match(nop.data.error, /isn’t an admin of any company page/);
+  const fin = await connect('good');
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  const lc = (await owner('GET', `/api/clients/${echelon}/connections`)).data.find((c: any) => c.provider === 'linkedin');
+  assert.equal(lc.account, 'LinkedIn: Echelon Careers, Echelon Staffing Solutions');
+  assert.deepEqual(lc.properties.map((p: any) => [p.kind, p.label, p.selected]), [['linkedin_page', 'Echelon Careers', false], ['linkedin_page', 'Echelon Staffing Solutions', false]]);
+  assert.ok(lc.expiresAt, 'the 60-day expiry is shown');
+  assert.equal((await owner('GET', `/api/clients/${echelon}/posts`)).data.linkedInPage, null, 'two pages: one must be chosen');
+  const r = await post('Hi');
+  assert.match(r.data.error, /Connect the client’s LinkedIn page first/);
+  const pick = lc.properties.find((p: any) => p.label === 'Echelon Staffing Solutions');
+  assert.equal((await owner('POST', `/api/properties/${pick.id}/select`, {})).status, 200);
+  assert.equal((await owner('GET', `/api/clients/${echelon}/posts`)).data.linkedInPage, 'Echelon Staffing Solutions');
+  const audit = query<string>(cfg, `SELECT to_json(coalesce(string_agg(coalesce(after::text, '') || coalesce(before::text, ''), ''), '')) FROM audit_log;`);
+  assert.ok(!/access-\d/.test(audit), 'tokens never reach the audit log');
+});
+
+test('posting to LinkedIn as the chosen page: escaped text with the link, an uploaded image, version headers', async () => {
+  const up = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'jobs.png' });
+  const ext = await post('Hiring', { image_url: 'https://cdn.example/x.png' });
+  assert.match(ext.data.error, /For LinkedIn, upload the image in Ordix/);
+  calls.length = 0;
+  const r = await post('Hiring forklift operators (Columbus) #jobs', { link_url: 'https://echelonstaffingsolutions.com/jobs/', image_url: up.data.url });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.match(r.data.post.results.linkedin.url, /^https:\/\/www\.linkedin\.com\/feed\/update\/urn:li:share:\d+\/$/);
+  const init = calls.find(c => c.path === '/rest/images')!;
+  assert.deepEqual(init.body, { initializeUploadRequest: { owner: 'urn:li:organization:111' } });
+  const put = calls.find(c => c.method === 'PUT')!;
+  assert.deepEqual(Buffer.from(put.body), readFileSync(join(mediaDir, up.data.url.split('/').pop())));
+  assert.match(put.headers.get('authorization')!, /^Bearer access-/);
+  const p = calls.find(c => c.path === '/rest/posts')!;
+  assert.equal(p.headers.get('linkedin-version'), '202611'); assert.equal(p.headers.get('x-restli-protocol-version'), '2.0.0');
+  assert.deepEqual(p.body, { author: 'urn:li:organization:111', commentary: 'Hiring forklift operators \\(Columbus\\) \\#jobs\n\nhttps://echelonstaffingsolutions.com/jobs/', visibility: 'PUBLIC',
+    distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] }, content: { media: { id: 'urn:li:image:C4E10AQF' } },
+    lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false });
+  // Several networks at once: LinkedIn goes out even when another network isn't ready.
+  const multi = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin', 'x'], message: 'Both' });
+  assert.match((await owner('POST', `/api/posts/${multi.data.id}/submit`, {})).data.error, /Connect the client’s X account first/);
+});
+
+test('scheduled LinkedIn posts go out when due', async () => {
+  const d = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin'], message: 'Scheduled', scheduled_at: new Date(Date.now() + 3600e3).toISOString() });
+  assert.equal((await owner('POST', `/api/posts/${d.data.id}/submit`, {})).data.post.status, 'scheduled');
+  psql(cfg, `ALTER TABLE social_posts DISABLE TRIGGER USER; UPDATE social_posts SET scheduled_at = now() - interval '1 minute' WHERE id = '${d.data.id}'; ALTER TABLE social_posts ENABLE TRIGGER USER;`);
+  const { createSocial } = await import('../src/social.ts');
+  const { createConnections } = await import('../src/connections.ts');
+  const li = createLinkedIn(fakeLi);
+  const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, linkedIn: li, linkedInApp: APP, publicUrl: 'https://app.ordixit.com' });
+  const social = createSocial({ db: cfg, connections: conns, meta: {} as any, linkedIn: li, mediaDir, publicUrl: 'https://app.ordixit.com' });
+  assert.equal(await social.runDue(), 1);
+  assert.equal(query<string>(cfg, `SELECT to_json(status) FROM social_posts WHERE id = '${d.data.id}';`), 'published');
+});
+
+test('a lapsed 60-day token without a refresh token asks for a reconnect; with one, it refreshes', async () => {
+  assert.equal((await connect('short')).status, 200);
+  await startServer();                                     // no tokens in memory
+  const r = await post('After expiry');
+  assert.equal(r.data.post.status, 'failed');
+  assert.match(r.data.post.results.linkedin.error, /Reconnect LinkedIn/);
+  assert.equal(connection().status, 'needs_reconnect');
+  assert.equal((await connect('refreshable')).status, 200);
+  await startServer();
+  const before1 = connection();
+  const r2 = await post('Refreshed');
+  assert.equal(r2.data.post.status, 'published', JSON.stringify(r2.data.post.results));
+  const after1 = connection();
+  assert.ok(calls.some(c => c.path === '/oauth/v2/accessToken' && c.body.grant_type === 'refresh_token'));
+  assert.notEqual(after1.ref, before1.ref); assert.ok(Date.parse(after1.expires!) > Date.now() + 50 * 864e5, 'the new expiry is recorded');
+  assert.equal(JSON.parse(secrets.get(after1.ref!)).refreshToken, 'li-refresh-1');
+});
+
+test('disconnecting revokes the LinkedIn token', async () => {
+  calls.length = 0;
+  const c = connection();
+  const tok = JSON.parse(secrets.get(c.ref!)).accessToken;
+  assert.equal((await owner('POST', `/api/connections/${c.id}/disconnect`, {})).status, 200);
+  const rv = calls.find(x => x.path === '/oauth/v2/revoke');
+  assert.deepEqual(rv?.body, { token: tok, client_id: APP.clientId, client_secret: APP.clientSecret });
+  assert.equal(connection(), null);
+});

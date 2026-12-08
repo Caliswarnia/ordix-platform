@@ -227,8 +227,8 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
     const brief = b.brief.trim();
     if (brief.length < 10) throw new AuthError(400, 'Describe what you want in a sentence or two');
     if (b.linkUrl && !/^https:\/\/\S+$/.test(b.linkUrl)) throw new AuthError(400, 'Links must start with https://');
-    const networks = [...new Set(b.networks.filter(n => ['facebook', 'instagram', 'x'].includes(n)))];
-    if (kind === 'social_post' && !networks.length) throw new AuthError(400, 'Choose Facebook, Instagram, X or a mix');
+    const networks = [...new Set(b.networks.filter(n => ['facebook', 'instagram', 'x', 'linkedin'].includes(n)))];
+    if (kind === 'social_post' && !networks.length) throw new AuthError(400, 'Choose Facebook, Instagram, X, LinkedIn or a mix');
     const who = aiFor(clientId);
     limit(clientId);
     const about = facts(m, clientId);
