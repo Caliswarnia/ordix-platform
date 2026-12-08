@@ -134,6 +134,7 @@
 //   GET  /api/clients/:id/ad-research     Google ads and Shopping research runs, the latest in full   competitors: view
 //   POST /api/clients/:id/ad-research     { source: tracked|list, text, location } ads for up to 20 keywords (DataForSEO, 5 a day)   competitors: edit
 //   GET  /api/ad-research/:id             one run                                           competitors: view
+//   GET  /api/clients/:id/volatility      Google results volatility for the tracked keywords (and the agency's)   seo: view
 //   GET  /api/batches/:id/csv             the same as CSV (server.ts)                       competitors: view
 //   GET  /api/clients/:id/portfolios      portfolios with their latest totals                competitors: view
 //   POST /api/clients/:id/portfolios      { name, text, weekly } a group of up to 200 sites (10 per client)   competitors: edit
@@ -206,6 +207,7 @@ import type { Reports } from './reports.ts';
 import type { Mentions } from './mentions.ts';
 import type { Batch } from './batch.ts';
 import type { AdResearch } from './adresearch.ts';
+import type { Volatility } from './volatility.ts';
 import type { Clusters } from './clusters.ts';
 import type { Inventory } from './inventory.ts';
 import type { WebStats } from './webstats.ts';
@@ -232,7 +234,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios }) {
   const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
@@ -568,6 +570,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'GET') return o.portfolios.list(m, clientId);
         if (method === 'POST') { const b = await body(req, 1e5); return o.portfolios.create(m, clientId, { name: b.name, text: typeof b.text === 'string' ? b.text.slice(0, 5e4) : '', weekly: b.weekly }); }
       }
+      if (method === 'GET' && parts[3] === 'volatility' && parts.length === 4) return o.volatility.overview(m, clientId);
       if (parts[3] === 'ad-research' && parts.length === 4) {
         if (method === 'GET') return o.adResearch.overview(m, clientId);
         if (method === 'POST') { const b = await body(req, 5e4); return o.adResearch.run(m, clientId, { source: b.source, text: typeof b.text === 'string' ? b.text.slice(0, 2e4) : '', location: b.location }); }

@@ -7,6 +7,7 @@
 // Every pull is recorded in market_data_pulls with what DataForSEO charged; the tab shows this month's spend.
 import { query, asMember, type DbConfig } from './db.ts';
 import { pullGate, lastPullAt } from './budget.ts';
+import { topPages } from './volatility.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
@@ -202,10 +203,10 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
           const r = await dataForSeo(f, cred, 'POST', '/serp/google/organic/live/advanced', { keyword: t.keyword, location_name: t.location, language_code: 'en', device: t.device, depth: 100 });
           spend(r.cost);
           const items = r.result?.items ?? [], hit = findRank(items, domain), x = serpExtras(items, rivals, domain);
-          q(`INSERT INTO keyword_ranks (tracked_id, checked_on, position, url, features, rivals, ai_overview, ai_cited)
-             VALUES (:'t'::uuid, current_date, nullif(:'p', '')::int, nullif(:'u', ''), :'f'::text[], :'rv'::jsonb, :'ao'::boolean, :'ac'::boolean)
+          q(`INSERT INTO keyword_ranks (tracked_id, checked_on, position, url, features, rivals, ai_overview, ai_cited, top10)
+             VALUES (:'t'::uuid, current_date, nullif(:'p', '')::int, nullif(:'u', ''), :'f'::text[], :'rv'::jsonb, :'ao'::boolean, :'ac'::boolean, ARRAY(SELECT jsonb_array_elements_text(:'tp'::jsonb)))
              ON CONFLICT DO NOTHING; SELECT 'null'::json;`, { t: t.id, p: hit.position === null ? '' : String(hit.position), u: hit.url ?? '', f: `{${hit.features.join(',')}}`,
-             rv: JSON.stringify(x.rivals), ao: String(x.aiOverview), ac: String(x.aiCited) });
+             rv: JSON.stringify(x.rivals), ao: String(x.aiOverview), ac: String(x.aiCited), tp: JSON.stringify(topPages(items)) });
           checked++;
         }));
         return { checked };

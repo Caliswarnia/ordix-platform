@@ -139,6 +139,8 @@ test('tracking: daily positions in the top 100, change over 7 days, history, pau
   const serp = calls.filter(c => c.path === '/serp/google/organic/live/advanced');
   assert.deepEqual(serp.map(c => [c.task.location_name, c.task.device, c.task.depth])[0], ['Phoenix,Arizona,United States', 'mobile', 100]);
   assert.equal((await seo('POST', `/api/clients/${echelon}/keywords/check`)).data.checked, 0, 'once a day');
+  assert.deepEqual(query<string[]>(cfg, `SELECT to_json(r.top10) FROM keyword_ranks r JOIN tracked_keywords t ON t.id = r.tracked_id WHERE t.keyword = 'staffing agency phoenix';`).slice(0, 5),
+    ['other1.example', 'other2.example', 'other3.example', 'echelon.example/phoenix', 'other5.example'], 'the top 10 is kept for volatility');
   // A week of history: yesterday's check of each keyword, and one 8 days ago.
   const id = (k: string) => query<string>(cfg, `SELECT to_json(id) FROM tracked_keywords WHERE keyword = '${k}';`);
   psql(cfg, `INSERT INTO keyword_ranks (tracked_id, checked_on, position) VALUES ('${id('staffing agency phoenix')}', current_date - 8, 9), ('${id('temp jobs phoenix')}', current_date - 8, 6);`);

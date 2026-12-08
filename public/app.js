@@ -1062,6 +1062,28 @@
   }
 
   // Keywords: research (ideas, questions), what the site ranks for now, and daily rank tracking (DataForSEO).
+  // Google results volatility for the tracked keywords (044): from the daily rank checks, no extra cost.
+  var VOL_PILL = { low: 'p-good', normal: 'p-info', high: 'p-warn', 'very high': 'p-bad' };
+  function volBars(series, label) {
+    return '<svg class="spark wide" viewBox="0 0 ' + Math.max(1, series.length) * 10 + ' 40" aria-label="' + esc(label) + '">' + series.map(function (x, i) {
+      var h = Math.max(1, Math.round(x.score * 4)); return '<rect x="' + i * 10 + '" y="' + (40 - h) + '" width="8" height="' + h + '"><title>' + esc(x.day) + ': ' + x.score + ' (' + x.band + ', ' + x.keywords + ' keywords)</title></rect>'; }).join('') + '</svg>';
+  }
+  function loadVolatility(clientId) {
+    api('GET', '/api/clients/' + clientId + '/volatility').then(function (r) {
+      var box = $('kw-vol'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, l = d.latest;
+      var html = '<div class="card"><div class="card-h"><h3>Google volatility</h3>' + (l ? '<span><span class="pill ' + VOL_PILL[l.band] + '">' + l.score + ' · ' + esc(l.band) + '</span> <span class="small muted">' + esc(l.day) + '</span></span>' : '') + '</div><div class="card-b">' +
+        '<p class="small muted">How much Google’s top 10 changed from one day to the next for this client’s tracked keywords: 0 is no change, 10 a completely different top 10 (under 2 low, under 5 normal, under 8 high). A high day across many keywords usually means a Google update, not something on the site.</p>';
+      if (!d.series.length) html += '<p class="small">Appears after two days of rank checks.</p>';
+      else {
+        html += '<p class="small"><b>This client, last 30 days</b> · average ' + d.average + '</p>' + volBars(d.series, 'Volatility by day for this client');
+        if (d.agency && d.agency.series.length) html += '<p class="small"><b>All the agency’s tracked keywords</b>' + (d.agency.latest ? ' · latest <span class="pill ' + VOL_PILL[d.agency.latest.band] + '">' + d.agency.latest.score + '</span>' : '') + '</p>' + volBars(d.agency.series, 'Volatility by day across the agency');
+        if (d.moved.length) html += '<p class="small"><b>Moved most on ' + esc(l.day) + '</b></p><div class="tw"><table><thead><tr><th>Keyword</th><th class="num">Change</th><th class="num">Client position</th><th>New in the top 10</th><th>Dropped out</th></tr></thead><tbody>' +
+          d.moved.map(function (k) { return '<tr><td>' + esc(k.keyword) + '</td><td class="num">' + k.score + '</td><td class="num">' + (k.was || '—') + ' → ' + (k.position || '—') + '</td><td class="small">' + k.entered.map(esc).join('<br>') + '</td><td class="small muted">' + k.left.map(esc).join('<br>') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+      }
+      box.innerHTML = html + '</div></div>';
+    });
+  }
   function loadKeywords(note) {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/keywords').then(function (r) {
@@ -1130,7 +1152,8 @@
         return [esc(k.keyword), k.position || '\u2014', n(k.volume), n(k.traffic), k.url ? esc(k.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 50)) : ''];
       }));
       if (d.lastError && d.lastError.error) html += '<p class="err">Last DataForSEO error: ' + esc(d.lastError.error) + '</p>';
-      $('panel').innerHTML = html;
+      $('panel').innerHTML = html + '<div id="kw-vol"></div>';
+      loadVolatility(clientId);
       var done = function (x, msg) { if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); loadKeywords(msg); };
       var busy = function (b) { if (b) { b.disabled = true; b.textContent = 'Working\u2026'; } };
       root.querySelectorAll('[data-kw]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/keywords/' + b.dataset.kw + '/' + b.dataset.act, {}).then(function (x) { done(x); }); }); });
