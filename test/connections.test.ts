@@ -12,7 +12,7 @@ import { LocalEncryptedStore } from '../src/secrets.ts';
 import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createGoogle, type FetchFn } from '../src/google.ts';
-import { createConnections } from '../src/connections.ts';
+import { isAiSource, createConnections } from '../src/connections.ts';
 import { query, asMember } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -65,7 +65,21 @@ const fakeFetch: FetchFn = async (url, init) => {
     if (b.dimensions[0] === 'query') return json(200, { rows: [{ keys: ['family dentist mesa'], clicks: 120, impressions: 900, ctr: 0.13, position: 2.4 }] });
     return json(200, { rows: [{ keys: ['https://desertsmiles.example/'], clicks: 200, impressions: 3000, ctr: 0.07, position: 6 }] });
   }
-  if (url.includes(':runReport')) return json(200, { rows: [{ metricValues: [{ value: '1500' }, { value: '42' }, { value: '1100' }] }] });
+  if (url.includes(':runReport')) {
+    const b = JSON.parse(init?.body ?? '{}'), dims = (b.dimensions ?? []).map((d: any) => d.name).join();
+    const recent = Date.parse(b.dateRanges[0].endDate) > Date.now() - 20 * 86400000;
+    const row = (d: string[], m: number[]) => ({ dimensionValues: d.map(value => ({ value })), metricValues: m.map(v => ({ value: String(v) })) });
+    if (dims === 'sessionDefaultChannelGroup') return json(200, { rows: recent
+      ? [row(['Organic Search'], [600, 400, 20, 500]), row(['Direct'], [300, 150, 10, 280]), row(['Referral'], [80, 60, 5, 70]), row(['Organic Social'], [20, 5, 0, 18])]
+      : [row(['Organic Search'], [500, 300, 15, 450]), row(['Direct'], [250, 100, 8, 240]), row(['Referral'], [40, 30, 2, 35]), row(['Email'], [12, 6, 1, 10])] });
+    if (dims === 'sessionSource,sessionMedium') return json(200, { rows: recent
+      ? [row(['google', 'organic'], [600, 400, 20]), row(['(direct)', '(none)'], [300, 150, 10]), row(['news.example', 'referral'], [40, 30, 2]), row(['chatgpt.com', 'referral'], [25, 20, 3]),
+         row(['perplexity.ai', 'referral'], [5, 4, 0]), row(['l.facebook.com', 'referral'], [10, 6, 0])]
+      : [row(['news.example', 'referral'], [30]), row(['chatgpt.com', 'referral'], [10])] });
+    if (dims === 'landingPage,sessionDefaultChannelGroup') return json(200, { rows: [row(['/', 'Organic Search'], [400, 12]), row(['/', 'Direct'], [200, 5]), row(['/jobs', 'Referral'], [50, 4])] });
+    if (dims === 'isoYearIsoWeek,sessionDefaultChannelGroup') return json(200, { rows: Array.from({ length: 13 }, (_, i) => row([`2026${String(36 + i).padStart(2, '0')}`, 'Direct'], [70 + i])) });
+    return json(200, { rows: [{ metricValues: [{ value: '1500' }, { value: '42' }, { value: '1100' }] }] });
+  }
   return json(404, {});
 };
 
@@ -167,6 +181,19 @@ test('Search Console insights: all queries vs the month before, anonymous clicks
   assert.deepEqual(d.cannibal.map((c: any) => [c.query, c.pages.length]), [['dentist near me', 2]]);
   assert.deepEqual(d.devices[0], { device: 'MOBILE', clicks: 250, impressions: 6000 });
   assert.equal((await other('GET', `/api/clients/${dental}/search-console`)).status, 403);
+});
+
+test('Traffic sources: GA4 channels vs the month before, AI assistants apart from referring sites, landing pages, 12 weeks', async () => {
+  const d = (await owner('GET', `/api/clients/${dental}/traffic-sources`)).data;
+  assert.equal(d.connected, true, JSON.stringify(d));
+  assert.deepEqual(d.totals, { sessions: 1000, sessionsPrev: 802, nonSearch: 400, ai: 30, aiPrev: 10 });
+  assert.deepEqual(d.channels.map((c: any) => [c.channel, c.sessions, c.sessionsPrev, c.share]), [['Organic Search', 600, 500, 60], ['Direct', 300, 250, 30], ['Referral', 80, 40, 8], ['Organic Social', 20, 0, 2], ['Email', 0, 12, 0]]);
+  assert.deepEqual(d.ai.map((x: any) => [x.source, x.sessions, x.sessionsPrev]), [['chatgpt.com', 25, 10], ['perplexity.ai', 5, 0]]);
+  assert.deepEqual(d.referrers.map((x: any) => x.source), ['news.example', 'l.facebook.com']);
+  assert.deepEqual(d.landing[0], { page: '/', sessions: 600, keyEvents: 17, channels: { 'Organic Search': 400, Direct: 200 } });
+  assert.equal(d.weeks.length, 12); assert.equal(d.weeks[11].total, 82);
+  assert.equal((await other('GET', `/api/clients/${dental}/traffic-sources`)).status, 403);
+  assert.deepEqual(['chatgpt.com', 'chat.openai.com', 'Perplexity', 'gemini.google.com', 'claude.ai', 'notchatgpt.com.evil.example', 'google'].map(isAiSource), [true, true, true, true, true, false, false]);
 });
 
 test('people without connect access can’t connect; client admins can for their own client', async () => {

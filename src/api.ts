@@ -123,6 +123,7 @@
 //   POST /api/clients/:id/reports/schedules  { id?, name, sections, frequency, recipients, note, active }   reports: edit
 //   POST /api/reports/:id/send            { recipients, note } email a report                reports: edit
 //   GET  /api/reports/:id/pdf             the PDF (server.ts)                              reports: view
+//   GET  /api/clients/:id/traffic-sources GA4: sessions by channel, referring sites, AI assistants, landing pages, 12 weeks   seo: view
 //   GET  /api/clients/:id/search-console  Search Console insights: all queries and pages vs the prior 28 days, opportunities   seo: view
 //   GET  /api/clients/:id/alerts          the client's alerts (areas the person can see) and their own choices   any of seo/site/backlinks view
 //   POST /api/clients/:id/alerts/prefs    { kinds, email } which alerts this person gets                  (their own)
@@ -390,6 +391,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return { url: o.connections.start(m, clientId, parts[4]) };
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'search-console' && parts.length === 4) return o.connections.searchInsights(m, clientId);
+      if (method === 'GET' && parts[3] === 'traffic-sources' && parts.length === 4) return o.connections.trafficSources(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);

@@ -93,6 +93,13 @@ export function createGoogle(o: { fetchFn?: FetchFn } = {}) {
       const v = d.rows?.[0]?.metricValues ?? [];
       return { sessions: Number(v[0]?.value ?? 0), keyEvents: Number(v[1]?.value ?? 0), users: Number(v[2]?.value ?? 0) };
     },
+    /** A GA4 report: rows of dimension values and numeric metric values, in the order asked. */
+    async analyticsReport(token: string, property: string, r: { startDate: string; endDate: string; dimensions: string[]; metrics: string[]; limit?: number }) {
+      const d = await call(`https://analyticsdata.googleapis.com/v1beta/${property}:runReport`, token, { method: 'POST',
+        body: { dateRanges: [{ startDate: r.startDate, endDate: r.endDate }], dimensions: r.dimensions.map(name => ({ name })), metrics: r.metrics.map(name => ({ name })),
+          limit: r.limit ?? 1000, orderBys: [{ metric: { metricName: r.metrics[0] }, desc: true }] } });
+      return ((d.rows ?? []) as any[]).map(x => ({ dims: (x.dimensionValues ?? []).map((v: any) => String(v?.value ?? '')), mets: (x.metricValues ?? []).map((v: any) => Number(v?.value ?? 0) || 0) }));
+    },
   };
 }
 export type Google = ReturnType<typeof createGoogle>;

@@ -35,6 +35,9 @@ export interface ConnectionsConfig {
   now?: () => Date;
 }
 
+/** Whether a GA4 session source is an AI assistant (ChatGPT, Perplexity, Gemini, Copilot, Claude and others). */
+export const isAiSource = (s: string) => /(^|\.)(chatgpt\.com|chat\.openai\.com|openai\.com|perplexity\.ai|gemini\.google\.com|bard\.google\.com|copilot\.microsoft\.com|claude\.ai|deepseek\.com|chat\.deepseek\.com|meta\.ai|grok\.com|you\.com|phind\.com|chat\.mistral\.ai)$|^(chatgpt|perplexity|gemini|copilot|claude)$/i.test(String(s ?? '').trim());
+
 export function createConnections(o: ConnectionsConfig) {
   const now = o.now ?? (() => new Date());
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
@@ -287,6 +290,52 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Traffic sources (Ahrefs Traffic Explorer, from the client's own GA4): sessions by channel for the last 28 days
+   *  against the 28 before, referring sites, visits from AI assistants, landing pages and 12 weeks by channel.
+   *  Read live, cached 30 minutes. */
+  async function trafficSources(m: Member, clientId: string) { allowed(m, clientId, 'seo'); return trafficData(clientId); }
+  async function trafficData(clientId: string): Promise<Record<string, any>> {
+    const ga = selected(clientId, ['ga4_property'])[0];
+    if (!ga) return { connected: false };
+    try {
+      return await cached(`traffic|${clientId}|${ga.ext}`, async () => {
+        if (ga.status !== 'connected') throw new GoogleError(409, 'Reconnect this Google account', true);
+        const token = await accessToken(ga.conn);
+        const end = addDays(now(), -1);
+        const rep = (from: number, to: number, dimensions: string[], metrics: string[], limit = 1000) =>
+          o.google.analyticsReport(token, ga.ext, { startDate: day(addDays(end, from)), endDate: day(addDays(end, to)), dimensions, metrics, limit });
+        const M = ['sessions', 'engagedSessions', 'keyEvents', 'totalUsers'];
+        const [ch, chPrev, src, srcPrev, land, weekly] = await Promise.all([
+          rep(-27, 0, ['sessionDefaultChannelGroup'], M), rep(-55, -28, ['sessionDefaultChannelGroup'], M),
+          rep(-27, 0, ['sessionSource', 'sessionMedium'], ['sessions', 'engagedSessions', 'keyEvents'], 500), rep(-55, -28, ['sessionSource', 'sessionMedium'], ['sessions'], 500),
+          rep(-27, 0, ['landingPage', 'sessionDefaultChannelGroup'], ['sessions', 'keyEvents'], 2000),
+          rep(-83, 0, ['isoYearIsoWeek', 'sessionDefaultChannelGroup'], ['sessions'], 2000)]);
+        const prevCh = new Map(chPrev.map(r => [r.dims[0], r.mets[0]])), total = ch.reduce((a, r) => a + r.mets[0], 0), totalPrev = chPrev.reduce((a, r) => a + r.mets[0], 0);
+        const channels = ch.map(r => ({ channel: r.dims[0], sessions: r.mets[0], sessionsPrev: prevCh.get(r.dims[0]) ?? 0, engaged: r.mets[1], keyEvents: r.mets[2], users: r.mets[3],
+          share: total ? Math.round(1000 * r.mets[0] / total) / 10 : 0 }));
+        for (const [k, v] of prevCh) if (!channels.some(c2 => c2.channel === k)) channels.push({ channel: k, sessions: 0, sessionsPrev: v, engaged: 0, keyEvents: 0, users: 0, share: 0 });
+        const pk = (s: string, md: string) => `${s}|${md}`, prevSrc = new Map(srcPrev.map(r => [pk(r.dims[0], r.dims[1]), r.mets[0]]));
+        const sources = src.map(r => ({ source: r.dims[0], medium: r.dims[1], sessions: r.mets[0], engaged: r.mets[1], keyEvents: r.mets[2], sessionsPrev: prevSrc.get(pk(r.dims[0], r.dims[1])) ?? 0 }));
+        const ai = sources.filter(s => isAiSource(s.source));
+        const referrers = sources.filter(s => s.medium === 'referral' && !isAiSource(s.source));
+        const pages = new Map<string, { page: string; sessions: number; keyEvents: number; channels: Record<string, number> }>();
+        for (const r of land) { const p = pages.get(r.dims[0]) ?? { page: r.dims[0], sessions: 0, keyEvents: 0, channels: {} };
+          p.sessions += r.mets[0]; p.keyEvents += r.mets[1]; p.channels[r.dims[1]] = (p.channels[r.dims[1]] ?? 0) + r.mets[0]; pages.set(r.dims[0], p); }
+        const weeks = new Map<string, Record<string, number>>();
+        for (const r of weekly) { const w = weeks.get(r.dims[0]) ?? {}; w[r.dims[1]] = (w[r.dims[1]] ?? 0) + r.mets[0]; weeks.set(r.dims[0], w); }
+        return { connected: true, property: ga.label, from: day(addDays(end, -27)), through: day(end),
+          totals: { sessions: total, sessionsPrev: totalPrev, nonSearch: channels.filter(c2 => !/search/i.test(c2.channel)).reduce((a, c2) => a + c2.sessions, 0),
+            ai: ai.reduce((a, s) => a + s.sessions, 0), aiPrev: ai.reduce((a, s) => a + s.sessionsPrev, 0) },
+          channels: channels.sort((a, b) => b.sessions - a.sessions), referrers: referrers.slice(0, 50), ai: ai.slice(0, 20), sources: sources.slice(0, 100),
+          landing: [...pages.values()].sort((a, b) => b.sessions - a.sessions).slice(0, 50),
+          weeks: [...weeks.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-12).map(([week, by]) => ({ week, total: Object.values(by).reduce((a, v) => a + v, 0), channels: by })) };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, error: (e as Error).message, reconnect: (e as GoogleError).reconnect };
+      throw e;
+    }
+  }
+
   /** Search Console clicks per page, the last 28 days against the 28 before and the last 90 days, without a signed-in
    *  person (Content inventory; the caller checks access). Cached 30 minutes. */
   async function pageData(clientId: string): Promise<{ connected: boolean; error?: string; through?: string; pages?: { page: string; clicks: number; impressions: number; position: number | null; clicksPrev: number; clicks90: number; impressions90: number }[] }> {
@@ -427,6 +476,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, searchInsights, ads, adsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;
