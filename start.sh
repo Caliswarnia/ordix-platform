@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 export PGDATABASE="${PGDATABASE:-ordix}"
 DB="$PGDATABASE"
 psql -X -q -d postgres -c "DROP DATABASE IF EXISTS $DB WITH (FORCE);" -c "CREATE DATABASE $DB;"
-for f in 001_core.sql 002_sign_in.sql 003_connections.sql 004_meta.sql 005_idle_limit.sql 006_reconnect.sql 007_ai_search.sql 008_competitors.sql 009_backlinks.sql 010_ops.sql 011_paid_media.sql 012_social_posts.sql 013_site_health.sql 014_assistant.sql 015_site_prs.sql 016_site_cms.sql 017_x_posting.sql 018_market_data.sql 019_ai_studio.sql; do psql -X -q -v ON_ERROR_STOP=1 -d "$DB" -f "db/$f"; done
+for f in 001_core.sql 002_sign_in.sql 003_connections.sql 004_meta.sql 005_idle_limit.sql 006_reconnect.sql 007_ai_search.sql 008_competitors.sql 009_backlinks.sql 010_ops.sql 011_paid_media.sql 012_social_posts.sql 013_site_health.sql 014_assistant.sql 015_site_prs.sql 016_site_cms.sql 017_x_posting.sql 018_market_data.sql 019_ai_studio.sql 020_video.sql; do psql -X -q -v ON_ERROR_STOP=1 -d "$DB" -f "db/$f"; done
 node src/admin.ts create-agency --name "Echelon Staffing Solutions" --slug echelon \
   --owner-email "${OWNER_EMAIL:-owner@example.com}" --owner-name "${OWNER_NAME:-Echelon Owner}"
 export SECRETS_KEY="${SECRETS_KEY:-$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")}"

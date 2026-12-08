@@ -78,6 +78,11 @@
 //   POST /api/studio/:id/publish|unpublish  publish at /p/<name> (as merge) or take it down (site edit)
 //   POST /api/studio/:id/to-social        the post becomes a Social draft                  social: edit
 //   POST /api/studio/:id/image            { prompt? } an image from ChatGPT or Gemini      social: edit
+//   GET  /api/clients/:id/videos          the client's video library                       social or ads: view
+//   POST /api/clients/:id/videos/upload?name=   raw MP4/MOV body, up to 2 GB (server.ts)    social or ads: edit
+//   POST /api/videos/:id/edit             { start, end, shape, fit, size, mute } a new edited copy (FFmpeg)   social or ads: edit
+//   POST /api/videos/:id/remove           delete the files, keep the record               social or ads: edit
+//   GET  /api/videos/:id/fcpxml           Final Cut Pro / DaVinci Resolve project (server.ts)   social or ads: view
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta/X app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -96,6 +101,7 @@ import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
+import type { Video } from './video.ts';
 import type { MarketData } from './marketdata.ts';
 
 type Member = SignedIn & { workspace: Workspace };
@@ -116,7 +122,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -362,6 +368,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
       }
       if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'videos' && parts.length === 4) return o.video.list(m, clientId);
       if (method === 'GET' && parts[3] === 'studio' && parts.length === 4) return o.studio.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts.length === 5) {
         const b = await body(req);
@@ -416,6 +423,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'backlinks' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req);
       return o.backlinks.update(m, parts[2], { status: str(b, 'status') || undefined, contact: str(b, 'contact', 200) || undefined, note: str(b, 'note', 500) || undefined, draft: b.draft === true });
+    }
+    if (method === 'POST' && parts[1] === 'videos' && UUID.test(parts[2] ?? '') && parts.length === 4) {
+      if (parts[3] === 'edit') { const { id, status } = o.video.edit(m, parts[2], await body(req)); return { id, status }; }
+      if (parts[3] === 'remove') { o.video.remove(m, parts[2]); return { ok: true }; }
     }
     if (method === 'POST' && parts[1] === 'studio' && UUID.test(parts[2] ?? '')) {
       const id = parts[2];

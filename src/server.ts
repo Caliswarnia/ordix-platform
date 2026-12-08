@@ -26,6 +26,7 @@ import { createSitePrs } from './sitepr.ts';
 import { createSiteCms } from './sitecms.ts';
 import { createMarketData } from './marketdata.ts';
 import { createStudio, PAGE_HEADERS, type StudioAi } from './studio.ts';
+import { createVideo, type Runner } from './video.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -65,6 +66,7 @@ export interface AppOptions {
   marketFetch?: typeof fetch;                             // DataForSEO calls for competitor market data (tests pass a fake)
   cmsFetch?: typeof fetch;                                // WordPress and Webflow calls for applying site fixes (tests pass a fake)
   studioAi?: StudioAi;                                    // the AI studio's calls to Claude, ChatGPT and Gemini (tests pass a fake)
+  videoRunner?: Runner;                                   // FFmpeg and ffprobe (tests pass a fake)
 }
 
 export function createAppServer(o: AppOptions): Server {
@@ -101,7 +103,8 @@ export function createAppServer(o: AppOptions): Server {
   const siteCms = createSiteCms({ db: o.db, secrets: o.secrets, mayPublish: sitePrs.mayMerge, fetchFn: o.cmsFetch });
   const market = createMarketData({ db: o.db, secrets: o.secrets, backlinks, fetchFn: o.marketFetch });
   const studio = createStudio({ db: o.db, secrets: o.secrets, social, ai: o.studioAi, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio });
+  const video = createVideo({ db: o.db, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', runner: o.videoRunner });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -123,6 +126,9 @@ export function createAppServer(o: AppOptions): Server {
         res.writeHead(200, { 'content-type': file.type, 'cache-control': 'public, max-age=31536000, immutable', 'content-security-policy': "default-src 'none'" });
         res.end(file.body); return;
       }
+      // Videos and their poster images, public by unguessable name (byte ranges for players).
+      const vd = path.match(/^\/video\/([^/]+)$/);
+      if (vd && (req.method === 'GET' || req.method === 'HEAD')) { if (!video.serve(vd[1], req, res)) send(404, { error: 'Not found' }); return; }
       // Pages published from the AI studio: public, sandboxed (no scripts or forms), not indexed.
       const pg = path.match(/^\/p\/([0-9a-f]{32})$/);
       if (pg && req.method === 'GET') {
@@ -131,6 +137,19 @@ export function createAppServer(o: AppOptions): Server {
         res.writeHead(200, PAGE_HEADERS); res.end(html); return;
       }
       if (await auth.handle(req, res, path)) return;
+      // Video uploads stream straight to disk (up to 2 GB), so they skip the JSON body reader.
+      const vu = path.match(/^\/api\/clients\/([0-9a-f-]{36})\/videos\/upload$/);
+      if (vu && req.method === 'POST') {
+        const m = auth.require(req);
+        return send(200, await video.upload(m, vu[1], req, new URL(req.url ?? '/', 'http://localhost').searchParams.get('name') ?? ''));
+      }
+      // An FCPXML project for Final Cut Pro or DaVinci Resolve.
+      const fx = path.match(/^\/api\/videos\/([0-9a-f-]{36})\/fcpxml$/);
+      if (fx && req.method === 'GET') {
+        const p = video.project(auth.require(req), fx[1]);
+        res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${p.fileName}"` });
+        res.end(p.xml); return;
+      }
       // A draft page from the AI studio, for the signed-in person (opens in a new tab; ?download=1 saves it).
       const pv = path.match(/^\/studio\/preview\/([0-9a-f-]{36})$/);
       if (pv && req.method === 'GET') {

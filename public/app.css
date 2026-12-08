@@ -224,3 +224,6 @@ label.row { gap: 8px; padding: 4px 0; cursor: pointer; }
 pre.code { white-space: pre; overflow-x: auto; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0; font: 12px/1.5 var(--mono); user-select: all; }
 details summary { cursor: pointer; }
 img.thumb { max-width: 220px; border-radius: 8px; border: 1px solid var(--line); display: block; margin: 8px 0; }
+.vid-row { display: flex; gap: 14px; align-items: flex-start; }
+.vid-row img.thumb { max-width: 160px; margin: 0; }
+video.player { width: 100%; max-width: 640px; max-height: 480px; border-radius: 8px; background: #000; margin-top: 8px; }

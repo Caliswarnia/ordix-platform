@@ -332,6 +332,10 @@
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(at < 0 ? tabs.length : at, 0, ['studio', 'AI studio']);
     }
+    if (can('social', 'view') || can('ads', 'view')) {
+      var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
+      tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
+    }
     if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
     if (!tabs.some(function (t) { return t[0] === route.tab; })) route.tab = tabs.length ? tabs[0][0] : '';
     var bodies = {
@@ -347,7 +351,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -374,6 +378,7 @@
     if (route.tab === 'competitors') loadCompetitors();
     if (route.tab === 'backlinks') loadBacklinks();
     if (route.tab === 'studio') loadStudio();
+    if (route.tab === 'video') loadVideo();
   }
 
   // Connected accounts tab
@@ -578,7 +583,7 @@
   // The assistant: a panel on every page that answers questions from the data this person can see.
   // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
   var ask = { open: false, msgs: [], busy: false, status: null };
-  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', reports: 'Reports', accounts: 'Connected accounts' };
+  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
       : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', ops: 'Ordix ops' }[route.page] || route.page };
@@ -1387,6 +1392,93 @@
           });
         });
       }); });
+    });
+  }
+  // Video tab: the client's video library, FFmpeg edits on the server, and projects for Final Cut Pro / DaVinci Resolve.
+  var SHAPE_NAMES = { original: 'Original shape', square: 'Square 1:1 (feed)', vertical: 'Vertical 9:16 (Reels, Stories, TikTok)', landscape: 'Landscape 16:9 (YouTube)' };
+  var videoTimer = null;
+  function mmss(s) { s = Math.round(s); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+  function mb(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.max(0.1, b / 1048576).toFixed(1) + ' MB'; }
+  function loadVideo() {
+    var clientId = route.client;
+    clearTimeout(videoTimer);
+    api('GET', '/api/clients/' + clientId + '/videos').then(function (r) {
+      var box = $('panel'); if (!box || route.client !== clientId || route.tab !== 'video') return;
+      if (r.status !== 200) { box.innerHTML = '<div class="card"><div class="empty"><span>' + esc(r.data.error) + '</span></div></div>'; return; }
+      var d = r.data, html = '';
+      if (d.edit) html += '<div class="card"><div class="card-h"><h3>Upload a video</h3></div><div class="card-b">' +
+        '<p class="small muted">MP4 or MOV up to 2 GB and 30 minutes: straight from a phone, or exported from Final Cut Pro, Premiere, DaVinci Resolve (free), CapCut (free) or iMovie (free).</p>' +
+        '<div class="row"><input type="file" id="vu-f" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v"> <button class="btn btn-p" id="vu-b">Upload</button></div><p class="small" id="vu-s"></p></div></div>';
+      html += '<div class="card"><div class="card-h"><h3>Videos</h3><span class="small muted">Edits make a new copy; the original is kept.</span></div>';
+      if (!d.videos.length) html += '<div class="empty"><span>No videos yet.</span></div>';
+      d.videos.forEach(function (v) {
+        var meta = v.status === 'ready' ? mmss(v.duration) + ' · ' + v.width + '×' + v.height + ' · ' + mb(v.bytes) + (v.hasAudio ? '' : ' · no sound')
+          : v.status === 'processing' ? '<span class="pill p-info">Editing…</span>' : '<span class="pill p-warn">Failed</span> <span class="err">' + esc(v.error || '') + '</span>';
+        html += '<div class="card-b vid"><div class="vid-row">' + (v.thumb ? '<img class="thumb" src="' + esc(v.thumb) + '" alt="">' : '') + '<div><b>' + esc(v.name || 'Video') + '</b>' +
+          (v.source === 'edit' ? ' <span class="pill">Edited copy</span>' : '') + '<div class="small muted">' + meta + '</div><div class="small muted">' + esc(when(v.createdAt)) + ' · ' + esc(v.createdBy) + '</div>';
+        if (v.status === 'ready') {
+          html += '<div class="row"><button class="btn btn-s" data-vplay="' + esc(v.id) + '">Play</button> <a class="btn btn-s" href="' + esc(v.url) + '" download>Download video</a> ' +
+            '<a class="btn btn-s" href="/api/videos/' + esc(v.id) + '/fcpxml">Final Cut / Resolve project</a>' + (d.edit ? ' <button class="btn btn-s" data-vedit="' + esc(v.id) + '">Edit</button> <button class="btn btn-s" data-vrm="' + esc(v.id) + '">Remove</button>' : '') + '</div>';
+        } else if (v.status === 'failed' && d.edit) html += '<div class="row"><button class="btn btn-s" data-vrm="' + esc(v.id) + '">Remove</button></div>';
+        html += '</div></div><div id="vp-' + esc(v.id) + '"></div><div id="ve-' + esc(v.id) + '"></div></div>';
+      });
+      html += '<div class="card-b"><details class="small"><summary>Editing in Final Cut Pro or DaVinci Resolve</summary><ol class="steps small">' +
+        '<li>Download the video and its Final Cut / Resolve project, and keep both files in the same folder.</li>' +
+        '<li>Final Cut Pro: File › Import › XML. DaVinci Resolve (free): File › Import › Timeline. If it asks where the clip is, choose the downloaded video.</li>' +
+        '<li>A trimmed copy opens as the full original with the same cut, so you can still change it.</li>' +
+        '<li>When you’re done, export (H.264 MP4 or MOV) and upload the result here.</li></ol></details></div></div>';
+      box.innerHTML = html;
+
+      if ($('vu-b')) $('vu-b').addEventListener('click', function () {
+        var f = $('vu-f').files[0], s = $('vu-s'), btn = this;
+        if (!f) { s.textContent = 'Choose a video first.'; return; }
+        if (f.size > d.maxUploadBytes) { s.textContent = 'Videos can be up to 2 GB.'; return; }
+        btn.disabled = true;
+        var x = new XMLHttpRequest();
+        x.open('POST', '/api/clients/' + clientId + '/videos/upload?name=' + encodeURIComponent(f.name));
+        x.setRequestHeader('x-requested-with', 'ordix');
+        x.setRequestHeader('content-type', f.type || 'application/octet-stream');
+        x.upload.onprogress = function (e) { if (e.lengthComputable) s.textContent = 'Uploading… ' + Math.round(e.loaded * 100 / e.total) + '%'; };
+        x.onload = function () {
+          btn.disabled = false;
+          var res = {}; try { res = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+          if (x.status !== 200) { s.textContent = res.error || 'The upload didn’t finish. Try again.'; return; }
+          toast('Video uploaded'); loadVideo();
+        };
+        x.onerror = function () { btn.disabled = false; s.textContent = 'The upload didn’t finish. Check the connection and try again.'; };
+        s.textContent = 'Uploading…'; x.send(f);
+      });
+      box.querySelectorAll('[data-vplay]').forEach(function (b) { b.addEventListener('click', function () {
+        var v = d.videos.find(function (x) { return x.id === b.dataset.vplay; }), slot = $('vp-' + v.id);
+        if (slot.innerHTML) { slot.innerHTML = ''; return; }
+        var el = document.createElement('video'); el.controls = true; el.preload = 'metadata'; el.src = v.url; el.className = 'player'; slot.appendChild(el);
+      }); });
+      box.querySelectorAll('[data-vrm]').forEach(function (b) { b.addEventListener('click', function () {
+        if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Click again to delete the file'; return; }
+        api('POST', '/api/videos/' + b.dataset.vrm + '/remove', {}).then(function (x) { if (x.status !== 200) { toast(x.data.error); return; } toast('Video removed'); loadVideo(); });
+      }); });
+      box.querySelectorAll('[data-vedit]').forEach(function (b) { b.addEventListener('click', function () {
+        var v = d.videos.find(function (x) { return x.id === b.dataset.vedit; }), slot = $('ve-' + v.id), id = v.id;
+        if (slot.innerHTML) { slot.innerHTML = ''; return; }
+        slot.innerHTML = '<form class="form-grid" id="vf-' + id + '">' +
+          '<div class="field"><label for="vs-' + id + '">Start (seconds)</label><input id="vs-' + id + '" type="number" min="0" step="0.1" value="0"></div>' +
+          '<div class="field"><label for="vn-' + id + '">End (seconds)</label><input id="vn-' + id + '" type="number" min="0" step="0.1" value="' + Number(v.duration).toFixed(1) + '"></div>' +
+          '<div class="field"><label for="vh-' + id + '">Shape</label><select id="vh-' + id + '">' + Object.keys(SHAPE_NAMES).map(function (k) { return '<option value="' + k + '">' + SHAPE_NAMES[k] + '</option>'; }).join('') + '</select></div>' +
+          '<div class="field"><label for="vi-' + id + '">Fit</label><select id="vi-' + id + '"><option value="crop">Crop to fill</option><option value="pad">Fit inside (black bars)</option></select></div>' +
+          '<div class="field"><label for="vz-' + id + '">Size</label><select id="vz-' + id + '"><option value="1080">1080p</option><option value="720">720p (smaller)</option></select></div>' +
+          '<div class="field"><label><input type="checkbox" id="vm-' + id + '"> Remove the sound</label></div>' +
+          '<div class="full"><button class="btn btn-p" type="submit">Make edited copy</button></div></form>';
+        $('vf-' + id).addEventListener('submit', function (e) {
+          e.preventDefault();
+          api('POST', '/api/videos/' + id + '/edit', { start: Number($('vs-' + id).value), end: Number($('vn-' + id).value), shape: $('vh-' + id).value, fit: $('vi-' + id).value,
+            size: Number($('vz-' + id).value), mute: $('vm-' + id).checked }).then(function (x) {
+            if (x.status !== 200) { toast(x.data.error); return; }
+            toast('Editing on the server. The copy appears here when it’s ready.'); loadVideo();
+          });
+        });
+      }); });
+      if (d.videos.some(function (v) { return v.status === 'processing'; }))
+        videoTimer = setTimeout(function () { if (route.tab === 'video' && route.client === clientId) loadVideo(); }, 4000);
     });
   }
   var CHANGE_KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };
