@@ -123,6 +123,11 @@
 //   POST /api/clients/:id/batch           { name, text } metrics for up to 2,000 domains/URLs (DataForSEO, 5 a day)   competitors: edit
 //   GET  /api/batches/:id                 one batch with its rows                           competitors: view
 //   GET  /api/batches/:id/csv             the same as CSV (server.ts)                       competitors: view
+//   GET  /api/clients/:id/portfolios      portfolios with their latest totals                competitors: view
+//   POST /api/clients/:id/portfolios      { name, text, weekly } a group of up to 200 sites (10 per client)   competitors: edit
+//   GET  /api/portfolios/:id              sites, latest snapshot vs the one before, totals history   competitors: view
+//   POST /api/portfolios/:id              { name?, text?, weekly?, archive? }                competitors: edit
+//   POST /api/portfolios/:id/refresh      new snapshot (DataForSEO), once a day by hand      competitors: edit
 //   GET  /api/clients/:id/mentions        brand mentions, link prospects, search terms      backlinks: view
 //   POST /api/clients/:id/mentions/watch  { terms, exclude, weekly }                        backlinks: edit
 //   POST /api/clients/:id/mentions/search search the web now (DataForSEO, 3 a day)          backlinks: edit
@@ -169,6 +174,7 @@ import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
 import type { IndexNow } from './indexnow.ts';
 import type { Gbp } from './gbp.ts';
+import type { Portfolios } from './portfolios.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
@@ -210,7 +216,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; portfolios: Portfolios }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -532,6 +538,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST') { const b = await body(req, 3e5);
           return o.clusters.run(m, clientId, { name: str(b, 'name', 120), method: str(b, 'method'), source: str(b, 'source'), text: typeof b.text === 'string' ? b.text.slice(0, 2.5e5) : '' }); }
       }
+      if (parts[3] === 'portfolios' && parts.length === 4) {
+        if (method === 'GET') return o.portfolios.list(m, clientId);
+        if (method === 'POST') { const b = await body(req, 1e5); return o.portfolios.create(m, clientId, { name: b.name, text: typeof b.text === 'string' ? b.text.slice(0, 5e4) : '', weekly: b.weekly }); }
+      }
       if (parts[3] === 'batch' && parts.length === 4) {
         if (method === 'GET') return o.batch.overview(m, clientId);
         if (method === 'POST') { const b = await body(req, 3e5); return o.batch.run(m, clientId, { name: str(b, 'name', 120), text: typeof b.text === 'string' ? b.text.slice(0, 2.5e5) : '' }); }
@@ -644,6 +654,12 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
     if (method === 'GET' && parts[1] === 'clusters' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.clusters.get(m, parts[2]);
     if (method === 'GET' && parts[1] === 'batches' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.batch.get(m, parts[2]);
+    if (parts[1] === 'portfolios' && UUID.test(parts[2] ?? '')) {
+      if (method === 'GET' && parts.length === 3) return o.portfolios.get(m, parts[2]);
+      if (method === 'POST' && parts.length === 3) { const b = await body(req, 1e5);
+        return o.portfolios.update(m, parts[2], { name: b.name, text: typeof b.text === 'string' ? b.text.slice(0, 5e4) : undefined, weekly: b.weekly, archive: b.archive }); }
+      if (method === 'POST' && parts[3] === 'refresh' && parts.length === 4) return o.portfolios.refresh(m, parts[2]);
+    }
     if (method === 'POST' && parts[1] === 'mentions' && UUID.test(parts[2] ?? '') && parts[3] === 'outreach' && parts.length === 4) return o.mentions.toOutreach(m, parts[2]);
     if (method === 'POST' && parts[1] === 'reports' && UUID.test(parts[2] ?? '') && parts[3] === 'send' && parts.length === 4) {
       const b = await body(req); return o.reports.send(m, parts[2], Array.isArray(b.recipients) ? b.recipients.slice(0, 20) : [], str(b, 'note', 2000));

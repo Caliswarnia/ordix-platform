@@ -348,7 +348,7 @@
       var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
     }
-    if (can('competitors', 'view')) { var cat = tabs.findIndex(function (t) { return t[0] === 'competitors'; }); if (cat >= 0) tabs.splice(cat + 1, 0, ['batch', 'Batch analysis']); }
+    if (can('competitors', 'view')) { var cat = tabs.findIndex(function (t) { return t[0] === 'competitors'; }); if (cat >= 0) tabs.splice(cat + 1, 0, ['batch', 'Batch analysis'], ['portfolios', 'Portfolios']); }
     if (can('backlinks', 'view')) { var bat = tabs.findIndex(function (t) { return t[0] === 'backlinks'; }); if (bat >= 0) tabs.splice(bat + 1, 0, ['mentions', 'Mentions']); }
     if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
     if (can('seo', 'view') || can('site', 'view') || can('backlinks', 'view')) tabs.push(['alerts', 'Alerts']);
@@ -367,7 +367,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'portfolios', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -395,6 +395,7 @@
     if (route.tab === 'backlinks') loadBacklinks();
     if (route.tab === 'mentions') loadMentions();
     if (route.tab === 'batch') loadBatch();
+    if (route.tab === 'portfolios') loadPortfolios();
     if (route.tab === 'clusters') loadClusters();
     if (route.tab === 'inventory') loadInventory();
     if (route.tab === 'sources') loadSources();
@@ -632,6 +633,75 @@
               return '<tr><td>' + esc(k.keyword) + '</td><td>' + vol(k.volume) + '</td><td>' + (k.difficulty == null ? '—' : k.difficulty) + '</td><td>' + esc(k.intent || '—') + '</td></tr>'; }).join('') + '</tbody></table></details>'; }).join('') +
         (single.length ? '<h4>On their own (' + single.length + ')</h4><p class="small">' + single.map(function (c) { return esc(c.name); }).join(' · ') + '</p>' : '') +
         (multi.length ? '' : '<p class="muted">No keywords grouped together.</p>') + '</div></div>';
+    });
+  }
+
+  // Portfolios: named groups of sites tracked together over time (snapshots of the batch metrics, weekly or by hand).
+  function loadPortfolios(openId) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/portfolios').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, html = '';
+      function n(v) { return v == null ? '—' : Number(v).toLocaleString(); }
+      function ch(c, p) { if (c == null || p == null || c === p) return ''; var up = c > p; return ' <span class="small ' + (up ? 'up' : 'down') + '">' + (up ? '▲' : '▼') + ' ' + Number(Math.abs(c - p)).toLocaleString() + '</span>'; }
+      html += '<div class="card"><div class="card-h"><h3>Portfolios</h3><span class="small muted">Groups of up to ' + d.maxSites + ' sites tracked together · ' + d.portfolios.length + ' of ' + d.max +
+        (d.connected ? '' : ' · refreshing needs the agency’s DataForSEO login (Competitors tab, owner)') + '</span></div><div class="card-b">' +
+        (d.portfolios.length ? '<table><thead><tr><th>Portfolio</th><th>Sites</th><th>Organic traffic / mo</th><th>Keywords</th><th>Referring domains</th><th>Avg authority</th><th>Updated</th><th></th></tr></thead><tbody>' + d.portfolios.map(function (p) {
+          var t = p.last ? p.last.totals : null, v = p.prev || {};
+          return '<tr><td><b>' + esc(p.name) + '</b>' + (p.weekly ? '<div class="small muted">weekly</div>' : '') + '</td><td>' + p.count + '</td>' +
+            (t ? '<td>' + n(t.traffic) + ch(t.traffic, v.traffic) + '</td><td>' + n(t.keywords) + ch(t.keywords, v.keywords) + '</td><td>' + n(t.refDomains) + ch(t.refDomains, v.refDomains) + '</td><td>' + n(t.avgRank) + ch(t.avgRank, v.avgRank) + '</td><td>' + esc(when(p.last.at)) + '</td>'
+              : '<td colspan="5" class="muted">Not refreshed yet</td>') + '<td><button class="btn btn-s" data-po="' + p.id + '">Open</button></td></tr>'; }).join('') + '</tbody></table>'
+          : '<p class="muted">No portfolios yet. Group the client’s own sites, its competitors, or any list of domains to watch them together.</p>') + '</div></div>';
+      if (d.edit && d.portfolios.length < d.max) html += '<div class="card"><div class="card-h"><h3>New portfolio</h3><div class="row">' +
+          (d.domain ? '<button class="btn btn-s" data-pq="own">Our sites</button>' : '') + (d.rivals.length ? ' <button class="btn btn-s" data-pq="rivals">Client and competitors</button>' : '') + '</div></div>' +
+        '<form id="pf-f" class="card-b" novalidate><div class="form-grid"><div class="field full"><label for="pf-n">Name</label><input id="pf-n" maxlength="120" placeholder="Phoenix staffing competitors"></div>' +
+        '<div class="field full"><label for="pf-t">Domains or page addresses, one per line</label><textarea id="pf-t" rows="6" placeholder="example.com"></textarea></div>' +
+        '<div class="field full"><label><input type="checkbox" id="pf-w" checked> Refresh weekly after the first refresh (charged to DataForSEO, about $0.10 per 1,000 sites)</label></div></div><button class="btn btn-p">Create</button></form></div>';
+      html += '<div id="pf-out"></div>';
+      $('panel').innerHTML = html;
+      root.querySelectorAll('[data-pq]').forEach(function (b) { b.addEventListener('click', function () {
+        if (b.dataset.pq === 'own') { $('pf-n').value = 'Our sites'; $('pf-t').value = d.domain; } else { $('pf-n').value = 'Competitors'; $('pf-t').value = [d.domain].concat(d.rivals).filter(Boolean).join('\n'); }
+      }); });
+      var f = $('pf-f');
+      if (f) f.addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/portfolios', { name: $('pf-n').value, text: $('pf-t').value, weekly: $('pf-w').checked }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error);
+          toast('Created with ' + x.data.sites + ' site' + (x.data.sites === 1 ? '' : 's') + (x.data.invalid.length ? ' · skipped: ' + x.data.invalid.slice(0, 3).join(', ') : ''));
+          loadPortfolios(x.data.id); }); });
+      root.querySelectorAll('[data-po]').forEach(function (b) { b.addEventListener('click', function () { showPortfolio(b.dataset.po); }); });
+      if (openId) showPortfolio(openId);
+    });
+  }
+  function showPortfolio(id) {
+    api('GET', '/api/portfolios/' + id).then(function (r) {
+      var box = $('pf-out'); if (!box) return;
+      if (r.status !== 200) { box.innerHTML = '<div class="card"><div class="card-b err">' + esc((r.data || {}).error) + '</div></div>'; return; }
+      var p = r.data, snaps = p.snapshots, last = snaps.length ? snaps[snaps.length - 1] : null;
+      function n(v) { return v == null ? '—' : Number(v).toLocaleString(); }
+      function ch(c, v) { if (c == null || v == null || c === v) return ''; var up = c > v; return ' <span class="small ' + (up ? 'up' : 'down') + '">' + (up ? '▲' : '▼') + Number(Math.abs(c - v)).toLocaleString() + '</span>'; }
+      var html = '<div class="card"><div class="card-h"><h3>' + esc(p.name) + '</h3><div class="row">' + (p.edit ? '<button class="btn btn-s btn-p" id="pf-r"' + (p.today || !p.connected ? ' disabled' : '') + '>' + (p.today ? 'Refreshed today' : 'Refresh now') + '</button>' +
+        ' <button class="btn btn-s" id="pf-wk">' + (p.weekly ? 'Stop weekly' : 'Refresh weekly') + '</button> <button class="btn btn-s" id="pf-e">Edit sites</button> <button class="btn btn-s" id="pf-a">Archive</button>' : '') + '</div></div>';
+      if (last) {
+        var t = last.totals;
+        html += '<div class="tiles">' + [['Sites', n(t.sites)], ['Organic traffic / mo', n(t.traffic)], ['Organic keywords', n(t.keywords)], ['Paid traffic / mo', n(t.paidTraffic)], ['Referring domains', n(t.refDomains)], ['Avg authority', n(t.avgRank)]]
+          .map(function (k) { return '<div class="card tile"><span class="k">' + k[0] + '</span><span class="v">' + k[1] + '</span></div>'; }).join('') + '</div>';
+        if (snaps.length > 1) { var mx = Math.max.apply(null, snaps.map(function (s) { return s.totals.traffic || 0; }).concat([1]));
+          html += '<div class="card-b"><p class="small muted">Combined organic traffic per refresh</p><svg class="spark wide" viewBox="0 0 ' + snaps.length * 10 + ' 40" aria-label="Combined organic traffic per refresh">' + snaps.map(function (s, i) {
+            var h = Math.max(1, Math.round((s.totals.traffic || 0) / mx * 40)); return '<rect x="' + i * 10 + '" y="' + (40 - h) + '" width="8" height="' + h + '"><title>' + esc(s.at.slice(0, 10)) + ': ' + n(s.totals.traffic) + '</title></rect>'; }).join('') + '</svg></div>'; }
+        html += '<div class="card-b"><p class="small muted">Last refresh ' + esc(when(last.at)) + ' by ' + esc(last.by) + ' · $' + Number(last.cost).toFixed(2) + ' · changes are against the refresh before</p><div class="tw"><table><thead><tr><th>Site</th><th>Authority</th><th>Backlinks</th><th>Referring domains</th><th>Spam</th><th>Organic traffic</th><th>Keywords</th><th>Paid traffic</th></tr></thead><tbody>' +
+          p.rows.map(function (x) { var v = x.prev || {}; return '<tr><td>' + esc(x.target) + '</td><td>' + n(x.rank) + ch(x.rank, v.rank) + '</td><td>' + n(x.backlinks) + '</td><td>' + n(x.refDomains) + ch(x.refDomains, v.refDomains) + '</td><td>' + n(x.spam) + '</td><td>' + n(x.traffic) + ch(x.traffic, v.traffic) + '</td><td>' + n(x.keywords) + '</td><td>' + n(x.paidTraffic) + '</td></tr>'; }).join('') +
+          '</tbody></table></div></div>';
+      } else html += '<div class="card-b"><p class="muted">' + p.targets.length + ' sites, not refreshed yet.' + (p.connected ? '' : ' Refreshing needs the agency’s DataForSEO login.') + '</p></div>';
+      html += '<div class="card-b" id="pf-ed" hidden><div class="field"><label for="pf-et">Sites, one per line</label><textarea id="pf-et" rows="6">' + esc(p.targets.map(function (x) { return x.target; }).join('\n')) + '</textarea></div><button class="btn btn-s btn-p" id="pf-es">Save sites</button></div></div>';
+      box.innerHTML = html;
+      var post = function (body) { return api('POST', '/api/portfolios/' + id, body).then(function (x) { if (x.status !== 200) toast(x.data.error); else loadPortfolios(body.archive ? null : id); }); };
+      if ($('pf-r')) $('pf-r').addEventListener('click', function () { this.disabled = true; this.textContent = 'Refreshing…';
+        api('POST', '/api/portfolios/' + id + '/refresh').then(function (x) { if (x.status !== 200) toast(x.data.error); else toast('Refreshed ($' + Number(x.data.cost).toFixed(2) + ')'); loadPortfolios(id); }); });
+      if ($('pf-wk')) $('pf-wk').addEventListener('click', function () { post({ weekly: !p.weekly }); });
+      if ($('pf-e')) $('pf-e').addEventListener('click', function () { $('pf-ed').hidden = !$('pf-ed').hidden; });
+      if ($('pf-es')) $('pf-es').addEventListener('click', function () { post({ text: $('pf-et').value }); });
+      if ($('pf-a')) $('pf-a').addEventListener('click', function () { if (confirm('Archive “' + p.name + '”? Its history is kept.')) post({ archive: true }); });
     });
   }
 

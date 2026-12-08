@@ -40,6 +40,37 @@ export function parseTargets(input: string): { targets: { target: string; type: 
 /** A CSV cell: quoted, and text a spreadsheet would run as a formula is prefixed with an apostrophe. */
 export const csvCell = (v: unknown) => { const s = v === null || v === undefined ? '' : String(v); return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
 
+const num = (v: unknown) => { const x = Number(v); return v === null || v === undefined || !Number.isFinite(x) ? null : Math.round(x); };
+/** The five bulk metrics for up to 2,000 targets, 1,000 per request. A failure is thrown with `cost` (what was charged) on it. */
+export async function bulkMetrics(f: typeof fetch, cred: string, targets: { target: string; type: 'domain' | 'page' }[]): Promise<{ rows: BatchRow[]; cost: number }> {
+  const by = new Map<string, BatchRow>(targets.map(t => [t.target, { target: t.target, type: t.type, rank: null, backlinks: null, refDomains: null, refMainDomains: null, spam: null,
+    traffic: null, keywords: null, paidTraffic: null, paidKeywords: null }]));
+  const find = (t: unknown) => { const k = String(t ?? '').toLowerCase(); return by.get(k) ?? by.get(k.replace(/^www\./, '')) ?? [...by.values()].find(r => r.target.toLowerCase() === k); };
+  let cost = 0;
+  try {
+    for (let s = 0; s < targets.length; s += 1000) {
+      const chunk = targets.slice(s, s + 1000).map(t => t.target);
+      const calls = await Promise.allSettled([
+        dataForSeo(f, cred, 'POST', '/backlinks/bulk_ranks/live', { targets: chunk, rank_scale: 'one_thousand' }),
+        dataForSeo(f, cred, 'POST', '/backlinks/bulk_backlinks/live', { targets: chunk }),
+        dataForSeo(f, cred, 'POST', '/backlinks/bulk_referring_domains/live', { targets: chunk }),
+        dataForSeo(f, cred, 'POST', '/backlinks/bulk_spam_score/live', { targets: chunk }),
+        dataForSeo(f, cred, 'POST', '/dataforseo_labs/google/bulk_traffic_estimation/live', { targets: chunk, location_code: 2840, language_code: 'en', item_types: ['organic', 'paid'] })]);
+      for (const c of calls) if (c.status === 'fulfilled') cost += c.value.cost;
+      const bad = calls.find(c => c.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (bad) throw bad.reason;
+      const items = (k: number) => ((calls[k] as PromiseFulfilledResult<{ result: any }>).value.result?.items ?? []) as any[];
+      for (const it of items(0)) { const r = find(it.target); if (r) r.rank = num(it.rank); }
+      for (const it of items(1)) { const r = find(it.target); if (r) r.backlinks = num(it.backlinks); }
+      for (const it of items(2)) { const r = find(it.target); if (r) { r.refDomains = num(it.referring_domains); r.refMainDomains = num(it.referring_main_domains); } }
+      for (const it of items(3)) { const r = find(it.target); if (r) r.spam = num(it.spam_score); }
+      for (const it of items(4)) { const r = find(it.target); if (r) { const o2 = it.metrics?.organic, p = it.metrics?.paid;
+        r.traffic = num(o2?.etv) ?? 0; r.keywords = num(o2?.count) ?? 0; r.paidTraffic = num(p?.etv) ?? 0; r.paidKeywords = num(p?.count) ?? 0; } }
+    }
+  } catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { cost }); }
+  return { rows: [...by.values()], cost };
+}
+
 export function createBatch(o: { db: DbConfig; secrets: SecretStore; fetchFn?: typeof fetch }) {
   const f = o.fetchFn ?? fetch;
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
@@ -54,8 +85,6 @@ export function createBatch(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
        INSERT INTO market_data_pulls (agency_id, client_id, kind, pulled_by, cost_usd, result, error)
          SELECT agency_id, id, 'batch', :'actor', :'cost'::numeric, :'r'::jsonb, nullif(:'e', '') FROM clients WHERE id = :'c'::uuid;
        SELECT 'null'::json; COMMIT;`, { actor, c: clientId, cost: cost.toFixed(4), r: JSON.stringify(result), e: error ?? '' });
-  const n = (v: unknown) => { const x = Number(v); return v === null || v === undefined || !Number.isFinite(x) ? null : Math.round(x); };
-
   async function run(m: Member, clientId: string, i: { name: string; text: string }) {
     need(m, clientId, 'edit');
     const { targets, invalid } = parseTargets(i.text);
@@ -66,37 +95,14 @@ export function createBatch(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
     if (q<number>(`SELECT to_json(count(*)) FROM batch_runs WHERE client_id = :'c'::uuid AND created_at > now() - interval '1 day';`, { c: clientId }) >= PER_DAY)
       throw new AuthError(429, `That’s ${PER_DAY} batches for this client today. Try again tomorrow.`);
     const cred = o.secrets.get(ref);
-    const by = new Map<string, BatchRow>(targets.map(t => [t.target, { target: t.target, type: t.type, rank: null, backlinks: null, refDomains: null, refMainDomains: null, spam: null,
-      traffic: null, keywords: null, paidTraffic: null, paidKeywords: null }]));
-    const find = (t: unknown) => { const k = String(t ?? '').toLowerCase(); return by.get(k) ?? by.get(k.replace(/^www\./, '')) ?? [...by.values()].find(r => r.target.toLowerCase() === k); };
-    let cost = 0;
-    try {
-      for (let s = 0; s < targets.length; s += 1000) {
-        const chunk = targets.slice(s, s + 1000).map(t => t.target);
-        const calls = await Promise.allSettled([
-          dataForSeo(f, cred, 'POST', '/backlinks/bulk_ranks/live', { targets: chunk, rank_scale: 'one_thousand' }),
-          dataForSeo(f, cred, 'POST', '/backlinks/bulk_backlinks/live', { targets: chunk }),
-          dataForSeo(f, cred, 'POST', '/backlinks/bulk_referring_domains/live', { targets: chunk }),
-          dataForSeo(f, cred, 'POST', '/backlinks/bulk_spam_score/live', { targets: chunk }),
-          dataForSeo(f, cred, 'POST', '/dataforseo_labs/google/bulk_traffic_estimation/live', { targets: chunk, location_code: 2840, language_code: 'en', item_types: ['organic', 'paid'] })]);
-        for (const c of calls) if (c.status === 'fulfilled') cost += c.value.cost;
-        const bad = calls.find(c => c.status === 'rejected') as PromiseRejectedResult | undefined;
-        if (bad) throw bad.reason;
-        const items = (k: number) => ((calls[k] as PromiseFulfilledResult<{ result: any }>).value.result?.items ?? []) as any[];
-        for (const it of items(0)) { const r = find(it.target); if (r) r.rank = n(it.rank); }
-        for (const it of items(1)) { const r = find(it.target); if (r) r.backlinks = n(it.backlinks); }
-        for (const it of items(2)) { const r = find(it.target); if (r) { r.refDomains = n(it.referring_domains); r.refMainDomains = n(it.referring_main_domains); } }
-        for (const it of items(3)) { const r = find(it.target); if (r) r.spam = n(it.spam_score); }
-        for (const it of items(4)) { const r = find(it.target); if (r) { const o2 = it.metrics?.organic, p = it.metrics?.paid;
-          r.traffic = n(o2?.etv) ?? 0; r.keywords = n(o2?.count) ?? 0; r.paidTraffic = n(p?.etv) ?? 0; r.paidKeywords = n(p?.count) ?? 0; } }
-      }
-    } catch (e) {
+    let rows: BatchRow[], cost = 0;
+    try { ({ rows, cost } = await bulkMetrics(f, cred, targets)); }
+    catch (e) {
       const msg = e instanceof AuthError ? e.message : 'DataForSEO couldn’t do that';
-      record(m.email, clientId, cost, { targets: targets.length }, msg);
+      record(m.email, clientId, (e as { cost?: number }).cost ?? 0, { targets: targets.length }, msg);
       if (e instanceof AuthError) throw e;
       throw new AuthError(502, msg);
     }
-    const rows = [...by.values()];
     const name = String(i.name ?? '').replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 120) || `${targets.length} ${targets.length === 1 ? 'target' : 'targets'}`;
     const id = q<string>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
       INSERT INTO batch_runs (agency_id, client_id, name, targets, rows, cost_usd, created_by) SELECT agency_id, id, :'n', :'t'::int, :'rows'::jsonb, :'cost'::numeric, :'actor' FROM clients WHERE id = :'c'::uuid
