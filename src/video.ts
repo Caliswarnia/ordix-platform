@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export type Runner = (cmd: 'ffmpeg' | 'ffprobe', args: string[], timeoutMs: number) => Promise<string>;
@@ -107,7 +108,7 @@ export function createVideo(o: { db: DbConfig; mediaDir: string; publicUrl: stri
   // Edits that were running when Ordix stopped can't finish; mark them so they can be run again.
   try {
     q(`BEGIN; SELECT set_config('app.actor', 'system:video', true) \\g /dev/null
-       UPDATE video_files SET status = 'failed', error = 'Ordix restarted during this edit. Run it again.', finished_at = now() WHERE status = 'processing';
+       UPDATE video_files SET status = 'failed', error = BRAND + ' restarted during this edit. Run it again.', finished_at = now() WHERE status = 'processing';
        SELECT 'null'::json; COMMIT;`);
   } catch { /* the table may not exist yet during migrations */ }
 
@@ -234,11 +235,11 @@ export function createVideo(o: { db: DbConfig; mediaDir: string; publicUrl: stri
       const p = as<any>(m, `SELECT to_json(v) FROM video_files v WHERE id = :'id'::uuid AND status = 'ready';`, { id: v.parent_id });
       if (p) { clip = p; start = Number(v.edit.start); end = Number(v.edit.end); }
     }
-    const title = String(v.original_name || 'Ordix video').replace(/\.\w+$/, '');
+    const title = String(v.original_name || BRAND + ' video').replace(/\.\w+$/, '');
     return {
       fileName: `${title.replace(/[^A-Za-z0-9 _()-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'ordix-video'}.fcpxml`,
       clipFile: clip.file_name, clipUrl: `${base}/video/${clip.file_name}`,
-      xml: fcpxml({ project: title, event: `Ordix – ${client}`, fileName: clip.file_name, clipName: String(clip.original_name || clip.file_name),
+      xml: fcpxml({ project: title, event: `${BRAND} – ${client}`, fileName: clip.file_name, clipName: String(clip.original_name || clip.file_name),
         duration: Number(clip.duration), width: clip.width, height: clip.height, fps: clip.fps || '30/1', hasAudio: clip.has_audio, start, end }),
     };
   }

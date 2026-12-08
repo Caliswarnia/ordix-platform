@@ -1,3 +1,4 @@
+import { BRAND } from './brand.ts';
 // A small PDF writer (no packages): US Letter pages, Helvetica and Helvetica-Bold (the PDF standard fonts, so nothing
 // is embedded), text with measured widths, filled rectangles and lines. Enough for branded reports with tables and
 // bar charts. Text is Windows-1252 (WinAnsi); characters outside it become "?".
@@ -85,7 +86,7 @@ export class Pdf {
     }
     objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
     objs[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map(k => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
-    const info = add(`<< /Title ${lit(this.title)} /Producer (Ordix) >>`);
+    const info = add(`<< /Title ${lit(this.title)} /Producer (${BRAND}) >>`);
     let out = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
     const offsets: number[] = [];
     objs.forEach((o, i) => { offsets.push(Buffer.byteLength(out, 'latin1')); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });

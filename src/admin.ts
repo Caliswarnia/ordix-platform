@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { query, type DbConfig } from './db.ts';
 import { createAgency } from './access.ts';
 import { issueTemporaryPassword } from './auth.ts';
+import { BRAND } from './brand.ts';
 
 const { positionals, values: v } = parseArgs({ allowPositionals: true, options: {
   name: { type: 'string' }, slug: { type: 'string' }, 'owner-email': { type: 'string' }, 'owner-name': { type: 'string' },
@@ -32,7 +33,7 @@ switch (positionals[0]) {
     const person = query<string>(db, `SELECT to_json(person_id) FROM memberships WHERE id = :'m'::uuid;`, { m: a.ownerMembershipId });
     const has = query<boolean>(db, `SELECT to_json(EXISTS (SELECT 1 FROM person_sign_in WHERE person_id = :'p'::uuid));`, { p: person });
     console.log(`Created ${v.name} (${v.slug}).`);
-    if (has) console.log(`${v['owner-email']} already has an Ordix login and will see the new workspace at next sign-in.`);
+    if (has) console.log(`${v['owner-email']} already has an ${BRAND} login and will see the new workspace at next sign-in.`);
     else console.log(`Owner ${v['owner-email']} temporary password (works once): ${issueTemporaryPassword(db, person, { resetMfa: false }, actor).temporaryPassword}`);
     break;
   }
@@ -59,7 +60,7 @@ switch (positionals[0]) {
     if (!v.email) fail('Use --email');
     const r = query(db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
       INSERT INTO ordix_staff (person_id, added_by) SELECT id, :'actor' FROM people WHERE email = lower(:'e') ON CONFLICT DO NOTHING RETURNING to_json(person_id); COMMIT;`, { actor, e: v.email! });
-    console.log(r ? `${v.email} is now Ordix staff (Ops page).` : `No change: ${v.email} has no Ordix login yet, or is already staff.`);
+    console.log(r ? `${v.email} is now ${BRAND} staff (Ops page).` : `No change: ${v.email} has no ${BRAND} login yet, or is already staff.`);
     break;
   }
   case 'forbid-aws': {

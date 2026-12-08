@@ -17,6 +17,7 @@ import { LinkedInError, createLinkedIn, littleText, type LinkedIn } from './link
 import { GoogleError, type Google } from './google.ts';
 import { gbpError } from './gbp.ts';
 import type { Connections } from './connections.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google';
@@ -168,7 +169,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (!xAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s X account first (Connected accounts)');
       const n = xLength(xText(p));
       if (n > X_LIMIT) throw new AuthError(400, `X posts can be up to ${X_LIMIT} characters (a link counts as 23); this one is ${n}`);
-      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For X, upload the image in Ordix');
+      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For X, upload the image in ' + BRAND);
     }
     if (p.networks.includes('google')) {
       if (!gbpLocation(p.client_id)) throw new AuthError(400, 'Choose the client’s Business Profile location first (Connected accounts, Google)');
@@ -177,7 +178,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
     if (p.networks.includes('linkedin')) {
       if (!linkedInPage(p.client_id)) throw new AuthError(400, 'Connect the client’s LinkedIn page first (Connected accounts)');
-      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For LinkedIn, upload the image in Ordix');
+      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
     }
   }
   /** An image uploaded to Ordix (needed for X, which takes the image's bytes rather than an address). */
@@ -224,7 +225,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected. Reconnect it in Connected accounts.');
         const token = await o.connections.accessToken(acct.conn);
         const img = p.image_url ? localMedia(p.image_url) : null;
-        if (p.image_url && !img) throw new AuthError(400, 'For X, upload the image in Ordix');
+        if (p.image_url && !img) throw new AuthError(400, 'For X, upload the image in ' + BRAND);
         const mediaIds = img ? [await x.uploadImage(token, img)] : [];
         results.x = await x.post(token, acct.username, { text: xText(p), mediaIds });
       } catch (e) {
@@ -237,7 +238,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!page) throw new AuthError(409, 'The client’s LinkedIn page isn’t connected. Reconnect LinkedIn in Connected accounts.');
         const token = await o.connections.accessToken(page.conn);
         const img = p.image_url ? localMedia(p.image_url) : null;
-        if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in Ordix');
+        if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
         const image = img ? await li.uploadImage(token, page.org, img) : undefined;
         results.linkedin = await li.post(token, page.org, { text: xText(p), image });
       } catch (e) {

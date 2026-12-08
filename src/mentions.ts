@@ -14,6 +14,7 @@ import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
 import { fetchPage, decode, type CrawlOptions } from './crawl.ts';
 import { grade } from './backlinks.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const text = (v: unknown, max: number) => decode(String(v ?? '').replace(/<[^>]+>/g, ' ').replace(/[\x00-\x1f]/g, ' ')).slice(0, max);
@@ -131,7 +132,7 @@ export function createMentions(o: { db: DbConfig; secrets: SecretStore; fetchFn?
         const host = new URL(t.url).hostname.toLowerCase().replace(/^www\./, '');
         const pg = await fetchPage(t.url, host, o.crawl);
         yes = linksTo(pg.html, site); if (yes) linked++;
-      } catch (e) { err = String((e as Error).message || 'Ordix couldn’t read the page').slice(0, 200); }
+      } catch (e) { err = String((e as Error).message || BRAND + ' couldn’t read the page').slice(0, 200); }
       q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
          UPDATE mentions SET links_to_client = nullif(:'y', '')::boolean, link_checked_at = now(), link_error = nullif(:'e', '') WHERE id = :'i'::uuid;
          SELECT 'null'::json; COMMIT;`, { actor, i: t.id, y: yes === null ? '' : String(yes), e: err });

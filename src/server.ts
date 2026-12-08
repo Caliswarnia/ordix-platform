@@ -52,6 +52,7 @@ import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import { createPublicApi } from './publicapi.ts';
 import type { DbConfig } from './db.ts';
+import { BRAND } from './brand.ts';
 
 const STATIC: Record<string, [string, string]> = {
   '/': ['app.html', 'text/html; charset=utf-8'],
@@ -63,6 +64,12 @@ const STATIC: Record<string, [string, string]> = {
   '/oauth/linkedin/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth.js': ['oauth.js', 'text/javascript; charset=utf-8'],
 };
+/** app.html carries the product name (BRAND_NAME) in a meta tag that app.js reads; other files pass through. */
+function brandPage(file: string, body: Buffer): Buffer {
+  if (file !== 'app.html') return body;
+  const safe = BRAND.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  return Buffer.from(body.toString('utf8').replace('<meta name="brand" content="">', `<meta name="brand" content="${safe}">`));
+}
 const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
@@ -209,7 +216,7 @@ export function createAppServer(o: AppOptions): Server {
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
   const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
-    [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
+    [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
 
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -315,7 +322,7 @@ export function createAppServer(o: AppOptions): Server {
         if (req.method === 'GET' && path === '/ops-agent/clients') return send(200, ops.clientsForAgent());
         if (req.method === 'GET' && a) return send(200, ops.action(a[1]));
         if (req.method === 'POST' && path === '/ops-agent/read') return send(200, await ops.read(s('clientId'), s('provider'), s('what'), s('target'), params));
-        if (req.method === 'POST' && path === '/ops-agent/actions') return send(200, { id: await ops.propose(actor, s('clientId'), s('provider'), s('action'), s('target'), params), next: 'An Ordix staff member approves it in the app' });
+        if (req.method === 'POST' && path === '/ops-agent/actions') return send(200, { id: await ops.propose(actor, s('clientId'), s('provider'), s('action'), s('target'), params), next: `An ${BRAND} staff member approves it in the app` });
         return send(404, { error: 'Not found' });
       }
       // The public API and MCP server (an API key, no session; read-only, with the key owner's access).
@@ -355,5 +362,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
   createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined), aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
-    .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
+    .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`${BRAND} at http://127.0.0.1:${port}`));
 }

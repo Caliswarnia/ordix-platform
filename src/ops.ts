@@ -9,6 +9,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { query, type DbConfig } from './db.ts';
 import { AuthError, matchTotp, fromBase32 } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
+import { BRAND } from './brand.ts';
 
 export type OpsFetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) =>
   Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
@@ -186,7 +187,7 @@ export function providers(f: OpsFetch, now: () => Date) {
       },
       async run(action: string, target: string, p: Record<string, any>) {
         // The file's version at proposal time is sent, so GitHub refuses if it changed since the diff was shown.
-        const author = { name: 'Ordix Ops', email: 'ops@ordixit.com' };
+        const author = { name: BRAND + ' Ops', email: 'ops@ordixit.com' };
         if (action === 'github.put_file') {
           const r = await api(`/repos/${target}/contents/${path(p.path)}`, { method: 'PUT', body: JSON.stringify({ message: p.message, branch: p.branch, content: Buffer.from(p.content, 'utf8').toString('base64'), committer: author, ...(p.sha ? { sha: p.sha } : {}) }) });
           return { commit: r.commit?.sha?.slice(0, 7), url: r.commit?.html_url };

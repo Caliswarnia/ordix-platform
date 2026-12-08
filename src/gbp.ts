@@ -10,6 +10,7 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { GoogleError, type Google } from './google.ts';
 import type { Connections } from './connections.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const STARS: Record<string, number> = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
@@ -22,7 +23,7 @@ export function gbpError(e: unknown): AuthError {
   if (e instanceof AuthError) return e;
   if (e instanceof GoogleError) {
     if (e.status === 401) return new AuthError(502, 'Google sign-in expired. Reconnect Google in Connected accounts.');
-    if (e.status === 403) return new AuthError(502, 'Google refused. The connected Google login must be an owner or manager of this Business Profile, and Google must have approved Ordix for the Business Profile APIs.');
+    if (e.status === 403) return new AuthError(502, 'Google refused. The connected Google login must be an owner or manager of this Business Profile, and Google must have approved ' + BRAND + ' for the Business Profile APIs.');
     if (e.status === 429) return new AuthError(429, e.message);
     return new AuthError(502, e.message);
   }

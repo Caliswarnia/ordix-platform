@@ -9,6 +9,7 @@
 import { promises as dns } from 'node:dns';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export type Hit = { ip: string; at: Date | null; path: string; status: number; ua: string };
@@ -127,7 +128,7 @@ export async function analyze(text: string, o: { audited: string[]; verify: Veri
       if (h.status >= 400) { const x = gErrors.get(`${h.path} ${h.status}`) ?? { hits: 0, status: h.status }; x.hits++; gErrors.set(`${h.path} ${h.status}`, x); }
     }
   }
-  if (!parsed) throw new AuthError(400, lines ? 'Those lines aren’t a web server access log Ordix can read (combined or common log format, or JSON lines)' : 'Paste or upload an access log');
+  if (!parsed) throw new AuthError(400, lines ? 'Those lines aren’t a web server access log ' + BRAND + ' can read (combined or common log format, or JSON lines)' : 'Paste or upload an access log');
   // Verify the busiest addresses of bots that publish their DNS (fake Googlebots are common).
   let budget = VERIFY_MAX;
   const verified: Record<string, { checked: number; real: number; fakeHits: number }> = {};

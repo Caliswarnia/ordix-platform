@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { query, type DbConfig } from './db.ts';
 import type { SecretStore } from './secrets.ts';
+import { BRAND } from './brand.ts';
 
 export interface Workspace { membershipId: string; agency: string; agencySlug: string; clientId: string | null; client: string | null; title: string; isOwner: boolean }
 export interface SignedIn { personId: string; email: string; fullName: string; mustChangePassword: boolean; workspaces: Workspace[]; workspace: Workspace | null }
@@ -187,7 +188,7 @@ export function createAuth(o: { db: DbConfig; secrets: SecretStore; issuer?: str
         }
         if (row.enrolled) return send(200, { next: 'code', challenge: newChallenge({ personId: row.id, email }) }), true;
         const secret = base32(randomBytes(20));
-        const issuer = o.issuer ?? 'Ordix';
+        const issuer = o.issuer ?? BRAND;
         return send(200, { next: 'enroll', challenge: newChallenge({ personId: row.id, email, enrollSecret: secret }), secret,
           otpauth: `otpauth://totp/${encodeURIComponent(`${issuer}:${email}`)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30` }), true;
       }

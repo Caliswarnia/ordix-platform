@@ -158,7 +158,7 @@ test('connecting LinkedIn: authorization code, the pages the person administers 
 test('posting to LinkedIn as the chosen page: escaped text with the link, an uploaded image, version headers', async () => {
   const up = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'jobs.png' });
   const ext = await post('Hiring', { image_url: 'https://cdn.example/x.png' });
-  assert.match(ext.data.error, /For LinkedIn, upload the image in Ordix/);
+  assert.match(ext.data.error, /For LinkedIn, upload the image in One Health/);
   calls.length = 0;
   const r = await post('Hiring forklift operators (Columbus) #jobs', { link_url: 'https://echelonstaffingsolutions.com/jobs/', image_url: up.data.url });
   assert.equal(r.status, 200, JSON.stringify(r.data));

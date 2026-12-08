@@ -10,6 +10,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export interface StripeConfig { secretKey: string; webhookSecret: string; priceId: string }
@@ -18,7 +19,7 @@ export type BillingFetch = (url: string, init?: { method?: string; headers?: Rec
 
 const API = 'https://api.stripe.com/v1';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const LAPSED_MESSAGE = 'Your agency’s Ordix subscription has lapsed, so Ordix is read-only for now (nothing is deleted). The agency owner can renew it under Billing.';
+export const LAPSED_MESSAGE = 'Your agency’s ' + BRAND + ' subscription has lapsed, so ' + BRAND + ' is read-only for now (nothing is deleted). The agency owner can renew it under Billing.';
 
 /** Stripe's form encoding: { a: { b: 1 }, c: [ { d: 2 } ] } -> a[b]=1&c[0][d]=2 */
 export function form(o: Record<string, unknown>, prefix = ''): string {
@@ -52,7 +53,7 @@ export function createBilling(o: { db: DbConfig; stripe?: StripeConfig; fetchFn?
   q(`UPDATE billing_config SET enforced = :'e'::boolean, updated_at = now() WHERE enforced IS DISTINCT FROM :'e'::boolean;`, { e: String(enabled) });
 
   async function stripe<T>(method: 'GET' | 'POST', path: string, params: Record<string, unknown> = {}, idem?: string): Promise<T> {
-    if (!o.stripe) throw new AuthError(409, 'Billing isn’t set up on this Ordix server');
+    if (!o.stripe) throw new AuthError(409, 'Billing isn’t set up on this ' + BRAND + ' server');
     const body = form(params);
     const r = await doFetch(API + path + (method === 'GET' && body ? '?' + body : ''), {
       method, body: method === 'POST' ? body : undefined,
@@ -106,9 +107,9 @@ export function createBilling(o: { db: DbConfig; stripe?: StripeConfig; fetchFn?
   /** A Stripe Checkout page for the subscription (the owner pays there; Ordix never sees the card). */
   async function checkout(m: Member): Promise<{ url: string }> {
     const agency = owner(m);
-    if (!o.stripe) throw new AuthError(409, 'Billing isn’t set up on this Ordix server');
+    if (!o.stripe) throw new AuthError(409, 'Billing isn’t set up on this ' + BRAND + ' server');
     const r = row(agency);
-    if (r.plan === 'comped') throw new AuthError(409, 'Your agency doesn’t pay for Ordix');
+    if (r.plan === 'comped') throw new AuthError(409, 'Your agency doesn’t pay for ' + BRAND);
     if (r.subscription && !['canceled', 'incomplete_expired'].includes(r.status)) throw new AuthError(409, 'Your agency already has a subscription; manage it in the billing portal');
     let customer = r.customer;
     if (!customer) {

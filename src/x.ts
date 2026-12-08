@@ -5,6 +5,7 @@
 //   authorize: https://x.com/i/oauth2/authorize   token/refresh: POST https://api.x.com/2/oauth2/token   revoke: POST https://api.x.com/2/oauth2/revoke
 //   me: GET /2/users/me   image: POST /2/media/upload { media (base64), media_category: tweet_image }   post: POST /2/tweets { text, media: { media_ids } }
 import { createHash, randomBytes } from 'node:crypto';
+import { BRAND } from './brand.ts';
 
 export class XError extends Error {
   status: number; reconnect: boolean;
@@ -39,7 +40,7 @@ export function createX(fetchFn: typeof fetch = fetch) {
     if (init.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.json); }
     let r: Response;
     try { r = await fetchFn(url, { method, headers, body, redirect: 'error' }); }
-    catch { throw new XError(502, 'Ordix couldn’t reach X. Try again.'); }
+    catch { throw new XError(502, BRAND + ' couldn’t reach X. Try again.'); }
     const data: any = await r.json().catch(() => ({}));
     if (r.ok) return data;
     const detail = String(data?.detail ?? data?.error_description ?? data?.title ?? data?.errors?.[0]?.message ?? data?.error ?? '').slice(0, 200);
@@ -48,7 +49,7 @@ export function createX(fetchFn: typeof fetch = fetch) {
       throw new XError(401, 'X sign-in expired or was revoked. Reconnect the X account.', true);
     if (r.status === 402 || /credit|CreditsDepleted|payment/i.test(detail)) throw new XError(402, 'X refused: the X developer app has no API credits left. Add credits in the X Developer Console.');
     if (r.status === 403) throw new XError(403, `X refused${detail ? `: ${detail}` : ''}.`);
-    if (r.status === 429) throw new XError(429, 'X asked Ordix to slow down. Try again in a few minutes.');
+    if (r.status === 429) throw new XError(429, 'X asked ' + BRAND + ' to slow down. Try again in a few minutes.');
     throw new XError(r.status >= 500 ? 502 : 400, `X couldn’t do that (${r.status}${detail ? `: ${detail}` : ''}).`);
   }
   const tokens = (d: any) => {

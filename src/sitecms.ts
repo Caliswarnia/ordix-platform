@@ -16,6 +16,7 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { CMS_KEYS } from './sitehealth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Res = { status: number; data: any; location?: string | null };
@@ -32,7 +33,7 @@ export const WP_FIELDS: Record<string, { title: string; desc: string; name: stri
 /** A must-use plugin that opens the SEO plugin's two fields to the WordPress API for people who can edit the post. */
 export function wpSnippet(plugin: string): string {
   const f = WP_FIELDS[plugin] ?? WP_FIELDS.yoast;
-  return `<?php\n// Lets Ordix (and other apps signed in as an editor) set the ${f.name} title and meta description.\n` +
+  return `<?php\n// Lets ${BRAND} (and other apps signed in as an editor) set the ${f.name} title and meta description.\n` +
     `// Save as wp-content/mu-plugins/ordix-seo-fields.php\nadd_action('init', function () {\n` +
     `  foreach (['${f.title}', '${f.desc}'] as $key) {\n    foreach (['post', 'page'] as $type) {\n` +
     `      register_post_meta($type, $key, ['type' => 'string', 'single' => true, 'show_in_rest' => true,\n` +
@@ -58,10 +59,10 @@ export function createSiteCms(o: { db: DbConfig; secrets: SecretStore; mayPublis
   const wf = (token: string) => (method: string, path: string, body?: unknown) =>
     call(`https://api.webflow.com/v2${path}`, { method, body, headers: { authorization: `Bearer ${token}` } });
   const fail = (name: string, r: Res, what: string): never => {
-    if (r.status >= 300 && r.status < 400) throw new AuthError(502, `${name} sent Ordix to another address (${String(r.location ?? '').slice(0, 120)}). Connect the site with that address.`);
+    if (r.status >= 300 && r.status < 400) throw new AuthError(502, `${name} sent ${BRAND} to another address (${String(r.location ?? '').slice(0, 120)}). Connect the site with that address.`);
     if (r.status === 401) throw new AuthError(502, `${name} rejected the sign-in. Connect the site again with a new ${name === 'WordPress' ? 'application password' : 'token'}.`);
     if (r.status === 403) throw new AuthError(502, `${name} refused to ${what}. ${name === 'WordPress' ? 'The WordPress user needs to be an Editor or Administrator.' : 'The token needs Pages and Sites: read and write.'}`);
-    if (r.status === 429) throw new AuthError(429, `${name} asked Ordix to slow down. Try again in a minute.`);
+    if (r.status === 429) throw new AuthError(429, `${name} asked ${BRAND} to slow down. Try again in a minute.`);
     throw new AuthError(502, `${name} couldn’t ${what} (${r.status}${r.data?.message ? `: ${String(r.data.message).slice(0, 120)}` : ''}).`);
   };
   const siteOf = (clientId: string) => q<Site | null>(`SELECT to_json(x) FROM (SELECT s.platform, s.site_url AS "siteUrl", s.site_id AS "siteId", s.username,
@@ -85,7 +86,7 @@ export function createSiteCms(o: { db: DbConfig; secrets: SecretStore; mayPublis
       if (!username || password.replace(/\s/g, '').length < 16) throw new AuthError(400, 'Enter the WordPress username and an application password (Users → Profile → Application Passwords)');
       const api = wp({ siteUrl, username }, password);
       const me = await api('GET', '/wp/v2/users/me?context=edit');
-      if (me.status === 404) throw new AuthError(400, 'Ordix couldn’t find the WordPress API at that address');
+      if (me.status === 404) throw new AuthError(400, BRAND + ' couldn’t find the WordPress API at that address');
       if (me.status !== 200) fail('WordPress', me, 'sign in');
       const caps = me.data?.capabilities ?? {};
       if (!caps.edit_pages || !caps.edit_posts || !caps.edit_others_pages) throw new AuthError(400, 'This WordPress user can’t edit every page. Use an Editor or Administrator.');
@@ -105,7 +106,7 @@ export function createSiteCms(o: { db: DbConfig; secrets: SecretStore; mayPublis
       const matches = want ? list.filter(s => s.id === want)
         : list.filter(s => (s.customDomains ?? []).some(d => sameSite(String(d.url).replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase(), domain)));
       const site = matches.length === 1 ? matches[0] : !want && list.length === 1 ? list[0] : null;
-      if (!site) throw new AuthError(400, list.length ? `Ordix couldn’t tell which Webflow site is ${domain ?? 'this client’s'}. Enter its site ID.` : 'This token can’t see any Webflow site');
+      if (!site) throw new AuthError(400, list.length ? `${BRAND} couldn’t tell which Webflow site is ${domain ?? 'this client’s'}. Enter its site ID.` : 'This token can’t see any Webflow site');
       if (domain && (site.customDomains ?? []).length && !(site.customDomains ?? []).some(d => sameSite(String(d.url).replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase(), domain)))
         throw new AuthError(400, `That Webflow site isn’t published on this client’s website (${domain})`);
       const pages = await api('GET', `/sites/${site.id}/pages?limit=1`);
@@ -202,10 +203,10 @@ export function createSiteCms(o: { db: DbConfig; secrets: SecretStore; mayPublis
             const hit = (r.data as { id: number; link: string; meta?: Record<string, unknown> }[]).find(x => { try { return trimPath(new URL(x.link).pathname) === path; } catch { return false; } });
             if (hit) { item = hit; type = t; break; }
           }
-          if (!item) { skipped.push({ fix, why: 'Ordix couldn’t find a WordPress page or post at that address (it may be an archive or come from another plugin)' }); continue; }
+          if (!item) { skipped.push({ fix, why: BRAND + ' couldn’t find a WordPress page or post at that address (it may be an archive or come from another plugin)' }); continue; }
         }
         const key = isTitle(fix) ? fields.title : fields.desc;
-        if (!item.meta || !(key in item.meta)) { skipped.push({ fix, why: `${fields.name}’s fields aren’t open to the WordPress API yet. Add the Ordix snippet shown in Connected accounts, then apply again.` }); continue; }
+        if (!item.meta || !(key in item.meta)) { skipped.push({ fix, why: `${fields.name}’s fields aren’t open to the WordPress API yet. Add the ${BRAND} snippet shown in Connected accounts, then apply again.` }); continue; }
         const r = await api('POST', `/wp/v2/${type}/${item.id}`, { meta: { [key]: fix.suggestion } });
         if (r.status !== 200) { if (r.status === 401 || r.status === 429) fail('WordPress', r, 'save the page'); skipped.push({ fix, why: `WordPress didn’t save it (${r.status})` }); continue; }
         if (r.data?.meta && r.data.meta[key] !== fix.suggestion) { skipped.push({ fix, why: 'WordPress accepted the change but didn’t keep it; check the SEO plugin’s settings' }); continue; }
@@ -231,7 +232,7 @@ export function createSiteCms(o: { db: DbConfig; secrets: SecretStore; mayPublis
         ?? (path === '/' ? pages.find(p => !p.parentId && !p.collectionId && (p.slug === '' || p.slug === 'index' || p.publishedPath === '/index')) : undefined);
       if (!page) {
         const template = pages.some(p => p.collectionId && p.publishedPath && path.startsWith(trimPath(p.publishedPath).replace(/\/[^/]*$/, '') + '/'));
-        skipped.push({ fix, why: template ? 'this is a CMS collection page; its title comes from the collection’s fields. Change it in the Webflow CMS.' : 'Ordix couldn’t find a Webflow page at that address' }); continue;
+        skipped.push({ fix, why: template ? 'this is a CMS collection page; its title comes from the collection’s fields. Change it in the Webflow CMS.' : BRAND + ' couldn’t find a Webflow page at that address' }); continue;
       }
       if (page.collectionId) { skipped.push({ fix, why: 'this is a CMS collection page; its title comes from the collection’s fields. Change it in the Webflow CMS.' }); continue; }
       const now = isTitle(fix) ? (page.seo?.title || page.title || '') : (page.seo?.description || '');

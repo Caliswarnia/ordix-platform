@@ -14,6 +14,7 @@ import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
 import { cleanKeyword, cleanLocation } from './keywords.ts';
 import { fetchPage, parsePage, decode, strip, type CrawlOptions } from './crawl.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const PER_DAY = 30;
@@ -161,7 +162,7 @@ export function createWriting(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     const keyword = kwOf(keywordIn), domain = info(clientId).domain;
     if (!domain) throw new AuthError(400, 'Add the client’s website first');
     let pg: { url: string; status: number; html: string };
-    try { pg = await fetchPage(url.trim(), bare(domain), o.crawl); } catch (e) { throw new AuthError(400, (e as Error).message || 'Ordix couldn’t read that page'); }
+    try { pg = await fetchPage(url.trim(), bare(domain), o.crawl); } catch (e) { throw new AuthError(400, (e as Error).message || BRAND + ' couldn’t read that page'); }
     const facts = parsePage(pg.html, pg.url, pg.status, 0);
     const body = pg.html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>|<nav[\s\S]*?<\/nav>|<header[\s\S]*?<\/header>|<footer[\s\S]*?<\/footer>/gi, ' ');
     const text = strip(body.replace(/<\/(p|h[1-6]|li|div|br|section|article)>/gi, '. '));

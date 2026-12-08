@@ -14,6 +14,7 @@ import type { SecretStore } from './secrets.ts';
 import type { Social } from './social.ts';
 import { xLength } from './x.ts';
 import { ASSISTANT_MODEL } from './assistant.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export type AiProvider = 'anthropic' | 'openai' | 'gemini';
@@ -37,7 +38,7 @@ export function createStudioAi(fetchFn: typeof fetch = fetch) {
     const auth: Record<string, string> = p === 'openai' ? { authorization: `Bearer ${key}` } : { 'x-goog-api-key': key };
     try {
       r = await fetchFn(url, { method: body ? 'POST' : 'GET', redirect: 'error', headers: { 'content-type': 'application/json', ...auth }, body: body ? JSON.stringify(body) : undefined });
-    } catch { throw new AuthError(502, `Ordix couldn’t reach ${name(p)}. Try again.`); }
+    } catch { throw new AuthError(502, `${BRAND} couldn’t reach ${name(p)}. Try again.`); }
     const d: any = await r.json().catch(() => ({}));
     if (r.status === 401 || r.status === 403 || (r.status === 400 && /api key/i.test(String(d?.error?.message))))
       throw new AuthError(400, `${name(p)} rejected the API key. Check it and save it again.`);
@@ -50,7 +51,7 @@ export function createStudioAi(fetchFn: typeof fetch = fetch) {
     if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) throw new AuthError(400, 'Claude rejected the API key. Check it and save it again.');
     if (e instanceof Anthropic.NotFoundError) throw new AuthError(400, 'Claude doesn’t offer that model to this key. Check the model name.');
     if (e instanceof Anthropic.RateLimitError) throw new AuthError(429, 'Claude refused for now (rate limit). Try again in a minute.');
-    if (e instanceof Anthropic.APIError) { console.error(e); throw new AuthError(502, 'Ordix couldn’t get an answer from Claude. Try again.'); }
+    if (e instanceof Anthropic.APIError) { console.error(e); throw new AuthError(502, BRAND + ' couldn’t get an answer from Claude. Try again.'); }
     throw e;
   };
   const gm = (model: string) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`;
@@ -152,7 +153,7 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
     const ag = q<{ model: string; secret_ref: string } | null>(`SELECT to_json(x) FROM (SELECT k.model, k.secret_ref FROM agency_assistant_keys k
       JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid) x;`, { c: clientId });
     if (ag) return { provider: 'anthropic', model: ag.model || ASSISTANT_MODEL, imageModel: '', key: o.secrets.get(ag.secret_ref), own: false };
-    throw new AuthError(409, 'Connect an AI for this client first (AI studio), or the agency owner can add an Anthropic key in Ask Ordix.');
+    throw new AuthError(409, 'Connect an AI for this client first (AI studio), or the agency owner can add an Anthropic key in Ask ' + BRAND + '.');
   }
 
   function overview(m: Member, clientId: string) {
@@ -320,7 +321,7 @@ Don't put the link in the text (it's added separately). Hashtags: at most three,
     const img = await ai.image(who.provider, who.key, who.imageModel,
       `A square social media image for ${name}, to go with this post: "${d.content.slice(0, 600)}". ${extra.trim().slice(0, 500)} ` +
       'Photographic or clean graphic style, no logos, no words or letters in the image, nothing misleading.');
-    if (img.type !== 'image/png' && img.type !== 'image/jpeg') throw new AuthError(502, 'The AI returned an image type Ordix can’t post. Try again.');
+    if (img.type !== 'image/png' && img.type !== 'image/jpeg') throw new AuthError(502, 'The AI returned an image type ' + BRAND + ' can’t post. Try again.');
     const { url } = o.social.upload(m, d.client_id, `data:${img.type};base64,${img.base64}`, 'ai-image');
     as(m, `UPDATE studio_drafts SET image_url = :'u', updated_at = now() WHERE id = :'id'::uuid; SELECT 'null'::json;`, { id, u: url });
     return { imageUrl: url };

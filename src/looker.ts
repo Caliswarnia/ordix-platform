@@ -1,3 +1,4 @@
+import { BRAND } from './brand.ts';
 // Looker Studio connector data (Ahrefs parity): flat tables for dashboards, read with an Ordix API key (041) through
 //   GET /v1/looker/datasets                       the datasets and their fields
 //   GET /v1/looker/data/<dataset>/<client id>     { dataset, fields, rows } for one client
@@ -32,9 +33,9 @@ export const DATASETS: Record<string, Dataset> = {
     fields: [dim('week', 'Week', r => ymd(r.week) ?? r.week), met('sessions', 'Sessions', r => r.total)] },
   ai_referrals: { label: 'Visits from AI assistants (GA4)', about: 'Sessions from ChatGPT, Perplexity, Gemini, Claude and others', path: 'traffic-sources', rows: d => arr(d.ai),
     fields: [dim('assistant', 'Assistant', r => r.source), met('sessions', 'Sessions', r => r.sessions), met('sessions_prev', 'Sessions (28 days before)', r => r.sessionsPrev), met('key_events', 'Key events', r => r.keyEvents)] },
-  web_daily: { label: 'Web analytics by day', about: 'Ordix’s own script: visitors and page views, last 30 days', path: 'web-analytics', rows: d => arr(d.days),
+  web_daily: { label: 'Web analytics by day', about: BRAND + '’s own script: visitors and page views, last 30 days', path: 'web-analytics', rows: d => arr(d.days),
     fields: [dim('date', 'Date', r => ymd(r.day), 'YEAR_MONTH_DAY'), met('visitors', 'Visitors', r => r.visitors), met('pageviews', 'Page views', r => r.pageviews)] },
-  web_pages: { label: 'Web analytics top pages', about: 'Top pages from Ordix’s own script, last 30 days', path: 'web-analytics', rows: d => arr(d.pages),
+  web_pages: { label: 'Web analytics top pages', about: 'Top pages from ' + BRAND + '’s own script, last 30 days', path: 'web-analytics', rows: d => arr(d.pages),
     fields: [dim('path', 'Page', r => r.path), met('pageviews', 'Page views', r => r.pageviews), met('visitors', 'Visitors', r => r.visitors)] },
   web_channels: { label: 'Web analytics channels', about: 'Visitors by channel (incl. AI assistants), last 30 days and the 30 before', path: 'web-analytics', rows: d => arr(d.channels),
     fields: [dim('channel', 'Channel', r => r.channel), met('visitors', 'Visitors', r => r.visitors), met('visitors_prev', 'Visitors (30 days before)', r => r.visitorsPrev)] },

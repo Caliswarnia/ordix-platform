@@ -12,6 +12,7 @@ import { datasets as lookerDatasets, data as lookerData } from './looker.ts';
 import type { IncomingMessage } from 'node:http';
 import { query, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export const KEY = /^ordix_[A-Za-z0-9_-]{43}$/;
@@ -44,7 +45,7 @@ export const TOOLS: Tool[] = [
   C('get_ai_search', 'ai', 'AI search visibility: how often answer engines mention the client, and the gaps.'),
   C('get_mentions', 'mentions', 'Web mentions of the brand and link prospects.'),
   C('get_content_inventory', 'inventory', 'Every page with search clicks, problems and a suggested action.'),
-  C('get_web_analytics', 'web-analytics', 'Ordix web analytics: visitors, page views, channels and top pages (last 30 days).'),
+  C('get_web_analytics', 'web-analytics', BRAND + ' web analytics: visitors, page views, channels and top pages (last 30 days).'),
   C('get_business_profile', 'gbp', 'Google Business Profile reviews, rating and posts.'),
   C('get_portfolios', 'portfolios', 'Portfolios (groups of sites) with their latest totals.'),
   C('get_reports', 'reports', 'Reports made and report schedules.'),
@@ -96,7 +97,7 @@ export function createPublicApi(o: { db: DbConfig; handle: (req: IncomingMessage
   /** The member a request's key acts as (401 otherwise), counted against the per-minute limit. */
   function resolve(header: string | undefined): Member {
     const t = (header ?? '').match(/^Bearer\s+(\S+)$/)?.[1] ?? '';
-    if (!KEY.test(t)) throw new AuthError(401, 'Send an Ordix API key: Authorization: Bearer ordix_…');
+    if (!KEY.test(t)) throw new AuthError(401, 'Send an ' + BRAND + ' API key: Authorization: Bearer ordix_…');
     const s = q<(Member & { keyId: string }) | null>(`SELECT api_key_session(:'h');`, { h: sha(t) });
     if (!s) throw new AuthError(401, 'That API key is revoked, expired or no longer allowed');
     const now = Math.floor(Date.now() / 60000);
@@ -108,7 +109,7 @@ export function createPublicApi(o: { db: DbConfig; handle: (req: IncomingMessage
 
   /** GET /v1/<path>: the matching /api read route. */
   async function v1(req: IncomingMessage, path: string) {
-    if (req.method !== 'GET') throw new AuthError(405, 'The Ordix API only reads (GET)');
+    if (req.method !== 'GET') throw new AuthError(405, 'The ' + BRAND + ' API only reads (GET)');
     const m = resolve(req.headers.authorization);
     const sub = path.slice(3);
     // Looker Studio connector (src/looker.ts): fixed datasets, each one of the client read routes below, flattened.
@@ -140,8 +141,8 @@ export function createPublicApi(o: { db: DbConfig; handle: (req: IncomingMessage
       case 'initialize': {
         const asked = String(x.params?.protocolVersion ?? '');
         return reply({ protocolVersion: ['2025-06-18', '2025-03-26', '2024-11-05'].includes(asked) ? asked : '2025-06-18', capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'ordix', title: 'Ordix', version: o.version ?? '1.0.0' },
-          instructions: 'Read-only access to the agency’s clients in Ordix (SEO, site health, keywords, backlinks, competitors, analytics, reviews). Call list_clients first for client ids. Numbers are what Ordix has stored or fetched; say when something isn’t connected.' });
+          serverInfo: { name: 'ordix', title: BRAND, version: o.version ?? '1.0.0' },
+          instructions: 'Read-only access to the agency’s clients in ' + BRAND + ' (SEO, site health, keywords, backlinks, competitors, analytics, reviews). Call list_clients first for client ids. Numbers are what ' + BRAND + ' has stored or fetched; say when something isn’t connected.' });
       }
       case 'ping': return reply({});
       case 'tools/list':
@@ -158,7 +159,7 @@ export function createPublicApi(o: { db: DbConfig; handle: (req: IncomingMessage
           if (text.length > 200_000) text = text.slice(0, 200_000) + '… (cut: the answer was over 200,000 characters)';
           return reply({ content: [{ type: 'text', text }] });
         } catch (e) {
-          if (!(e instanceof AuthError)) { console.error(e); return reply({ isError: true, content: [{ type: 'text', text: 'Something went wrong in Ordix' }] }); }
+          if (!(e instanceof AuthError)) { console.error(e); return reply({ isError: true, content: [{ type: 'text', text: 'Something went wrong in ' + BRAND }] }); }
           return reply({ isError: true, content: [{ type: 'text', text: e.message }] });
         }
       }

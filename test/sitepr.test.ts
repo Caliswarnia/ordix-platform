@@ -146,7 +146,7 @@ test('one pull request on a new branch with the exact edits; the rest are listed
   assert.ok(!puts.some(w => w.path.includes('node_modules')), 'dependency folders aren’t searched');
   const pull = writes.find(w => w.path === '/repos/acme/site/pulls')!.body;
   assert.equal(pull.base, 'main');
-  assert.match(pull.body, /merge here or from Ordix/);
+  assert.match(pull.body, /merge here or from One Health/);
   assert.match(pull.body, /Not included[\s\S]*appears in 2 places/);
   assert.ok(!writes.some(w => /merge/.test(w.path)), 'opening a pull request doesn\u2019t merge it');
 

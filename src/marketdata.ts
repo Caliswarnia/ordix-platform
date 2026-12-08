@@ -13,6 +13,7 @@ import { pullGate, lastPullAt, budgetFor } from './budget.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import type { Backlinks } from './backlinks.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Kind = 'discover' | 'ad_keywords' | 'backlinks';
@@ -37,7 +38,7 @@ export async function dataForSeo(f: typeof fetch, cred: string, method: 'GET' | 
   try {
     r = await f(`${API}${path}`, { method, redirect: 'error', headers: { authorization: `Basic ${Buffer.from(cred).toString('base64')}`, 'content-type': 'application/json', accept: 'application/json' },
       body: task ? JSON.stringify([task]) : undefined });
-  } catch { throw new AuthError(502, 'Ordix couldn’t reach DataForSEO. Try again.'); }
+  } catch { throw new AuthError(502, BRAND + ' couldn’t reach DataForSEO. Try again.'); }
   const d: any = await r.json().catch(() => ({}));
   if (r.status === 401 || d?.status_code === 40100) throw new AuthError(400, 'DataForSEO rejected the API login. Check it under API Access in DataForSEO and save it again.');
   if (r.status === 402 || d?.status_code === 40200 || d?.tasks?.[0]?.status_code === 40200) throw new AuthError(402, 'The DataForSEO balance is empty. Add funds in DataForSEO, then try again.');

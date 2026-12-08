@@ -17,6 +17,7 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
 import { PR_FIXABLE } from './sitehealth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: number; data: any }>;
@@ -111,7 +112,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
         'suggestion', coalesce(nullif(ai->>'text', ''), suggestion), 'current', current_value, 'ai', ai) ORDER BY found_at), '[]')
       FROM site_fixes WHERE client_id = :'c'::uuid AND status = 'approved' AND pr_url IS NULL AND applied_at IS NULL AND check_key = ANY (string_to_array(:'k', ','));`,
       { c: clientId, k: PR_FIXABLE.join(',') });
-    if (!fixes.length) throw new AuthError(409, 'No approved fixes are waiting that Ordix can make in a pull request');
+    if (!fixes.length) throw new AuthError(409, 'No approved fixes are waiting that ' + BRAND + ' can make in a pull request');
     const gh = github(o.secrets.get(repo.ref));
     const base = await gh('GET', `/repos/${repo.repo}/git/ref/heads/${encodeURIComponent(repo.branch)}`);
     if (base.status !== 200) fail(base, `read the ${repo.branch} branch`);
@@ -144,7 +145,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
             const w = await read(p); if (!w) continue;
             for (const form of forms) for (let i = 0; i < count(w.text, form); i++) hits.push({ path: p, form });
           }
-          if (hits.length !== 1) { skipped.push({ fix, why: hits.length ? `the current text appears in ${hits.length} places, so Ordix can’t tell which one to change` : 'the current text isn’t written out in the repository (it may be put together from parts), so change it by hand' }); continue; }
+          if (hits.length !== 1) { skipped.push({ fix, why: hits.length ? `the current text appears in ${hits.length} places, so ${BRAND} can’t tell which one to change` : 'the current text isn’t written out in the repository (it may be put together from parts), so change it by hand' }); continue; }
           const w = files.get(hits[0].path)!, replacement = hits[0].form === fix.current ? fix.suggestion : esc(fix.suggestion);
           w.text = w.text.replace(hits[0].form, () => replacement);
           applied.push({ fix, file: hits[0].path, what: `${fix.key === 'title_long' ? 'Title' : 'Meta description'}: “${fix.current}” → “${fix.suggestion}”` });
@@ -193,14 +194,14 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
         } else if (fix.key === 'robots_missing') {
           const target = `${repo.root}robots.txt`;
           if (blobs.has(target) || files.has(target)) { skipped.push({ fix, why: `${target} already exists in the repository` }); continue; }
-          if (!blobs.has(`${repo.root}index.html`)) { skipped.push({ fix, why: 'Ordix can’t tell where the published site files live (no index.html at the site folder)' }); continue; }
+          if (!blobs.has(`${repo.root}index.html`)) { skipped.push({ fix, why: BRAND + ' can’t tell where the published site files live (no index.html at the site folder)' }); continue; }
           const text = `User-agent: *\nAllow: /\n\nSitemap: https://${repo.domain}/sitemap.xml\n`;
           files.set(target, { sha: null, text, original: '' });
           applied.push({ fix, file: target, what: 'robots.txt added (allows crawling, lists the sitemap)' });
         }
       } catch (e) {
         if (e instanceof AuthError && e.status === 502) throw e;
-        skipped.push({ fix, why: 'Ordix couldn’t read that page’s file' });
+        skipped.push({ fix, why: BRAND + ' couldn’t read that page’s file' });
       }
     }
     if (!applied.length) return { url: null, applied: 0, skipped: skipped.map(s => ({ id: s.fix.id, title: s.fix.title, why: s.why })) };
@@ -212,13 +213,13 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     for (const [path, w] of files) {
       if (w.text === w.original) continue;
       const put = await gh('PUT', `/repos/${repo.repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, {
-        message: `Ordix site fix: ${path}`, content: b64(w.text), branch, ...(w.sha ? { sha: w.sha } : {}) });
+        message: `${BRAND} site fix: ${path}`, content: b64(w.text), branch, ...(w.sha ? { sha: w.sha } : {}) });
       if (put.status !== 200 && put.status !== 201) fail(put, `commit ${path}`);
     }
-    const body = [`Site health fixes approved in Ordix for **${repo.domain ?? repo.repo}**. Review the wording and the preview build, then merge here or from Ordix.`, '',
+    const body = [`Site health fixes approved in ${BRAND} for **${repo.domain ?? repo.repo}**. Review the wording and the preview build, then merge here or from ${BRAND}.`, '',
       '### Changes', ...applied.map(a => `- \`${a.file}\`: ${a.what}`),
       ...(skipped.length ? ['', '### Not included (change by hand)', ...skipped.map(s => `- ${s.fix.title}${s.fix.url ? ` (${s.fix.url})` : ''}: ${s.why}`)] : []),
-      '', `Opened by ${m.email} through Ordix.`].join('\n');
+      '', `Opened by ${m.email} through ${BRAND}.`].join('\n');
     const pr = await gh('POST', `/repos/${repo.repo}/pulls`, { title: `Site health fixes (${applied.length})`, head: branch, base: repo.branch, body });
     if (pr.status !== 201) fail(pr, 'open the pull request');
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
@@ -242,7 +243,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     if (!repo) throw new AuthError(409, 'Connect the website\u2019s GitHub repository first (Connected accounts)');
     const fixes = q<{ branch: string; n: number }[]>(`SELECT coalesce(json_agg(DISTINCT jsonb_build_object('branch', pr_branch, 'n', pr_number)), '[]')
       FROM site_fixes WHERE client_id = :'c'::uuid AND pr_number = :'n'::int;`, { c: clientId, n: String(prNumber) });
-    if (!fixes.length) throw new AuthError(404, 'Ordix didn\u2019t open that pull request for this client');
+    if (!fixes.length) throw new AuthError(404, BRAND + ' didn\u2019t open that pull request for this client');
     const gh = github(o.secrets.get(repo.ref));
     let pr = await gh('GET', `/repos/${repo.repo}/pulls/${prNumber}`);
     if (pr.status !== 200) fail(pr, 'read the pull request');
@@ -255,7 +256,7 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     if (pr.data.mergeable === false) throw new AuthError(409, 'GitHub can\u2019t merge this pull request cleanly (the files changed since). Close it in GitHub and send the fixes again.');
     if (pr.data.mergeable_state === 'blocked') throw new AuthError(409, 'The repository\u2019s branch rules block this merge (required reviews or checks). Merge it in GitHub.');
     const r = await gh('PUT', `/repos/${repo.repo}/pulls/${prNumber}/merge`, { merge_method: 'squash', sha: pr.data.head?.sha,
-      commit_title: `${pr.data.title} (#${prNumber})`, commit_message: `Merged from Ordix by ${m.email}.` });
+      commit_title: `${pr.data.title} (#${prNumber})`, commit_message: `Merged from ${BRAND} by ${m.email}.` });
     if (r.status === 405 || r.status === 409) throw new AuthError(409, `GitHub didn\u2019t merge it: ${String(r.data?.message ?? 'not mergeable').slice(0, 160)}`);
     if (r.status !== 200) fail(r, 'merge the pull request');
     const branch = fixes[0].branch;
@@ -289,14 +290,14 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     const paths = new Set((tree.data.tree ?? []).filter((t: { type: string }) => t.type === 'blob').map((t: { path: string }) => t.path));
     const target = `${repo.root}${name}`;
     if (paths.has(target)) return { url: null, exists: true, path: target };
-    if (!paths.has(`${repo.root}index.html`)) throw new AuthError(409, 'Ordix can’t tell where the published site files live (no index.html at the site folder). Add the file by hand.');
+    if (!paths.has(`${repo.root}index.html`)) throw new AuthError(409, BRAND + ' can’t tell where the published site files live (no index.html at the site folder). Add the file by hand.');
     const branch = `ordix/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 40)}-${randomBytes(3).toString('hex')}`;
     const mk = await gh('POST', `/repos/${repo.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: base.data.object.sha });
     if (mk.status !== 201) fail(mk, 'create a branch');
-    const put = await gh('PUT', `/repos/${repo.repo}/contents/${target.split('/').map(encodeURIComponent).join('/')}`, { message: `Ordix: add ${target}`, content: b64(text), branch });
+    const put = await gh('PUT', `/repos/${repo.repo}/contents/${target.split('/').map(encodeURIComponent).join('/')}`, { message: `${BRAND}: add ${target}`, content: b64(text), branch });
     if (put.status !== 200 && put.status !== 201) fail(put, `commit ${target}`);
     const pr = await gh('POST', `/repos/${repo.repo}/pulls`, { title: `Add ${what}`, head: branch, base: repo.branch,
-      body: `Adds \`${target}\` (${what}). It changes nothing else on the site.\n\nOpened by ${m.email} through Ordix.` });
+      body: `Adds \`${target}\` (${what}). It changes nothing else on the site.\n\nOpened by ${m.email} through ${BRAND}.` });
     if (pr.status !== 201) fail(pr, 'open the pull request');
     return { url: pr.data.html_url as string, exists: false, path: target };
   }

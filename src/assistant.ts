@@ -13,18 +13,19 @@ import type { Backlinks } from './backlinks.ts';
 import type { PaidMedia } from './paidmedia.ts';
 import type { Social } from './social.ts';
 import type { SiteHealth } from './sitehealth.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export const ASSISTANT_MODEL = 'claude-opus-5-5';
 const MAX_ROUNDS = 8, MAX_RESULT = 24_000;
 
-const SYSTEM = `You are the Ordix assistant, built into a marketing platform that agencies use to run their clients' SEO, site health, paid media, social, AI search visibility, competitors and backlinks.
+const SYSTEM = `You are the ${BRAND} assistant, built into a marketing platform that agencies use to run their clients' SEO, site health, paid media, social, AI search visibility, competitors and backlinks.
 
-Answer the person's questions using the tools, which return live data from their workspace. Only the data the person is allowed to see comes back; when a tool says they can't access something, tell them plainly. Never guess numbers: if the data isn't there (for example an account isn't connected), say what's missing and where in Ordix to fix it.
+Answer the person's questions using the tools, which return live data from their workspace. Only the data the person is allowed to see comes back; when a tool says they can't access something, tell them plainly. Never guess numbers: if the data isn't there (for example an account isn't connected), say what's missing and where in ${BRAND} to fix it.
 
-You can only read. You can't change campaigns, posts, sites or settings. When someone asks you to do something, explain the steps in Ordix (which client, which tab, which button) instead.
+You can only read. You can't change campaigns, posts, sites or settings. When someone asks you to do something, explain the steps in ${BRAND} (which client, which tab, which button) instead.
 
-Write short, plain answers for busy marketers: lead with the answer, then the few numbers or items that support it. Use simple lists when they help. Name clients, pages and campaigns as they appear in Ordix.`;
+Write short, plain answers for busy marketers: lead with the answer, then the few numbers or items that support it. Use simple lists when they help. Name clients, pages and campaigns as they appear in ${BRAND}.`;
 
 const id = { type: 'string', description: 'The client’s id, from list_clients' } as const;
 const clientTool = (name: string, description: string): Anthropic.Beta.BetaTool => ({
@@ -36,8 +37,8 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     strict: true, input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false } },
   clientTool('connected_accounts', 'A client’s connected Google and Meta accounts, their status and which properties feed the dashboards.'),
   clientTool('seo_report', 'Search Console clicks and impressions by week, top queries and pages, and Google Analytics totals for a client.'),
-  clientTool('paid_media', 'Meta ad spend and results for the last 28 days, plus campaigns built in Ordix with their status and budgets.'),
-  clientTool('social', 'The client’s Facebook Page followers and recent post engagement, plus posts drafted, scheduled or published from Ordix.'),
+  clientTool('paid_media', 'Meta ad spend and results for the last 28 days, plus campaigns built in ' + BRAND + ' with their status and budgets.'),
+  clientTool('social', 'The client’s Facebook Page followers and recent post engagement, plus posts drafted, scheduled or published from ' + BRAND + '.'),
   clientTool('site_health', 'The client’s site health score and trend, the latest audit, and the fix queue.'),
   clientTool('ai_search', 'AI search visibility: buyer questions, whether ChatGPT, Perplexity and Gemini name or cite the client, and competitor gaps.'),
   clientTool('competitors', 'The client’s competitors, the latest site comparison and the queue of proposed changes.'),

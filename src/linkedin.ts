@@ -1,3 +1,4 @@
+import { BRAND } from './brand.ts';
 // LinkedIn company pages (Community Management API): OAuth 2.0 (authorization code), the pages the member
 // administers, image upload and posting as the page. Access tokens last 60 days; LinkedIn gives refresh tokens
 // only to some apps (programmatic refresh), so without one the connection asks to be reconnected when it expires.
@@ -39,13 +40,13 @@ export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN
     if (init.bytes) { headers['content-type'] = 'application/octet-stream'; body = init.bytes; }
     let r: Response;
     try { r = await fetchFn(url, { method, headers, body, redirect: 'error' }); }
-    catch { throw new LinkedInError(502, 'Ordix couldn’t reach LinkedIn. Try again.'); }
+    catch { throw new LinkedInError(502, BRAND + ' couldn’t reach LinkedIn. Try again.'); }
     const data: any = await r.json().catch(() => ({}));
     if (r.ok) return { data, headers: r.headers };
     const detail = String(data?.message ?? data?.error_description ?? data?.error ?? '').slice(0, 200);
     if (r.status === 401 || data?.error === 'invalid_grant') throw new LinkedInError(401, 'LinkedIn sign-in expired or was revoked. Reconnect LinkedIn.', true);
     if (r.status === 403) throw new LinkedInError(403, `LinkedIn refused${detail ? `: ${detail}` : ''}. The person who connected must be an admin of the page.`);
-    if (r.status === 429) throw new LinkedInError(429, 'LinkedIn asked Ordix to slow down. Try again later.');
+    if (r.status === 429) throw new LinkedInError(429, 'LinkedIn asked ' + BRAND + ' to slow down. Try again later.');
     throw new LinkedInError(r.status >= 500 ? 502 : 400, `LinkedIn couldn’t do that (${r.status}${detail ? `: ${detail}` : ''}).`);
   }
   const tokens = (d: any) => {

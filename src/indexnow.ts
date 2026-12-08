@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { bare } from './marketdata.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Trigger = 'fix' | 'manual' | 'audit';
@@ -55,7 +56,7 @@ export function createIndexNow(o: { db: DbConfig; fetchFn?: typeof fetch; prs: {
         const body = r.status === 200 ? (await r.text()).trim() : '';
         if (r.status === 200 && body === site.key) { found = h; break; }
         why ||= r.status === 200 ? `https://${h}/${site.key}.txt doesn’t contain the key` : r.status >= 300 && r.status < 400 ? '' : `https://${h}/${site.key}.txt answered ${r.status}`;
-      } catch { why ||= `Ordix couldn’t reach https://${h}`; }
+      } catch { why ||= `${BRAND} couldn’t reach https://${h}`; }
     }
     if (found) save(actor, site.clientId, `host = :'h', verified_at = now(), check_error = NULL`, { h: found });
     else save(actor, site.clientId, `verified_at = NULL, check_error = :'e'`, { e: why || `No ${site.key}.txt at ${root} or www.${root}` });
@@ -69,7 +70,7 @@ export function createIndexNow(o: { db: DbConfig; fetchFn?: typeof fetch; prs: {
       const r = await f(ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', 'user-agent': 'Ordix' }, signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({ host: site.host, key: site.key, keyLocation: `https://${site.host}/${site.key}.txt`, urlList: urls }) });
       status = r.status; message = ANSWER[r.status] ?? `IndexNow answered ${r.status}`;
-    } catch { message = 'Ordix couldn’t reach IndexNow'; }
+    } catch { message = BRAND + ' couldn’t reach IndexNow'; }
     const ok = status === 200 || status === 202;
     q(`INSERT INTO indexnow_pings (client_id, trigger, urls, status, ok, message, sent_by) VALUES (:'c'::uuid, :'t', ARRAY(SELECT jsonb_array_elements_text(:'u'::jsonb)), nullif(:'s', '')::int, :'ok'::boolean, :'msg', :'by');
        SELECT 'null'::json;`, { c: site.clientId, t: trigger, u: JSON.stringify(urls), s: status == null ? '' : String(status), ok: String(ok), msg: message, by });
@@ -128,7 +129,7 @@ export function createIndexNow(o: { db: DbConfig; fetchFn?: typeof fetch; prs: {
     let s = siteOf(clientId)!;
     if (!s.key || !s.active) throw new AuthError(409, 'Turn IndexNow on first');
     if (!s.verifiedAt) {
-      if (!(await check(s, m.email))) throw new AuthError(409, `Ordix can’t find the key file yet. Put ${s.key}.txt (containing just the key) at the site’s top folder, then check again.`);
+      if (!(await check(s, m.email))) throw new AuthError(409, `${BRAND} can’t find the key file yet. Put ${s.key}.txt (containing just the key) at the site’s top folder, then check again.`);
       s = siteOf(clientId)!;
     }
     const used = q<number>(`SELECT to_json(count(*)) FROM indexnow_pings WHERE client_id = :'c'::uuid AND trigger <> 'fix' AND at > now() - interval '1 day';`, { c: clientId });

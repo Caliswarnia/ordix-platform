@@ -14,6 +14,7 @@ import type { SecretStore } from './secrets.ts';
 import { dataForSeo, bare } from './marketdata.ts';
 import { fetchPage, strip, decode, type CrawlOptions } from './crawl.ts';
 import { cleanKeyword } from './keywords.ts';
+import { BRAND } from './brand.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Point = { lat: number; lng: number; rank: number | null; first: string | null };
@@ -175,7 +176,7 @@ export function createLocal(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
           detail: nap.addresses[0] ?? 'No street address found on the home page' });
         checks.push({ label: 'LocalBusiness schema', ok: /application\/ld\+json[^>]*>[^<]*("streetAddress"|"telephone")/i.test(pg.html),
           detail: 'schema.org markup naming the business, address and phone' });
-      } catch (e) { checks.push({ label: 'Website', ok: null, detail: (e as Error).message || 'Ordix couldn’t read the home page' }); }
+      } catch (e) { checks.push({ label: 'Website', ok: null, detail: (e as Error).message || BRAND + ' couldn’t read the home page' }); }
     }
     const qy = encodeURIComponent(`${p.name} ${p.address}`.trim());
     const links = [
@@ -220,7 +221,7 @@ export function createLocal(o: { db: DbConfig; secrets: SecretStore; fetchFn?: t
       FROM local_keywords WHERE id = :'i'::uuid;`, { i: keywordId });
     if (!k) throw new AuthError(404, 'Not found');
     const c = client(k.clientId)!, p = profile(k.clientId);
-    if (p?.lat == null || p?.lng == null) throw new AuthError(400, 'Use “Find on Google” first, so Ordix knows where the business is');
+    if (p?.lat == null || p?.lng == null) throw new AuthError(400, 'Use “Find on Google” first, so ' + BRAND + ' knows where the business is');
     if (scanning.has(keywordId)) throw new AuthError(409, 'Already scanning');
     const cred = credFor(c.agencyId);
     scanning.add(keywordId);

@@ -1,8 +1,9 @@
-// Ordix browser app: sign-in, workspace choice, and the agency/client screens.
+// Browser app: sign-in, workspace choice, and the agency/client screens.
 // No inline styles or scripts (the server's Content-Security-Policy forbids them); colors are set through the DOM.
 (function () {
   'use strict';
   var root = document.getElementById('root');
+  var BRAND = (document.querySelector('meta[name="brand"]') || {}).content || 'One Health';  // product name, set by the server (BRAND_NAME)
   var S = null;           // /api/session
   var clients = [];
   var route = { page: 'overview', client: null, tab: 'seo' };
@@ -159,7 +160,7 @@
     } else {
       nav += '<h4>' + esc(w.client) + '</h4>' + navBtn('client', 'Workspace', w.clientId);
     }
-    if (S.staff) nav += '<h4>Ordix</h4>' + navBtn('ops', 'Ops');
+    if (S.staff) nav += '<h4>' + BRAND + '</h4>' + navBtn('ops', 'Ops');
     // Account menu (top right): who you are, workspace switch, admin links and sign out, behind one icon.
     var menu = '<div class="acct-h"><b>' + esc(S.person.fullName) + '</b><span class="muted small">' + esc(S.person.email) + '</span>' +
       '<span class="muted small">' + esc(w.title) + ' · ' + esc(S.agency.name) + '</span></div>';
@@ -171,13 +172,13 @@
     if (!isClient && can('team', 'view')) links += '<button class="acct-i" role="menuitem" data-go="team">Team and access</button>';
     if (!isClient && w.isOwner && S.billing) links += '<button class="acct-i" role="menuitem" data-go="billing">Billing</button>';
     links += '<button class="acct-i" role="menuitem" data-go="apikeys">API and MCP</button>';
-    if (S.staff) links += '<button class="acct-i" role="menuitem" data-go="ops">Ordix ops</button>';
+    if (S.staff) links += '<button class="acct-i" role="menuitem" data-go="ops">' + BRAND + ' ops</button>';
     if (links) menu += '<div class="acct-sec">' + links + '</div>';
     menu += '<div class="acct-sec"><button class="acct-i" role="menuitem" id="signout">Sign out</button></div>';
     var initials = (S.person.fullName || S.person.email || '?').trim().split(/\s+/).map(function (p) { return p.charAt(0); }).slice(0, 2).join('').toUpperCase();
     root.innerHTML = '<header class="topbar"><div class="topbar-in"><div class="brand"><span class="brand-mark">' + esc((S.agency.name || 'A').trim().charAt(0).toUpperCase()) +
       '</span><span>' + esc(S.agency.name) + '</span></div><span class="spacer"></span>' +
-      '<button class="ask-btn" id="ask-open" aria-haspopup="dialog" aria-controls="ask"><span class="ask-spark" aria-hidden="true">\u2726</span>Ask Ordix</button>' +
+      '<button class="ask-btn" id="ask-open" aria-haspopup="dialog" aria-controls="ask"><span class="ask-spark" aria-hidden="true">\u2726</span>Ask ' + BRAND + '</button>' +
       (isClient ? '' : '<button class="btn btn-s" data-page="overview">Dashboard</button>') +
       '<div class="acct"><button class="acct-btn" id="acct" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">' + esc(initials) + '</button>' +
       '<div class="acct-menu" id="acct-menu" role="menu" hidden>' + menu + '</div></div></div></header>' +
@@ -222,7 +223,7 @@
       var clientOpts = d.clients.map(function (c) { return opt(c.id, c.name); }).join('');
       var flat = function (m) { return Object.keys(m).reduce(function (a, k) { return a.concat(m[k].map(function (x) { return [k, x]; })); }, []); };
       var open = d.actions.filter(function (a) { return a.status === 'proposed' || (a.status === 'approved' && a.destructive); });
-      var html = '<div class="page-head"><div><h1>Ordix ops</h1><p>Hosting, DNS and code for clients Ordix operates under a written agreement. Agencies never see this page.</p></div></div>';
+      var html = '<div class="page-head"><div><h1>' + BRAND + ' ops</h1><p>Hosting, DNS and code for clients ' + BRAND + ' operates under a written agreement. Agencies never see this page.</p></div></div>';
       html += '<div class="card"><div class="card-h"><h3>Waiting for you</h3></div>' + (open.length ? open.map(function (a) {
         var act = a.status === 'proposed'
           ? '<form class="row" data-appr="' + a.id + '"><input class="inline" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Authenticator code" aria-label="Authenticator code"><button class="btn btn-s btn-p">Approve' + (a.destructive ? '' : ' and run') + '</button><button type="button" class="btn btn-s" data-rej="' + a.id + '">Reject</button></form>'
@@ -469,7 +470,7 @@
         '</ul><p><label><input type="checkbox" id="al-e"' + (p.email ? ' checked' : '') + '> Email me</label></p><button class="btn btn-p">Save</button></form></div>';
       html += d.alerts.length ? '<div class="card"><div class="card-h"><h3>Recent alerts</h3></div><div class="card-b"><ul class="checks">' + d.alerts.map(function (a) {
         return '<li><span class="pill ' + (a.good === true ? 'p-good' : a.good === false ? 'p-bad' : 'p-info') + '">' + (a.good === true ? '▲' : a.good === false ? '▼' : '•') + '</span> ' + esc(a.title) + ' <span class="small muted">' + esc(when(a.at)) + '</span></li>'; }).join('') + '</ul></div></div>'
-        : '<div class="card"><div class="empty"><b>No alerts yet</b><span>Ordix checks rankings, map grids, site health and backlinks and lists changes here.</span></div></div>';
+        : '<div class="card"><div class="empty"><b>No alerts yet</b><span>' + BRAND + ' checks rankings, map grids, site health and backlinks and lists changes here.</span></div></div>';
       $('panel').innerHTML = html;
       $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
         root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
@@ -915,7 +916,7 @@
       var d = r.data || {};
       if (r.status !== 200) { box.innerHTML = ''; return; }
       var head = '<div class="card"><div class="card-h"><h3>Google Business Profile</h3>' + (d.location ? '<span class="small muted">' + esc(d.location) + '</span>' : '') + '</div><div class="card-b">';
-      if (!d.connected) { box.innerHTML = head + '<p class="small">' + (d.google ? 'Choose this client’s Business Profile location in Connected accounts. If none is listed, reconnect Google there so Ordix can manage the profile.'
+      if (!d.connected) { box.innerHTML = head + '<p class="small">' + (d.google ? 'Choose this client’s Business Profile location in Connected accounts. If none is listed, reconnect Google there so ' + BRAND + ' can manage the profile.'
         : 'Connect the client’s Google account in Connected accounts (with a login that owns or manages the Business Profile), then choose the location.') + '</p></div></div>'; return; }
       if (d.error) { box.innerHTML = head + '<p class="small down">' + esc(d.error) + '</p></div></div>'; return; }
       var CTA = { LEARN_MORE: 'Learn more', BOOK: 'Book', ORDER: 'Order online', SHOP: 'Buy', SIGN_UP: 'Sign up', CALL: 'Call now' };
@@ -981,7 +982,7 @@
       html += '<div class="card"><div class="card-h"><h3>Map-pack rankings</h3><span class="small muted">Google Maps top 20 at each point · scanned weekly</span></div>' +
         (d.edit ? '<form id="lc-k" class="card-b row" novalidate><input id="lk-k" class="inline" placeholder="Keyword, e.g. plumber" aria-label="Local keyword"><select id="lk-g" aria-label="Grid size"><option value="3">3×3 (9 points)</option><option value="5" selected>5×5 (25 points)</option><option value="7">7×7 (49 points)</option></select>' +
           '<select id="lk-s" aria-label="Spacing"><option value="0.5">0.5 km apart</option><option value="1" selected>1 km apart</option><option value="2">2 km apart</option><option value="5">5 km apart</option></select><button class="btn btn-p">Track</button></form>' : '') +
-        (p.lat == null ? '<p class="card-b small muted">Use “Find on Google” first, so Ordix knows where the business is.</p>' : '');
+        (p.lat == null ? '<p class="card-b small muted">Use “Find on Google” first, so ' + BRAND + ' knows where the business is.</p>' : '');
       if (kws.length) html += '<div class="tw"><table><thead><tr><th>Keyword</th><th>Grid</th><th class="num">Avg. position</th><th class="num">Top 3</th><th class="num">Found</th><th>Trend</th><th>Scanned</th><th></th></tr></thead><tbody>' + kws.map(function (x) {
         var l = x.latest, h = x.history.filter(function (y) { return y.avg != null; }), mx = 20;
         var spark = h.length > 1 ? '<svg class="spark" viewBox="0 0 ' + h.length * 4 + ' 20" aria-hidden="true">' + h.map(function (y, i) { var v = Math.max(1, 20 - Number(y.avg)); return '<rect x="' + i * 4 + '" y="' + (20 - v) + '" width="3" height="' + v + '"></rect>'; }).join('') + '</svg>' : '';
@@ -1207,7 +1208,7 @@
       if (!$('panel') || route.client !== clientId) return;
       var edit = can('accounts', 'edit');
       var list = r.status === 200 ? r.data : [];
-      var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google or Meta directly; no passwords are shared. Ordix reads the data for the dashboards and only makes changes someone starts in Ordix, such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
+      var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google or Meta directly; no passwords are shared. ' + BRAND + ' reads the data for the dashboards and only makes changes someone starts in ' + BRAND + ', such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
         (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button><button class="btn btn-p" data-connect="linkedin">Connect LinkedIn</button></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
       var cards = list.map(function (c) {
         var daysLeft = c.expiresAt ? Math.floor((Date.parse(c.expiresAt) - Date.now()) / 864e5) : null;
@@ -1239,7 +1240,7 @@
       root.querySelectorAll('[data-disc]').forEach(function (b) {
         b.addEventListener('click', function () {
           if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm disconnect'; b.classList.add('btn-p'); return; }
-          api('POST', '/api/connections/' + b.dataset.disc + '/disconnect', {}).then(function (r) { toast(r.status === 200 ? 'Disconnected. Ordix\u2019s access was removed.' : r.data.error); loadAccounts(); });
+          api('POST', '/api/connections/' + b.dataset.disc + '/disconnect', {}).then(function (r) { toast(r.status === 200 ? 'Disconnected. ' + BRAND + '\u2019s access was removed.' : r.data.error); loadAccounts(); });
         });
       });
     });
@@ -1252,8 +1253,8 @@
       var repo = (r.data || {}).repo;
       var html = '<div class="card"><div class="card-h"><h3>Website repository (GitHub)</h3>' + (repo && edit ? '<button class="btn btn-s" id="repo-off">Disconnect</button>' : '') + '</div><div class="card-b">';
       if (repo) html += '<p><b class="mono">' + esc(repo.repo) + '</b> <span class="muted small">branch ' + esc(repo.branch) + (repo.root ? ' · site files in ' + esc(repo.root) : '') + '</span></p>' +
-        '<p class="muted small">Approved site health fixes can go here as a pull request. Ordix works on a new branch; merging (from Site health or in GitHub) publishes them. Connected by ' + esc(repo.addedBy) + ' · ' + esc(when(repo.addedAt)) + '</p>';
-      else if (edit) html += '<p class="muted small">Connect the repository the website is built from, so approved site fixes arrive as a pull request that Ordix can also merge for you (“Fix and publish”). Ordix never pushes to the main branch directly.</p>' +
+        '<p class="muted small">Approved site health fixes can go here as a pull request. ' + BRAND + ' works on a new branch; merging (from Site health or in GitHub) publishes them. Connected by ' + esc(repo.addedBy) + ' · ' + esc(when(repo.addedAt)) + '</p>';
+      else if (edit) html += '<p class="muted small">Connect the repository the website is built from, so approved site fixes arrive as a pull request that ' + BRAND + ' can also merge for you (“Fix and publish”). ' + BRAND + ' never pushes to the main branch directly.</p>' +
         '<ol class="steps small"><li>In GitHub, open Settings → Developer settings → Fine-grained tokens → Generate new token.</li>' +
         '<li>Repository access: <b>Only select repositories</b> → this site’s repository.</li><li>Permissions: <b>Contents</b> read and write, <b>Pull requests</b> read and write. Nothing else.</li><li>Paste the token below.</li></ol>' +
         '<form id="repo-f" class="form-grid"><div class="field"><label for="repo-r">Repository</label><input id="repo-r" placeholder="owner/name"></div>' +
@@ -1288,11 +1289,11 @@
         html += '<p><b>' + (s.platform === 'webflow' ? 'Webflow' : 'WordPress') + '</b> · ' + esc(s.siteName || s.siteUrl || s.siteId) + (s.siteUrl ? ' <span class="mono small muted">' + esc(s.siteUrl) + '</span>' : '') +
           (s.username ? ' <span class="muted small">as ' + esc(s.username) + '</span>' : '') + '</p>' +
           '<p class="muted small">Approved too-long titles and meta descriptions are applied to the page directly from Site health. ' +
-          (s.platform === 'webflow' ? 'Ordix publishes the site afterwards, or leaves the change staged for you to publish in Webflow. Publishing also publishes any other unpublished Webflow changes.'
-            : s.pluginName ? 'Ordix writes them to ' + esc(s.pluginName) + '’s fields; saving in WordPress is live at once.' : 'No SEO plugin was found (Yoast, Rank Math or SEOPress), so titles come from the theme and Ordix can’t set them.') +
+          (s.platform === 'webflow' ? BRAND + ' publishes the site afterwards, or leaves the change staged for you to publish in Webflow. Publishing also publishes any other unpublished Webflow changes.'
+            : s.pluginName ? BRAND + ' writes them to ' + esc(s.pluginName) + '’s fields; saving in WordPress is live at once.' : 'No SEO plugin was found (Yoast, Rank Math or SEOPress), so titles come from the theme and ' + BRAND + ' can’t set them.') +
           ' Connected by ' + esc(s.addedBy) + ' · ' + esc(when(s.addedAt)) + '</p>';
         if (s.snippet) html += '<details class="small"><summary>If Site health says the SEO fields aren’t open to the WordPress API</summary><p class="muted">' + esc(s.pluginName) +
-          ' keeps its fields private to the WordPress API by default. Ask whoever runs the site to save this as <span class="mono">wp-content/mu-plugins/ordix-seo-fields.php</span>. It lets signed-in editors (and Ordix, signed in as one) set those two fields, nothing else.</p><pre class="code">' + esc(s.snippet) + '</pre></details>';
+          ' keeps its fields private to the WordPress API by default. Ask whoever runs the site to save this as <span class="mono">wp-content/mu-plugins/ordix-seo-fields.php</span>. It lets signed-in editors (and ' + BRAND + ', signed in as one) set those two fields, nothing else.</p><pre class="code">' + esc(s.snippet) + '</pre></details>';
       } else if (edit) {
         html += '<p class="muted small">Connect the site so approved title and description fixes are applied for you instead of becoming tasks.</p>' +
           '<div class="row"><label class="row small"><input type="radio" name="cms-p" value="wordpress"' + (plat === 'wordpress' ? ' checked' : '') + '> WordPress</label><label class="row small"><input type="radio" name="cms-p" value="webflow"' + (plat === 'webflow' ? ' checked' : '') + '> Webflow</label></div>' +
@@ -1303,9 +1304,9 @@
         $('cms-form').innerHTML = p === 'webflow'
           ? '<ol class="steps small"><li>In Webflow, open the site’s Site settings → Apps &amp; integrations → API access → Generate API token.</li><li>Permissions: <b>Pages</b> read and write, <b>Sites</b> read and write. Nothing else.</li><li>Paste the token below.</li></ol>' +
             '<form id="cms-f" class="form-grid"><div class="field"><label for="cms-t">Site API token</label><input id="cms-t" type="password" autocomplete="off"></div>' +
-            '<div class="field"><label for="cms-sid">Site ID (only if Ordix asks)</label><input id="cms-sid"></div>' +
+            '<div class="field"><label for="cms-sid">Site ID (only if ' + BRAND + ' asks)</label><input id="cms-sid"></div>' +
             '<div class="full"><p class="err" id="cms-err"></p><button class="btn btn-p" type="submit">Connect Webflow</button></div></form>'
-          : '<ol class="steps small"><li>In WordPress, sign in as an Editor or Administrator and open Users → Profile.</li><li>Under <b>Application Passwords</b>, name it “Ordix” and click Add. Copy the password it shows (once).</li><li>Enter the site address, that username and the password below.</li></ol>' +
+          : '<ol class="steps small"><li>In WordPress, sign in as an Editor or Administrator and open Users → Profile.</li><li>Under <b>Application Passwords</b>, name it “' + BRAND + '” and click Add. Copy the password it shows (once).</li><li>Enter the site address, that username and the password below.</li></ol>' +
             '<form id="cms-f" class="form-grid"><div class="field"><label for="cms-u">Site address</label><input id="cms-u" value="' + esc(c.domain ? 'https://' + c.domain : '') + '" placeholder="https://example.com"></div>' +
             '<div class="field"><label for="cms-n">WordPress username</label><input id="cms-n" autocomplete="off"></div>' +
             '<div class="field"><label for="cms-pw">Application password</label><input id="cms-pw" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx xxxx xxxx"></div>' +
@@ -1322,7 +1323,7 @@
       if ($('cms-form')) { form(plat); el.querySelectorAll('[name="cms-p"]').forEach(function (i) { i.addEventListener('change', function () { form(i.value); }); }); }
       if ($('cms-off')) $('cms-off').addEventListener('click', function () {
         var b = this; if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm disconnect'; b.classList.add('btn-p'); return; }
-        api('POST', '/api/clients/' + clientId + '/cms/disconnect', {}).then(function (x) { toast(x.status === 200 ? 'Site disconnected; its password or token was deleted from Ordix' : x.data.error); loadCms(clientId, edit); });
+        api('POST', '/api/clients/' + clientId + '/cms/disconnect', {}).then(function (x) { toast(x.status === 200 ? 'Site disconnected; its password or token was deleted from ' + BRAND : x.data.error); loadCms(clientId, edit); });
       });
     });
   }
@@ -1398,7 +1399,7 @@
   var TAB_NAMES = { seo: 'SEO', keywords: 'Keywords', writing: 'Writing', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
-      : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', billing: 'Billing', ops: 'Ordix ops' }[route.page] || route.page };
+      : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', billing: 'Billing', ops: BRAND + ' ops' }[route.page] || route.page };
   }
   function md(t) {   // a little formatting for answers: bold, bullet lists and line breaks (text is escaped first)
     return esc(t).split(/\n{2,}/).map(function (para) {
@@ -1412,7 +1413,7 @@
     var el = $('ask');
     if (el) return el;
     el = document.createElement('aside');
-    el.id = 'ask'; el.className = 'ask'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Ask Ordix'); el.hidden = true;
+    el.id = 'ask'; el.className = 'ask'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Ask ' + BRAND); el.hidden = true;
     document.body.appendChild(el);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && ask.open) closeAsk(); });
     return el;
@@ -1441,7 +1442,7 @@
         (ask.busy ? '<div class="ask-m ask-assistant ask-typing"><span></span><span></span><span></span></div>' : '') + '</div>' +
         '<form class="ask-in" id="ask-form"><textarea id="ask-q" rows="2" placeholder="Ask about ' + esc(c || 'your clients') + '…" aria-label="Your question"' + (ask.busy ? ' disabled' : '') + '></textarea>' +
         '<button class="btn btn-p btn-s" type="submit"' + (ask.busy ? ' disabled' : '') + '>Send</button></form>';
-    el.innerHTML = '<div class="ask-h"><div><b><span class="ask-spark" aria-hidden="true">✦</span> Ask Ordix</b><div class="small muted">' + esc(c ? c + ' · ' + ctx.page : ctx.page || '') + '</div></div>' +
+    el.innerHTML = '<div class="ask-h"><div><b><span class="ask-spark" aria-hidden="true">✦</span> Ask ' + BRAND + '</b><div class="small muted">' + esc(c ? c + ' · ' + ctx.page : ctx.page || '') + '</div></div>' +
       '<div class="row">' + (ask.msgs.length ? '<button class="btn btn-s" id="ask-new">New chat</button>' : '') + '<button class="btn btn-s" id="ask-close" aria-label="Close">✕</button></div></div>' + body;
     $('ask-close').addEventListener('click', closeAsk);
     if ($('ask-new')) $('ask-new').addEventListener('click', function () { ask.msgs = []; renderAsk(); });
@@ -1490,7 +1491,7 @@
       if (!d.domain) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>No website set</b><span>Add the client’s website to audit it.</span></div></div>'; return; }
       if (!d.history.length) {
         $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + (d.running ? 'Auditing ' + esc(d.domain) + '…' : d.latest && d.latest.error ? 'The last audit couldn’t read the site' : 'No audit yet') + '</b><span>' +
-          (d.running ? 'Ordix reads up to 80 public pages, one a second, and obeys robots.txt. This takes a minute or two.'
+          (d.running ? BRAND + ' reads up to 80 public pages, one a second, and obeys robots.txt. This takes a minute or two.'
             : d.latest && d.latest.error ? esc(d.latest.error) : 'The audit checks titles, descriptions, headings, broken pages, speed, schema, image alt text, internal links, robots.txt and the sitemap, then queues fixes for approval. It also runs weekly on its own.') +
           '</span>' + runBtn + '</div></div><div id="indexnow"></div>';
         wireSite(clientId, d); loadIndexNow(clientId); return;
@@ -1568,7 +1569,7 @@
       if (!s) html += '<p class="small">' + (d.manage ? 'Off. Turn it on to get a key for ' + esc(d.domain || 'the site') + '.' : 'Off. Someone who can edit Site health can turn it on.') + '</p>';
       else if (!s.active) html += '<p class="small">Off: nothing is sent.</p>';
       else if (!s.verifiedAt) html += '<p class="small"><b>One step left:</b> the site must serve a file named <code>' + esc(s.key) + '.txt</code> at its top folder, containing just the key:</p><pre class="code">' + esc(s.key) + '</pre>' +
-        '<p class="small muted">' + (d.repo ? 'Ordix can add it with a pull request; merge it, then check. ' : 'Upload it to the site’s top folder (WordPress: with an IndexNow or SEO plugin, or by FTP), then check. ') + 'It must open at ' + esc(s.keyUrl) + ' or the www. address.</p>' +
+        '<p class="small muted">' + (d.repo ? BRAND + ' can add it with a pull request; merge it, then check. ' : 'Upload it to the site’s top folder (WordPress: with an IndexNow or SEO plugin, or by FTP), then check. ') + 'It must open at ' + esc(s.keyUrl) + ' or the www. address.</p>' +
         (s.checkError ? '<p class="small down">' + esc(s.checkError) + '</p>' : '');
       else html += '<p class="small">On. Key file found at <a href="' + esc(s.keyUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(s.keyUrl) + '</a>. Pages of fixes are sent within 5 minutes of being done' + (d.waiting ? ' (' + d.waiting + ' waiting now)' : '') + '.</p>' +
         (d.manage ? '<div class="row"><textarea id="ix-urls" rows="3" placeholder="Page addresses on ' + esc(s.host) + ', one per line" aria-label="Page addresses to send"></textarea> ' + btn('submit', 'Send these') + '</div>' : '');
@@ -1609,8 +1610,8 @@
       var d = r.data, last = d.runs[0];
       var html = '<div class="card"><div class="card-h"><h3>AI-written fixes</h3><div class="row">' +
         (d.ai ? '<button class="btn btn-s btn-p" id="fa-write"' + (d.running ? ' disabled' : '') + '>' + (d.running ? 'Writing…' : 'Write fixes with AI') + '</button>' : '') + '</div></div><div class="card-b">' +
-        '<p class="small muted">' + (d.ai ? esc(d.ai.name) + (d.ai.own ? ' (the client’s own key, from the AI studio)' : ' (the agency’s key, from Ask Ordix)') + ' reads each page and writes titles, descriptions, headings, alt text, schema, outlines for thin pages and internal links for the fixes waiting for a decision. Nothing goes live until it’s approved.'
-          : 'No AI is set up. Add the client’s Claude, ChatGPT or Gemini key in the AI studio, or the agency’s Claude key in Ask Ordix.') + '</p>' +
+        '<p class="small muted">' + (d.ai ? esc(d.ai.name) + (d.ai.own ? ' (the client’s own key, from the AI studio)' : ' (the agency’s key, from Ask ' + BRAND + ')') + ' reads each page and writes titles, descriptions, headings, alt text, schema, outlines for thin pages and internal links for the fixes waiting for a decision. Nothing goes live until it’s approved.'
+          : 'No AI is set up. Add the client’s Claude, ChatGPT or Gemini key in the AI studio, or the agency’s Claude key in Ask ' + BRAND + '.') + '</p>' +
         (last ? '<p class="small">Last run ' + esc(when(last.at)) + ' by ' + esc(last.by === 'system:ai-fixes' ? 'the audit' : last.by) + ': ' + last.fixes + ' fix' + (last.fixes === 1 ? '' : 'es') + ' written from ' + last.pages + ' page' + (last.pages === 1 ? '' : 's') + (last.error ? ' <span class="down">' + esc(last.error) + '</span>' : '') + '</p>' : '') +
         '<label class="small"><input type="checkbox" id="fa-auto"' + (d.aiDrafts ? ' checked' : '') + '> Write fixes with AI after every audit</label>' +
         '<p class="small"><b>Approve automatically</b> <span class="muted">(once written; they then go out with the next pull request or CMS update):</span></p><div class="row">' +
@@ -1742,7 +1743,7 @@
   function loadGoogleAds() {
     if (!$('panel')) return;
     $('panel').innerHTML = '<div class="card"><div class="empty"><b>Google Ads campaigns</b>' +
-      '<span>Building and launching Google Ads campaigns needs a Google Ads API developer token for Ordix. Google approves it on application (Basic access); until then it only works on test accounts.</span>' +
+      '<span>Building and launching Google Ads campaigns needs a Google Ads API developer token for ' + BRAND + '. Google approves it on application (Basic access); until then it only works on test accounts.</span>' +
       '<span class="muted small">Meta campaigns already work: open Social, then Paid social.</span></div></div>';
   }
 
@@ -2046,8 +2047,8 @@
         : d.xAccount || d.linkedInPage || d.gbpLocation ? '' : '<p class="err">Connect the client’s Meta, X, LinkedIn or Google account in Connected accounts first.</p>') +
       '<fieldset class="field nets"><legend class="small"><b>Where</b></legend><label class="row small"><input type="checkbox" id="pc-fb"' + (has('facebook') ? ' checked' : '') + '> Facebook Page</label>' +
       '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label>' +
-      '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label>' +
-      '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label></fieldset>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
@@ -2137,7 +2138,7 @@
                   esc(new Date(p.created).toLocaleDateString()), num(p.reactions), num(p.comments), num(p.shares)];
         }));
       } else html += '<div class="card"><div class="empty"><b>No posts yet</b><span>Posts on ' + esc(d.page) + ' will show here with their engagement.</span></div></div>';
-      html += '<p class="muted small">Read-only from Meta. Ordix never posts or comments as the Page.</p>';
+      html += '<p class="muted small">Read-only from Meta. ' + BRAND + ' never posts or comments as the Page.</p>';
       $('panel').innerHTML = html;
     });
   }
@@ -2298,7 +2299,7 @@
       var btn = function (id, label, ok) { return ok ? '<button class="btn btn-s" id="' + id + '">' + label + '</button>' : ''; };
       html += '<div class="card"><div class="card-h"><h3>Market data</h3><span class="small muted">' + (d.connected ? 'DataForSEO' + (d.login ? ' (' + esc(d.login) + ')' : '') + ' · $' + Number(d.spentThisMonth).toFixed(2) + ' spent for this client this month' : 'Not connected') + '</span></div><div class="card-b">';
       if (!d.connected) {
-        html += '<p class="small muted">Finding competitors automatically, the Google Ads keywords they bid on, and the sites that link to them need search data. Ordix uses the agency’s own <b>DataForSEO</b> account (pay as you go, about 1 to 5 cents per pull; $50 minimum top-up).</p>' +
+        html += '<p class="small muted">Finding competitors automatically, the Google Ads keywords they bid on, and the sites that link to them need search data. ' + BRAND + ' uses the agency’s own <b>DataForSEO</b> account (pay as you go, about 1 to 5 cents per pull; $50 minimum top-up).</p>' +
           (d.owner ? '<ol class="steps small"><li>Sign up at dataforseo.com and add funds.</li><li>Open API Access in the DataForSEO dashboard and copy the API login and API password (not your account password).</li><li>Paste them below.</li></ol>' +
             '<form id="dfs-f" class="form-grid"><div class="field"><label for="dfs-l">API login</label><input id="dfs-l" autocomplete="off"></div><div class="field"><label for="dfs-p">API password</label><input id="dfs-p" type="password" autocomplete="off"></div>' +
             '<div class="full"><p class="err" id="dfs-err"></p><button class="btn btn-p" type="submit">Connect DataForSEO</button></div></form>' : '<p class="small muted">The agency owner can connect it here.</p>');
@@ -2370,7 +2371,7 @@
       if (r.status !== 200) { box.innerHTML = '<div class="card"><div class="empty"><span>' + esc(r.data.error) + '</span></div></div>'; return; }
       var d = r.data, html = '';
       var aiLine = d.ai ? '<b>' + esc(AI_NAMES[d.ai.provider]) + '</b> · ' + esc(d.ai.model) + (d.ai.imageModel ? ' · images: ' + esc(d.ai.imageModel) : '') + ' <span class="small muted">added by ' + esc(d.ai.addedBy) + '</span>'
-        : d.fallback ? 'Using the agency’s Claude key (from Ask Ordix). Connect this client’s own AI to use its account instead.' : 'No AI connected yet.';
+        : d.fallback ? 'Using the agency’s Claude key (from Ask ' + BRAND + '). Connect this client’s own AI to use its account instead.' : 'No AI connected yet.';
       html += '<div class="card"><div class="card-h"><h3>This client’s AI</h3></div><div class="card-b"><p class="small">' + aiLine + '</p>';
       if (d.accountsEdit) {
         html += '<details' + (d.ai || d.fallback ? '' : ' open') + '><summary class="small">' + (d.ai ? 'Change or remove' : 'Connect the client’s own AI') + '</summary>' +
@@ -2619,7 +2620,7 @@
         d.actions.map(function (a) { return '<tr><td>' + esc(a.summary) + '<div class="small muted">' + esc(a.proposedBy) + (a.approvedBy ? ' · approved by ' + esc(a.approvedBy) : '') + '</div></td>' +
           '<td><span class="pill ' + ({ done: 'p-good', failed: 'p-bad', rejected: '', proposed: 'p-warn', approved: 'p-info' }[a.status] || '') + '">' + esc(a.status) + '</span></td><td class="small mono">' + esc(a.result ? JSON.stringify(a.result) : '') + '</td></tr>'; }).join('') +
         '</tbody></table></div>' : '<div class="empty"><span>No changes yet.</span></div>') + '</div>';
-      html += '<div class="card"><div class="card-h"><h3>Allowed list</h3><span class="small muted">Ordix can only look at and change what’s listed here</span></div><form id="inf-scope" class="card-b" novalidate><div class="form-grid">' +
+      html += '<div class="card"><div class="card-h"><h3>Allowed list</h3><span class="small muted">' + BRAND + ' can only look at and change what’s listed here</span></div><form id="inf-scope" class="card-b" novalidate><div class="form-grid">' +
         '<div class="field"><label for="is-z">Cloudflare zones</label><input id="is-z" placeholder="' + esc(c.domain || 'example.com') + '"></div>' +
         '<div class="field"><label for="is-pp">Cloudflare Pages projects</label><input id="is-pp"></div>' +
         '<div class="field"><label for="is-g">GitHub repositories</label><input id="is-g" placeholder="owner/repo"></div>' +
@@ -2740,7 +2741,7 @@
       var won = list.filter(function (o) { return o.status === 'won'; }).length;
       var html = '<div class="card"><div class="card-h"><h3>Link opportunities</h3>' + (edit ? '<button class="btn btn-s btn-p" id="bl-find">Find opportunities</button>' : '') + '</div>' +
         '<div class="card-b small muted">' + num(count('high')) + ' high · ' + num(count('medium')) + ' medium · ' + num(count('low')) + ' low · ' + num(count('avoid')) + ' to avoid · ' + num(won) + ' links won. ' +
-        'Outreach is tracked here; Ordix never sends email or buys links.</div>';
+        'Outreach is tracked here; ' + BRAND + ' never sends email or buys links.</div>';
       if (list.length) html += '<div class="tw"><table><thead><tr><th>Site</th><th>Quality</th><th>Why</th><th>Outreach</th></tr></thead><tbody>' + list.map(function (o) {
         var q = BL_Q[o.quality] || [o.quality, ''];
         var why = esc((o.reasons || []).join('; ')) + (o.competitors && o.competitors.length ? '<div class="muted">Links to ' + esc(o.competitors.join(', ')) + '</div>' : '');
@@ -2822,8 +2823,8 @@
       if (r.status !== 200) return shell('<div class="empty"><b>' + esc((r.data || {}).error) + '</b></div>');
       var d = r.data, base = location.origin, when = function (t) { return t ? new Date(t).toLocaleDateString() : '—'; };
       var html = '<div class="page-head"><div><h1>API and MCP</h1><p>Read-only keys for your own scripts, dashboards and AI assistants. A key sees exactly what you see and can’t change anything.</p></div></div>';
-      html += '<div class="card"><div class="card-h"><h3>Looker Studio</h3></div><div class="card-b"><p class="small">Build dashboards from Ordix data: open your agency’s Ordix connector link in Looker Studio, paste a key, then choose a client and a dataset (Search Console, tracked keywords, site health, GA4 channels and AI visits, web analytics, Google reviews). The agency sets the connector up once; the steps are in <span class="mono">connectors/looker-studio/README.md</span>.</p></div></div>';
-      if (fresh) html += '<div class="card"><div class="card-h"><h3>Your new key</h3></div><div class="card-b"><p class="small">Copy it now. Ordix stores only a fingerprint, so it won’t be shown again.</p>' +
+      html += '<div class="card"><div class="card-h"><h3>Looker Studio</h3></div><div class="card-b"><p class="small">Build dashboards from ' + BRAND + ' data: open your agency’s ' + BRAND + ' connector link in Looker Studio, paste a key, then choose a client and a dataset (Search Console, tracked keywords, site health, GA4 channels and AI visits, web analytics, Google reviews). The agency sets the connector up once; the steps are in <span class="mono">connectors/looker-studio/README.md</span>.</p></div></div>';
+      if (fresh) html += '<div class="card"><div class="card-h"><h3>Your new key</h3></div><div class="card-b"><p class="small">Copy it now. ' + BRAND + ' stores only a fingerprint, so it won’t be shown again.</p>' +
         '<pre class="draft mono" id="ak-new"></pre><button class="btn btn-s" id="ak-copy">Copy key</button></div></div>';
       html += '<div class="card"><div class="card-h"><h3>Keys</h3></div>' + (d.keys.length ? '<div class="tw"><table><thead><tr><th>Name</th>' + (d.owner ? '<th>Person</th>' : '') +
         '<th>Key</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead><tbody>' + d.keys.map(function (k) {
@@ -2925,7 +2926,7 @@
   // Branding
   function viewBranding() {
     var colors = ['#0A7A6A', '#2557C9', '#6E3FA8', '#B4322A', '#B86E00', '#1F2937'];
-    return '<div class="page-head"><div><h1>Branding</h1><p>What your clients see: the portal, reports and emails carry your name and color, never Ordix.</p></div></div>' +
+    return '<div class="page-head"><div><h1>Branding</h1><p>What your clients see: the portal, reports and emails carry your name and color, never ' + BRAND + '.</p></div></div>' +
       '<div class="card"><form id="bf" class="card-b" novalidate>' +
       '<div class="field"><label for="b-name">Agency name</label><input id="b-name" value="' + esc(S.agency.name) + '"></div>' +
       '<div class="field"><label for="b-portal">Portal address (optional)</label><input id="b-portal" placeholder="portal.youragency.com" value="' + esc(S.agency.portalDomain || '') + '"></div>' +
@@ -2956,9 +2957,9 @@
     var b = S.billing, owner = S.workspace.isOwner && !S.workspace.clientId;
     if (!b || route.page === 'billing') return '';
     var go = owner ? '<button class="btn btn-s" data-page="billing">Billing</button>' : '';
-    if (!b.mayAct) return '<div class="notice bad" role="status"><span>Ordix is read-only: the agency\u2019s subscription has lapsed. Nothing is deleted, and you can still pause and stop things.' +
+    if (!b.mayAct) return '<div class="notice bad" role="status"><span>' + BRAND + ' is read-only: the agency\u2019s subscription has lapsed. Nothing is deleted, and you can still pause and stop things.' +
       (owner ? '' : ' Ask the agency owner to renew it.') + '</span>' + go + '</div>';
-    if (owner && b.standing === 'grace') return '<div class="notice warn" role="status"><span>A payment didn\u2019t go through. Update the card by ' + esc(new Date(b.graceUntil).toLocaleDateString()) + ' to keep Ordix running.</span>' + go + '</div>';
+    if (owner && b.standing === 'grace') return '<div class="notice warn" role="status"><span>A payment didn\u2019t go through. Update the card by ' + esc(new Date(b.graceUntil).toLocaleDateString()) + ' to keep ' + BRAND + ' running.</span>' + go + '</div>';
     if (owner && b.standing === 'trial' && b.trialEndsAt && new Date(b.trialEndsAt) - Date.now() < 5 * 864e5)
       return '<div class="notice" role="status"><span>Your free trial ends ' + esc(new Date(b.trialEndsAt).toLocaleDateString()) + '.</span>' + go + '</div>';
     return '';
@@ -2970,15 +2971,15 @@
       var price = b.price && b.price.amount != null ? new Intl.NumberFormat([], { style: 'currency', currency: b.price.currency.toUpperCase() }).format(b.price.amount / 100) + ' per client per ' + b.price.interval : '';
       var STAND = { comped: ['Free', 'p-good'], trial: ['Free trial', 'p-info'], active: ['Active', 'p-good'], grace: ['Payment failed', 'p-warn'], lapsed: ['Lapsed (read-only)', 'p-bad'] };
       var st = STAND[b.standing] || [b.standing, ''];
-      var head = '<div class="page-head"><div><h1>Billing</h1><p>Your Ordix subscription. Card details stay with Stripe; Ordix never sees them.</p></div></div>';
-      if (b.plan === 'comped') return shell(head + '<div class="card"><div class="card-b"><p><span class="pill p-good">Free</span> Your agency doesn\u2019t pay for Ordix' + (b.compReason ? ' (' + esc(b.compReason) + ')' : '') + '.</p></div></div>');
+      var head = '<div class="page-head"><div><h1>Billing</h1><p>Your ' + BRAND + ' subscription. Card details stay with Stripe; ' + BRAND + ' never sees them.</p></div></div>';
+      if (b.plan === 'comped') return shell(head + '<div class="card"><div class="card-b"><p><span class="pill p-good">Free</span> Your agency doesn\u2019t pay for ' + BRAND + (b.compReason ? ' (' + esc(b.compReason) + ')' : '') + '.</p></div></div>');
       var tiles = '<div class="tiles">' +
         '<div class="card tile"><span class="k">Status</span><span class="v small"><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></span></div>' +
         '<div class="card tile"><span class="k">Active clients</span><span class="v">' + esc(String(b.activeClients)) + '</span></div>' +
         '<div class="card tile"><span class="k">' + (b.hasSubscription ? (b.cancelAtPeriodEnd ? 'Ends' : 'Renews') : 'Trial ends') + '</span><span class="v small">' + esc(date(b.hasSubscription ? b.periodEnd : b.trialEndsAt)) + '</span></div></div>';
       var body = '<div class="card"><div class="card-b">' + (price ? '<p>' + esc(price) + '. The number of clients updates on its own (prorated) as you add clients.</p>' : '') +
-        (b.standing === 'grace' ? '<p class="err">A payment didn\u2019t go through. Update your card by ' + esc(date(b.graceUntil)) + ', or Ordix becomes read-only (nothing is deleted).</p>' : '') +
-        (b.standing === 'lapsed' ? '<p class="err">Ordix is read-only until the subscription is renewed. Nothing has been deleted.</p>' : '') +
+        (b.standing === 'grace' ? '<p class="err">A payment didn\u2019t go through. Update your card by ' + esc(date(b.graceUntil)) + ', or ' + BRAND + ' becomes read-only (nothing is deleted).</p>' : '') +
+        (b.standing === 'lapsed' ? '<p class="err">' + BRAND + ' is read-only until the subscription is renewed. Nothing has been deleted.</p>' : '') +
         '<p class="err" id="bl-err"></p><div class="row">' +
         (b.hasSubscription ? '' : '<button class="btn btn-p" id="bl-start">' + (b.standing === 'lapsed' ? 'Renew subscription' : 'Start subscription') + '</button> ') +
         (b.canManage ? '<button class="btn btn-s" id="bl-portal">Manage card, invoices and cancellation</button>' : '') + '</div></div></div>';

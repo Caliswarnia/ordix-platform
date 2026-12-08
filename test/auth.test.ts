@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAuth, issueTemporaryPassword, totp, fromBase32, matchTotp, AuthError } from '../src/auth.ts';
@@ -87,7 +87,7 @@ test('first sign-in sets up the authenticator, then requires a new password', as
   const c = client();
   const r = await c.call('POST', '/auth/sign-in', { email: 'DANA@Brightline.example', password: passwords[email] });
   assert.equal(r.data.next, 'enroll');
-  assert.match(r.data.otpauth, /^otpauth:\/\/totp\/Ordix%3Adana%40brightline\.example\?secret=[A-Z2-7]+&issuer=Ordix/);
+  assert.match(r.data.otpauth, /^otpauth:\/\/totp\/One%20Health%3Adana%40brightline\.example\?secret=[A-Z2-7]+&issuer=One%20Health/);
   secrets[email] = r.data.secret;
   assert.equal((await c.call('POST', '/auth/verify', { challenge: r.data.challenge, code: '000000' })).status, 401);
   const v = await c.call('POST', '/auth/verify', { challenge: r.data.challenge, code: codeFor(r.data.secret) });
@@ -184,4 +184,13 @@ test('every attempt is kept, the log can’t be changed, and members can’t rea
   assert.throws(() => asMember(cfg, a.ownerMembershipId, 'dana@brightline.example', `SELECT count(*) FROM person_sign_in;`));
   const audit = query<string>(cfg, `SELECT to_json(string_agg(after::text, '')) FROM audit_log WHERE entity = 'person_sign_in';`);
   assert.ok(!audit.includes('scrypt$'), 'password hashes never reach the audit log');
+});
+
+test('the product name (BRAND_NAME, default One Health) is what people see; the page carries it for app.js', async () => {
+  const { BRAND } = await import('../src/brand.ts');
+  assert.equal(BRAND, process.env.BRAND_NAME?.trim() || 'One Health');
+  const html = readFileSync(new URL('../public/app.html', import.meta.url), 'utf8');
+  assert.match(html, /<meta name="brand" content="">/, 'the server fills this tag in');
+  const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(js.split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n'), /Ordix(?!\w)/, 'no hard-coded old name in what the browser shows');
 });
