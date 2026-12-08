@@ -191,10 +191,9 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { indexNow.run().catch(e => console.error(e)); };
     setTimeout(tick, 3 * 60_000).unref(); setInterval(tick, 5 * 60_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow, gbp, fixAi, portfolios });
-  // The public API and MCP server run a key's GETs through the app's own handlers, as the key's person.
-  const publicApi = createPublicApi({ db: o.db, version: '1.0.0',
-    get: (p, m) => api.handle({ method: 'GET', headers: {}, url: p } as IncomingMessage, null as unknown as ServerResponse, p, m) });
+  // api is defined on the next line; the closure only runs per request.
+  const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -305,25 +304,14 @@ export function createAppServer(o: AppOptions): Server {
         if (req.method === 'POST' && path === '/ops-agent/actions') return send(200, { id: await ops.propose(actor, s('clientId'), s('provider'), s('action'), s('target'), params), next: 'An Ordix staff member approves it in the app' });
         return send(404, { error: 'Not found' });
       }
-      // Public API (read-only, API key): GET /v1/... answers what GET /api/... answers in the app. MCP: POST /mcp.
-      if (path.startsWith('/v1/') || path === '/v1') return send(200, await publicApi.rest(req.method ?? 'GET', path, req.headers.authorization));
+      // The public API and MCP server (an API key, no session; read-only, with the key owner's access).
+      if (path.startsWith('/v1/')) return send(200, await publicApi.v1(req, path));
       if (path === '/mcp') {
-        if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST', 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'POST JSON-RPC messages to /mcp' })); return; }
-        let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e5) throw new AuthError(413, 'Request too large'); }
-        const out = await publicApi.mcp(raw, req.headers.authorization);
+        if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST', 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'Use POST (MCP Streamable HTTP, JSON answers)' })); return; }
+        let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e6) throw new AuthError(413, 'Request too large'); }
+        const out = await publicApi.mcp(req, raw);
         if (out === null) { res.writeHead(202); res.end(); return; }
         return send(200, out);
-      }
-      // API keys, managed by each person in the app (the owner sees and revokes all).
-      const ak = path.match(/^\/api\/api-keys(?:\/([0-9a-f-]{36})\/revoke)?$/);
-      if (ak) {
-        const m = auth.require(req);
-        if (req.method === 'GET' && !ak[1]) return send(200, publicApi.list(m));
-        if (req.method !== 'POST') throw new AuthError(405, 'Method not allowed');
-        if (ak[1]) return send(200, publicApi.revoke(m, ak[1]));
-        let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e4) throw new AuthError(413, 'Request too large'); }
-        let b: Record<string, unknown> = {}; try { b = raw ? JSON.parse(raw) : {}; } catch { throw new AuthError(400, 'Body must be JSON'); }
-        return send(200, publicApi.create(m, b));
       }
       if (path.startsWith('/api/')) return send(200, await api.handle(req, res, path, auth.require(req)));
       send(404, { error: 'Not found' });

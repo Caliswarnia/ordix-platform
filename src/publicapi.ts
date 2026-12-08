@@ -1,191 +1,171 @@
-// Public API and MCP server (041, Ahrefs parity). See db/041_api_keys.sql.
-//   - keys: "ordx_" + 40 letters and digits, shown once; only the sha256 is kept. Each person makes their own (up to
-//     5 working at once), optionally expiring; a key runs as that person in that workspace, so it sees exactly what
-//     they see in the app. The agency owner sees and revokes every key in the agency;
-//   - REST: GET https://app.ordixit.com/v1/<path> with "Authorization: Bearer <key>" answers what GET /api/<path>
-//     answers in the app (e.g. /v1/clients, /v1/clients/:id/keywords). Read-only: anything but GET is refused;
-//     Ordix ops is never reachable. 120 requests a minute per key;
-//   - MCP (streamable HTTP, stateless JSON-RPC): POST /mcp with the same header. Tools: list_clients,
-//     get_client_data (one area of one client), get_item (a keyword grouping, batch or portfolio);
-//   - Looker Studio: GET /v1/looker/datasets and /v1/looker/data/<dataset>/<client id> (src/looker.ts).
+// Public API and MCP server for agencies (041, Ahrefs parity). See db/041_api_keys.sql.
+//   - API keys: a member makes keys for themselves (Settings → API keys); a key acts as them, with their access, and
+//     only reads. Shown once ("ordix_" + 43 characters); only the SHA-256 and the first 12 characters are kept.
+//     At most 5 active per member; expiry 30, 90 or 365 days, or never. The owner sees and can revoke every key.
+//   - /v1/<path>: GET only, `Authorization: Bearer <key>`; the same answers as /api/<path> in the app, for the read
+//     routes listed in V1 (no secrets, settings, team or infrastructure routes).
+//   - /mcp: a Model Context Protocol server (Streamable HTTP, JSON answers, no streaming) with the same key, whose tools
+//     are the same reads, so Claude, ChatGPT or any MCP client can answer questions about the agency's clients.
+//   - 300 requests a minute per key.
 import { createHash, randomBytes } from 'node:crypto';
-import { query, asMember, type DbConfig } from './db.ts';
-import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { datasets as lookerDatasets, data as lookerData } from './looker.ts';
+import type { IncomingMessage } from 'node:http';
+import { query, type DbConfig } from './db.ts';
+import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Get = (path: string, m: Member) => Promise<unknown>;
-const KEY = /^ordx_[A-Za-z0-9]{40}$/;
-const PER_MINUTE = 120, MAX_KEYS = 5, MAX_TEXT = 200_000;
+export const KEY = /^ordix_[A-Za-z0-9_-]{43}$/;
+const PER_MEMBER = 5, PER_MINUTE = 300;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const PROTOCOL = '2025-06-18';
 
-/** The areas get_client_data can read, and the app path for each. */
-export const AREAS: Record<string, { path: string; about: string }> = {
-  seo: { path: 'seo', about: 'Search Console and Analytics headline numbers' },
-  'search-console': { path: 'search-console', about: 'Search Console queries and pages vs the prior 28 days, with opportunities' },
-  'traffic-sources': { path: 'traffic-sources', about: 'GA4 sessions by channel, referring sites, AI assistant visits, landing pages' },
-  'web-analytics': { path: 'web-analytics', about: 'Ordix’s own page-view stats: visitors, channels, sources, top pages' },
-  keywords: { path: 'keywords', about: 'Keyword research, what the site ranks for, tracked keywords with positions' },
-  clusters: { path: 'clusters', about: 'Past keyword groupings' },
-  inventory: { path: 'inventory', about: 'Every page with search clicks, problems and a suggested action' },
-  site: { path: 'site', about: 'Site health: score history, latest audit, fix queue' },
-  indexnow: { path: 'indexnow', about: 'IndexNow key status and recent sends' },
-  backlinks: { path: 'backlinks', about: 'Link opportunities and outreach' },
-  'link-profile': { path: 'link-profile', about: 'Backlink analytics for the client and looked-up domains' },
-  mentions: { path: 'mentions', about: 'Brand mentions and link prospects' },
-  competitors: { path: 'competitors', about: 'Competitor list' },
-  'competitor-analysis': { path: 'competitors/analysis', about: 'Competitor crawls and comparison' },
-  market: { path: 'market', about: 'Market data: discovered competitors, ad keywords, backlink gap' },
-  traffic: { path: 'traffic', about: 'Traffic estimates for the client and competitors' },
-  batch: { path: 'batch', about: 'Past batch analyses' },
-  portfolios: { path: 'portfolios', about: 'Portfolios with their latest totals' },
-  ai: { path: 'ai', about: 'AI search visibility: questions, trend, gaps' },
-  local: { path: 'local', about: 'Business details, listings check, local keywords with map grids' },
-  gbp: { path: 'gbp', about: 'Google Business Profile reviews, rating and posts' },
-  writing: { path: 'writing', about: 'Topic research done for this client' },
-  alerts: { path: 'alerts', about: 'Recent alerts' },
-  reports: { path: 'reports', about: 'Reports made and schedules' },
-  ads: { path: 'ads', about: 'Meta ad spend and results' },
-  social: { path: 'social', about: 'Facebook Page followers and recent posts' },
-  posts: { path: 'posts', about: 'Social posts' },
-};
-const ITEMS: Record<string, string> = { cluster: 'clusters', batch: 'batches', portfolio: 'portfolios' };
-const TOOLS = [
-  { name: 'list_clients', title: 'List clients', description: 'The clients this key can see, with their ids, names and websites.', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    annotations: { readOnlyHint: true } },
-  { name: 'get_client_data', title: 'Get client data', description: 'One area of Ordix data for one client. Areas: ' + Object.entries(AREAS).map(([k, v]) => `${k} (${v.about})`).join('; ') + '.',
-    inputSchema: { type: 'object', properties: { client_id: { type: 'string', description: 'The client id from list_clients' }, area: { type: 'string', enum: Object.keys(AREAS) } }, required: ['client_id', 'area'], additionalProperties: false },
-    annotations: { readOnlyHint: true } },
-  { name: 'get_item', title: 'Get one item', description: 'One keyword grouping (cluster), batch analysis or portfolio in full, by the id shown in get_client_data.',
-    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: Object.keys(ITEMS) }, id: { type: 'string' } }, required: ['kind', 'id'], additionalProperties: false },
-    annotations: { readOnlyHint: true } },
+/** The read routes /v1 serves (paths after /api). */
+export const V1: RegExp[] = [
+  /^\/session$/, /^\/clients$/,
+  /^\/clients\/[0-9a-f-]{36}\/(seo|search-console|traffic-sources|keywords|site|backlinks|link-profile|competitors|competitors\/analysis|traffic|market|ai|mentions|inventory|web-analytics|gbp|portfolios|clusters|batch|reports|alerts|ads|social|indexnow)$/,
+  /^\/(portfolios|clusters|batches)\/[0-9a-f-]{36}$/,
 ];
 
-export function createPublicApi(o: { db: DbConfig; get: Get; version?: string }) {
-  const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
-  const used = new Map<string, number>(); let minute = 0;
+interface Tool { name: string; description: string; path: (a: Record<string, string>) => string; args: string[] }
+const C = (what: string, sub: string, description: string): Tool => ({ name: what, description, args: ['client_id'], path: a => `/api/clients/${a.client_id}/${sub}` });
+export const TOOLS: Tool[] = [
+  { name: 'whoami', description: 'Who the key belongs to, their agency and what they can see.', args: [], path: () => '/api/session' },
+  { name: 'list_clients', description: 'The clients this key can see, with their ids and websites. Call this first to get a client_id.', args: [], path: () => '/api/clients' },
+  C('get_search_overview', 'seo', 'Google Search Console clicks, impressions and position, and Google Analytics sessions for a client (last 28 days and the trend).'),
+  C('get_search_console', 'search-console', 'Search Console insights: top queries and pages, rising and falling ones, near-page-one opportunities.'),
+  C('get_traffic_sources', 'traffic-sources', 'Google Analytics channels, referring sites, visits from AI assistants and landing pages.'),
+  C('get_keywords', 'keywords', 'Tracked keywords with their Google positions, keyword research and what the site ranks for.'),
+  C('get_site_health', 'site', 'Site health: score history, the latest audit and the queue of fixes with their status.'),
+  C('get_backlink_opportunities', 'backlinks', 'Link opportunities with quality grades and outreach status.'),
+  C('get_link_profile', 'link-profile', 'Backlink analytics: authority, referring domains, new and lost links.'),
+  C('get_competitors', 'competitors', 'The client’s competitors (confirmed and suggested).'),
+  C('get_competitor_analysis', 'competitors/analysis', 'The latest comparison of the client’s site with competitors’ sites and the proposed changes.'),
+  C('get_traffic_estimates', 'traffic', 'Estimated organic traffic for the client and its competitors.'),
+  C('get_market_data', 'market', 'Discovered competitors, their Google Ads keywords and the backlink gap.'),
+  C('get_ai_search', 'ai', 'AI search visibility: how often answer engines mention the client, and the gaps.'),
+  C('get_mentions', 'mentions', 'Web mentions of the brand and link prospects.'),
+  C('get_content_inventory', 'inventory', 'Every page with search clicks, problems and a suggested action.'),
+  C('get_web_analytics', 'web-analytics', 'Ordix web analytics: visitors, page views, channels and top pages (last 30 days).'),
+  C('get_business_profile', 'gbp', 'Google Business Profile reviews, rating and posts.'),
+  C('get_portfolios', 'portfolios', 'Portfolios (groups of sites) with their latest totals.'),
+  C('get_reports', 'reports', 'Reports made and report schedules.'),
+  C('get_alerts', 'alerts', 'Recent alerts (rank changes, lost links, site issues) and alert settings.'),
+  C('get_meta_ads', 'ads', 'Meta (Facebook and Instagram) ad spend and results.'),
+  { name: 'get_portfolio', description: 'One portfolio: each site’s metrics against the refresh before, and the totals history.', args: ['portfolio_id'], path: a => `/api/portfolios/${a.portfolio_id}` },
+];
 
-  // ---- keys, managed from the app ----
+export function createPublicApi(o: { db: DbConfig; handle: (req: IncomingMessage, path: string, m: Member) => Promise<unknown>; version?: string }) {
+  const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
+  const counts = new Map<string, number>(); let minute = 0;
+
+  /** Your keys (every key in the agency for the owner). */
   function list(m: Member) {
     const owner = m.workspace.isOwner;
-    return { owner, max: MAX_KEYS, keys: q<unknown[]>(`SELECT coalesce(json_agg(json_build_object('id', k.id, 'name', k.name, 'prefix', k.prefix, 'person', p.full_name, 'email', p.email,
-        'mine', k.membership_id = :'mem'::uuid, 'createdAt', k.created_at, 'expiresAt', k.expires_at, 'lastUsedAt', k.last_used_at, 'revokedAt', k.revoked_at, 'revokedBy', k.revoked_by) ORDER BY k.created_at DESC), '[]')
-      FROM api_keys k JOIN people p ON p.id = k.person_id JOIN memberships ms ON ms.id = :'mem'::uuid
-      WHERE k.agency_id = ms.agency_id AND (k.membership_id = :'mem'::uuid OR :'owner'::boolean);`, { mem: m.workspace.membershipId, owner: String(owner) }) };
+    const keys = q<unknown[]>(`SELECT coalesce(json_agg(json_build_object('id', k.id, 'name', k.name, 'prefix', k.prefix, 'person', p.email, 'mine', k.membership_id = :'m'::uuid,
+        'createdAt', k.created_at, 'expiresAt', k.expires_at, 'lastUsedAt', k.last_used_at, 'revokedAt', k.revoked_at, 'revokedBy', k.revoked_by) ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC), '[]')
+      FROM api_keys k JOIN people p ON p.id = k.person_id JOIN memberships mb ON mb.id = :'m'::uuid
+      WHERE k.agency_id = mb.agency_id AND (k.membership_id = mb.id OR :'own'::boolean);`, { m: m.workspace.membershipId, own: String(owner) });
+    return { keys, owner, max: PER_MEMBER };
   }
+
   function create(m: Member, b: { name?: unknown; days?: unknown }) {
-    const name = typeof b.name === 'string' ? b.name.trim().slice(0, 80) : '';
-    if (!name) throw new AuthError(400, 'Name the key (for example “Claude desktop” or “Looker script”)');
-    const days = b.days == null || b.days === '' ? null : Number(b.days);
-    if (days != null && (!Number.isInteger(days) || days < 1 || days > 730)) throw new AuthError(400, 'Choose 1 to 730 days, or no expiry');
-    const live = q<number>(`SELECT to_json(count(*)) FROM api_keys WHERE membership_id = :'m'::uuid AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now());`, { m: m.workspace.membershipId });
-    if (live >= MAX_KEYS) throw new AuthError(409, `You have ${MAX_KEYS} working keys. Revoke one first.`);
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    const key = 'ordx_' + [...randomBytes(40)].map(x => alphabet[x % 62]).join('');
-    const id = q<string>(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
-      INSERT INTO api_keys (agency_id, membership_id, person_id, name, prefix, key_sha256, created_by, expires_at)
-        SELECT agency_id, id, person_id, :'n', :'pre', :'h', :'by', now() + make_interval(days => nullif(:'d', '')::int) FROM memberships WHERE id = :'m'::uuid
-        RETURNING to_json(id); COMMIT;`, { by: m.email, n: name, pre: key.slice(0, 11), h: sha(key), d: days == null ? '' : String(days), m: m.workspace.membershipId });
-    return { id, key, prefix: key.slice(0, 11) };
+    const name = String(b.name ?? '').replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 80);
+    if (!name) throw new AuthError(400, 'Name the key (what will use it)');
+    const days = b.days === null || b.days === 0 ? 0 : Number(b.days ?? 90);
+    if (![0, 30, 90, 365].includes(days)) throw new AuthError(400, 'Choose 30, 90 or 365 days, or no expiry');
+    if (q<number>(`SELECT to_json(count(*)) FROM api_keys WHERE membership_id = :'m'::uuid AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now());`, { m: m.workspace.membershipId }) >= PER_MEMBER)
+      throw new AuthError(409, `You have ${PER_MEMBER} active keys. Revoke one first.`);
+    const key = 'ordix_' + randomBytes(32).toString('base64url');
+    const id = q<string>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO api_keys (agency_id, membership_id, person_id, name, prefix, key_sha256, expires_at)
+        SELECT agency_id, id, person_id, :'n', :'pre', :'h', CASE WHEN :'d'::int = 0 THEN NULL ELSE now() + make_interval(days => :'d'::int) END
+        FROM memberships WHERE id = :'m'::uuid AND active RETURNING to_json(id); COMMIT;`,
+      { actor: m.email, m: m.workspace.membershipId, n: name, pre: key.slice(0, 12), h: sha(key), d: String(days) });
+    if (!id) throw new AuthError(403, 'Your membership isn’t active');
+    return { id, key, prefix: key.slice(0, 12) };
   }
+
   function revoke(m: Member, id: string) {
-    if (!UUID.test(id)) throw new AuthError(404, 'Key not found');
-    const ok = q<boolean>(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
-      WITH me AS (SELECT agency_id FROM memberships WHERE id = :'m'::uuid)
-      UPDATE api_keys k SET revoked_at = now(), revoked_by = :'by' FROM me WHERE k.id = :'k'::uuid AND k.agency_id = me.agency_id AND k.revoked_at IS NULL
-        AND (k.membership_id = :'m'::uuid OR :'owner'::boolean) RETURNING to_json(true); COMMIT;`, { by: m.email, m: m.workspace.membershipId, k: id, owner: String(m.workspace.isOwner) });
-    if (!ok) throw new AuthError(404, 'Key not found');
+    const done = q<boolean>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      WITH r AS (UPDATE api_keys k SET revoked_at = now(), revoked_by = :'actor' FROM memberships mb
+        WHERE mb.id = :'m'::uuid AND k.id = :'i'::uuid AND k.agency_id = mb.agency_id AND k.revoked_at IS NULL AND (k.membership_id = mb.id OR mb.is_owner) RETURNING 1)
+      SELECT to_json(EXISTS (SELECT 1 FROM r)); COMMIT;`, { actor: m.email, m: m.workspace.membershipId, i: id });
+    if (!done) throw new AuthError(404, 'Key not found');
     return { ok: true };
   }
 
-  // ---- using a key ----
-  /** The person a key runs as, or a 401. */
-  function memberFor(header: string | undefined): Member {
-    const key = (header ?? '').match(/^Bearer\s+(\S+)$/i)?.[1] ?? '';
-    if (!KEY.test(key)) throw new AuthError(401, 'Send an Ordix API key: Authorization: Bearer ordx_…');
-    const k = q<{ id: string; membershipId: string; personId: string; email: string; fullName: string; ws: Workspace | null } | null>(`
-      SELECT to_json(x) FROM (SELECT k.id, k.membership_id AS "membershipId", k.person_id AS "personId", p.email, p.full_name AS "fullName",
-        (SELECT w FROM jsonb_array_elements(person_workspaces(k.person_id)) w WHERE (w ->> 'membershipId')::uuid = k.membership_id) AS ws
-      FROM api_keys k JOIN people p ON p.id = k.person_id WHERE k.key_sha256 = :'h' AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())) x;`, { h: sha(key) });
-    if (!k || !k.ws) throw new AuthError(401, 'This API key isn’t valid (revoked, expired, or its person no longer has access)');
+  /** The member a request's key acts as (401 otherwise), counted against the per-minute limit. */
+  function resolve(header: string | undefined): Member {
+    const t = (header ?? '').match(/^Bearer\s+(\S+)$/)?.[1] ?? '';
+    if (!KEY.test(t)) throw new AuthError(401, 'Send an Ordix API key: Authorization: Bearer ordix_…');
+    const s = q<(Member & { keyId: string }) | null>(`SELECT api_key_session(:'h');`, { h: sha(t) });
+    if (!s) throw new AuthError(401, 'That API key is revoked, expired or no longer allowed');
     const now = Math.floor(Date.now() / 60000);
-    if (now !== minute) { used.clear(); minute = now; }
-    const n = (used.get(k.id) ?? 0) + 1; used.set(k.id, n);
+    if (now !== minute) { counts.clear(); minute = now; }
+    const n = (counts.get(s.keyId) ?? 0) + 1; counts.set(s.keyId, n);
     if (n > PER_MINUTE) throw new AuthError(429, `Up to ${PER_MINUTE} requests a minute per key`);
-    if (n === 1) q(`UPDATE api_keys SET last_used_at = now() WHERE id = :'k'::uuid; SELECT 'null'::json;`, { k: k.id });
-    return { personId: k.personId, email: k.email, fullName: k.fullName, mustChangePassword: false, workspaces: [k.ws], workspace: k.ws };
+    return s;
   }
 
-  /** GET /v1/<path>: the app's own GET /api/<path>, as the key's person. */
-  async function rest(method: string, path: string, auth: string | undefined) {
-    const m = memberFor(auth);
-    if (method !== 'GET') throw new AuthError(405, 'The Ordix API is read-only: use GET');
-    const rest = path.replace(/^\/v1\/?/, '');
-    if (!rest || /^ops(\/|$)/.test(rest)) throw new AuthError(404, 'Not found');
-    // Looker Studio connector (see src/looker.ts and connectors/looker-studio/).
-    if (rest === 'looker/datasets') return { datasets: lookerDatasets() };
-    const lk = rest.match(/^looker\/data\/([a-z_]+)\/([0-9a-f-]{36})$/);
+  /** GET /v1/<path>: the matching /api read route. */
+  async function v1(req: IncomingMessage, path: string) {
+    if (req.method !== 'GET') throw new AuthError(405, 'The Ordix API only reads (GET)');
+    const m = resolve(req.headers.authorization);
+    const sub = path.slice(3);
+    // Looker Studio connector (src/looker.ts): fixed datasets, each one of the client read routes below, flattened.
+    if (sub === '/looker/datasets') return { datasets: lookerDatasets() };
+    const lk = sub.match(/^\/looker\/data\/([a-z_]+)\/([0-9a-f-]{36})$/);
     if (lk) {
-      const out = await lookerData(lk[1], lk[2], p => o.get(p, m));
+      const out = await lookerData(lk[1], lk[2], p => o.handle(req, p, m));
       if (!out) throw new AuthError(404, 'No such dataset');
       return out;
     }
-    return o.get('/api/' + rest, m);
+    if (!V1.some(r => r.test(sub))) throw new AuthError(404, 'Not found');
+    return o.handle(req, '/api' + sub, m);
   }
 
-  // ---- MCP ----
-  async function callTool(m: Member, name: string, a: Record<string, unknown>) {
-    if (name === 'list_clients') {
-      const cs = await o.get('/api/clients', m) as { id: string; name: string; domain?: string | null }[];
-      return cs.map(c => ({ id: c.id, name: c.name, domain: c.domain ?? null }));
-    }
-    if (name === 'get_client_data') {
-      const area = AREAS[String(a.area ?? '')], id = String(a.client_id ?? '');
-      if (!area) throw new AuthError(400, `area must be one of: ${Object.keys(AREAS).join(', ')}`);
-      if (!UUID.test(id)) throw new AuthError(400, 'client_id must be a client id from list_clients');
-      return o.get(`/api/clients/${id}/${area.path}`, m);
-    }
-    if (name === 'get_item') {
-      const kind = ITEMS[String(a.kind ?? '')], id = String(a.id ?? '');
-      if (!kind || !UUID.test(id)) throw new AuthError(400, 'kind must be cluster, batch or portfolio, with its id');
-      return o.get(`/api/${kind}/${id}`, m);
-    }
-    throw new AuthError(404, `No tool called ${name}`);
+  /** POST /mcp: one JSON-RPC message (or a batch); returns the reply, or null for notifications. */
+  async function mcp(req: IncomingMessage, raw: string): Promise<unknown> {
+    const m = resolve(req.headers.authorization);
+    let msg: any;
+    try { msg = JSON.parse(raw); } catch { return { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }; }
+    const get = Object.create(req, { method: { value: 'GET' } }) as IncomingMessage;   // tools only ever read
+    if (Array.isArray(msg)) { const out = (await Promise.all(msg.slice(0, 20).map(x => one(m, get, x)))).filter(x => x !== null); return out.length ? out : null; }
+    return one(m, get, msg);
   }
-  type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: any };
-  /** One JSON-RPC message (or a batch); returns the reply, or null for notifications. */
-  async function mcp(body: string, auth: string | undefined): Promise<unknown> {
-    const m = memberFor(auth);
-    let msg: Rpc | Rpc[];
-    try { msg = JSON.parse(body); } catch { return { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }; }
-    if (Array.isArray(msg)) { const out = (await Promise.all(msg.map(x => one(m, x)))).filter(x => x !== null); return out.length ? out : null; }
-    return one(m, msg);
-  }
-  async function one(m: Member, r: Rpc): Promise<unknown> {
-    if (!r || typeof r !== 'object' || r.jsonrpc !== '2.0' || typeof r.method !== 'string') return { jsonrpc: '2.0', id: r?.id ?? null, error: { code: -32600, message: 'Invalid request' } };
-    if (r.id === undefined) return null;                                   // notifications (e.g. notifications/initialized)
-    const ok = (result: unknown) => ({ jsonrpc: '2.0', id: r.id, result });
-    if (r.method === 'initialize') return ok({ protocolVersion: typeof r.params?.protocolVersion === 'string' ? r.params.protocolVersion : PROTOCOL,
-      capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'ordix', title: 'Ordix', version: o.version ?? '1.0.0' },
-      instructions: 'Read-only access to the Ordix SEO and marketing data this key’s person can see. Start with list_clients, then get_client_data for an area.' });
-    if (r.method === 'ping') return ok({});
-    if (r.method === 'tools/list') return ok({ tools: TOOLS });
-    if (r.method === 'tools/call') {
-      try {
-        const data = await callTool(m, String(r.params?.name ?? ''), (r.params?.arguments && typeof r.params.arguments === 'object') ? r.params.arguments : {});
-        let text = JSON.stringify(data);
-        if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + '… (cut short; ask for a narrower area)';
-        return ok({ content: [{ type: 'text', text }], isError: false });
-      } catch (e) {
-        if (e instanceof AuthError) return ok({ content: [{ type: 'text', text: e.message }], isError: true });
-        throw e;
+  async function one(m: Member, req: IncomingMessage, x: any): Promise<unknown> {
+    const id = x?.id ?? null, reply = (result: unknown) => ({ jsonrpc: '2.0', id, result }), fail = (code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
+    if (!x || x.jsonrpc !== '2.0' || typeof x.method !== 'string') return fail(-32600, 'Invalid request');
+    if (x.id === undefined) return null;                                       // notifications (e.g. notifications/initialized)
+    switch (x.method) {
+      case 'initialize': {
+        const asked = String(x.params?.protocolVersion ?? '');
+        return reply({ protocolVersion: ['2025-06-18', '2025-03-26', '2024-11-05'].includes(asked) ? asked : '2025-06-18', capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'ordix', title: 'Ordix', version: o.version ?? '1.0.0' },
+          instructions: 'Read-only access to the agency’s clients in Ordix (SEO, site health, keywords, backlinks, competitors, analytics, reviews). Call list_clients first for client ids. Numbers are what Ordix has stored or fetched; say when something isn’t connected.' });
       }
+      case 'ping': return reply({});
+      case 'tools/list':
+        return reply({ tools: TOOLS.map(t => ({ name: t.name, description: t.description, annotations: { readOnlyHint: true, openWorldHint: false },
+          inputSchema: { type: 'object', properties: Object.fromEntries(t.args.map(a => [a, { type: 'string', description: a === 'client_id' ? 'A client id from list_clients' : 'A portfolio id from get_portfolios' }])), required: t.args } })) });
+      case 'tools/call': {
+        const t = TOOLS.find(t => t.name === x.params?.name);
+        if (!t) return fail(-32602, `Unknown tool: ${String(x.params?.name ?? '').slice(0, 60)}`);
+        const a = (x.params?.arguments ?? {}) as Record<string, string>;
+        for (const k of t.args) if (typeof a[k] !== 'string' || !/^[0-9a-f-]{36}$/.test(a[k])) return reply({ isError: true, content: [{ type: 'text', text: `${k} must be an id (call ${k === 'client_id' ? 'list_clients' : 'get_portfolios'} first)` }] });
+        try {
+          const data = await o.handle(req, t.path(a), m);
+          let text = JSON.stringify(data);
+          if (text.length > 200_000) text = text.slice(0, 200_000) + '… (cut: the answer was over 200,000 characters)';
+          return reply({ content: [{ type: 'text', text }] });
+        } catch (e) {
+          if (!(e instanceof AuthError)) { console.error(e); return reply({ isError: true, content: [{ type: 'text', text: 'Something went wrong in Ordix' }] }); }
+          return reply({ isError: true, content: [{ type: 'text', text: e.message }] });
+        }
+      }
+      default: return fail(-32601, `Method not found: ${x.method.slice(0, 60)}`);
     }
-    return { jsonrpc: '2.0', id: r.id, error: { code: -32601, message: `Method not found: ${r.method}` } };
   }
 
-  return { list, create, revoke, memberFor, rest, mcp };
+  return { list, create, revoke, resolve, v1, mcp };
 }
 export type PublicApi = ReturnType<typeof createPublicApi>;

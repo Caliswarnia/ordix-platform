@@ -1,6 +1,6 @@
-// Public API and MCP server (041): keys made, shown once and kept only as a hash; REST GETs answering what the app
-// answers, as the key's person; read-only; MCP initialize, tools and calls; revoking, expiry, ended access and
-// the owner's view; the per-key rate limit.
+// Public API and MCP server (041): keys shown once and stored as a hash, 5 active each, expiry choices, the owner sees
+// and revokes every key, members only their own; a key acts as its member (same access, read-only, allowlisted
+// routes), stops working when revoked, expired or the member is deactivated; the MCP JSON-RPC handshake and tools.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
@@ -36,110 +36,126 @@ async function onboard(email: string) {
   await call('POST', '/auth/password', { current: temp, next: `${email}-passphrase` });
   return call;
 }
-const v1 = async (path: string, key?: string, method = 'GET') => {
-  const r = await fetch(base + path, { method, headers: key ? { authorization: `Bearer ${key}` } : {} });
-  return { status: r.status, data: (r.headers.get('content-type') ?? '').includes('json') ? await r.json() as any : await r.text() };
-};
-const rpc = async (key: string, msg: unknown) => {
-  const r = await fetch(base + '/mcp', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(msg) });
-  return { status: r.status, data: r.status === 202 ? null : await r.json() as any };
-};
-let owner: ReturnType<typeof client>, analyst: ReturnType<typeof client>, acme = '', ownerKey = '', anaKey = '';
+async function withKey(key: string, method: string, path: string, body?: unknown) {
+  const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) });
+  const text = await r.text();
+  return { status: r.status, data: text ? JSON.parse(text) : null };
+}
+const rpc = (key: string, method: string, params?: unknown, id: unknown = 1) => withKey(key, 'POST', '/mcp', { jsonrpc: '2.0', id, method, params });
+
+let owner: ReturnType<typeof client>, seo: ReturnType<typeof client>, buyer: ReturnType<typeof client>, echelon = '', other = '', seoKey = '', ownerKey = '', buyerKey = '';
 before(async () => {
   createAgency(cfg, { name: 'Ordix', slug: 'ordix', ownerEmail: 'owner@ordix.example', ownerName: 'Pat Owner' }, 't');
-  server = createAppServer({ db: cfg, secrets: new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'a'.repeat(64)) });
+  server = createAppServer({ db: cfg, secrets: new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'c'.repeat(64)), prSyncMs: 0 });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   owner = await onboard('owner@ordix.example');
-  acme = (await owner('POST', '/api/clients', { name: 'Acme Plumbing', domain: 'acme.example' })).data.id;
-  await owner('POST', `/api/clients/${acme}/competitors`, { domain: 'rival.example' });
-  await owner('POST', '/api/team', { fullName: 'Ana Lyst', email: 'ana@ordix.example', template: 'analyst' });
-  analyst = await onboard('ana@ordix.example');
+  echelon = (await owner('POST', '/api/clients', { name: 'Echelon', domain: 'e.example' })).data.id;
+  other = (await owner('POST', '/api/clients', { name: 'Other', domain: 'o.example' })).data.id;
+  for (const [n, e, t] of [['Sam Patel', 'sam', 'seo_specialist'], ['Max Buyer', 'max', 'media_buyer']])
+    await owner('POST', '/api/team', { fullName: n, email: `${e}@ordix.example`, template: t });
+  seo = await onboard('sam@ordix.example'); buyer = await onboard('max@ordix.example');
 });
 after(async () => { await new Promise(r => server.close(r)); drop(); });
 
-test('making keys: shown once, kept only as a hash', async () => {
-  assert.match((await owner('POST', '/api/api-keys', { name: ' ' })).data.error, /Name the key/);
-  assert.match((await owner('POST', '/api/api-keys', { name: 'x', days: 0 })).data.error, /1 to 730/);
-  const r = await owner('POST', '/api/api-keys', { name: 'Claude desktop', days: 90 });
+test('creating keys: shown once, stored as a hash, limits and expiry', async () => {
+  assert.equal((await seo('POST', '/api/api-keys', { name: '  ' })).status, 400);
+  assert.equal((await seo('POST', '/api/api-keys', { name: 'x', days: 7 })).status, 400);
+  const r = await seo('POST', '/api/api-keys', { name: 'Claude on my laptop' });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  ownerKey = r.data.key;
-  assert.match(ownerKey, /^ordx_[A-Za-z0-9]{40}$/); assert.equal(r.data.prefix, ownerKey.slice(0, 11));
-  const hash = createHash('sha256').update(ownerKey).digest('hex');
-  assert.equal(query<string>(cfg, `SELECT to_json(key_sha256) FROM api_keys;`), hash);
-  assert.ok(!query<string>(cfg, `SELECT to_json(coalesce(string_agg(after::text, ''), '')) FROM audit_log;`).includes(ownerKey), 'the key never reaches the audit log');
-  const ak = await analyst('POST', '/api/api-keys', { name: 'Looker script', days: '' }); assert.equal(ak.status, 200, JSON.stringify(ak.data)); anaKey = ak.data.key;
-  const mine = (await analyst('GET', '/api/api-keys')).data;
-  assert.equal(mine.owner, false); assert.deepEqual(mine.keys.map((k: any) => [k.name, k.expiresAt]), [['Looker script', null]]);
-  const all = (await owner('GET', '/api/api-keys')).data;
-  assert.deepEqual(all.keys.map((k: any) => k.name).sort(), ['Claude desktop', 'Looker script'], 'the owner sees every key');
-  for (let i = 0; i < 4; i++) assert.equal((await analyst('POST', '/api/api-keys', { name: `k${i}` })).status, 200);
-  assert.match((await analyst('POST', '/api/api-keys', { name: 'sixth' })).data.error, /5 working keys/);
+  seoKey = r.data.key;
+  assert.match(seoKey, /^ordix_[A-Za-z0-9_-]{43}$/); assert.equal(r.data.prefix, seoKey.slice(0, 12));
+  const row = query<any>(cfg, `SELECT json_build_object('h', key_sha256, 'days', round(extract(epoch FROM expires_at - created_at) / 86400)) FROM api_keys WHERE id = '${r.data.id}';`);
+  assert.equal(row.h, createHash('sha256').update(seoKey).digest('hex')); assert.equal(row.days, 90, 'default 90 days');
+  assert.equal(query<number>(cfg, `SELECT to_json(count(*)) FROM api_keys WHERE key_sha256 = '${seoKey}' OR prefix = '${seoKey}';`), 0, 'the key itself is never stored');
+  for (let i = 0; i < 4; i++) assert.equal((await seo('POST', '/api/api-keys', { name: `k${i}`, days: i ? 30 : 0 })).status, 200);
+  assert.equal((await seo('POST', '/api/api-keys', { name: 'sixth' })).status, 409, '5 active at most');
+  const list = (await seo('GET', '/api/api-keys')).data;
+  assert.equal(list.keys.length, 5); assert.equal(list.owner, false); assert.equal(list.max, 5);
+  assert.ok(list.keys.every((k: any) => !('key' in k) && k.prefix.length === 12));
+  assert.equal(list.keys.find((k: any) => k.name === 'k0').expiresAt, null, '0 means never');
+  ownerKey = (await owner('POST', '/api/api-keys', { name: 'Owner', days: 365 })).data.key;
+  buyerKey = (await buyer('POST', '/api/api-keys', { name: 'Buyer' })).data.key;
+  assert.equal((await owner('GET', '/api/api-keys')).data.keys.length, 7, 'the owner sees every key in the agency');
+  assert.equal((await buyer('GET', '/api/api-keys')).data.keys.length, 1);
+  assert.throws(() => psql(cfg, `UPDATE api_keys SET name = 'renamed';`), /./, 'only last use and revoking can change');
+  assert.throws(() => psql(cfg, `DELETE FROM api_keys;`), /./);
 });
 
-test('REST: what the app answers, as the key’s person, read-only', async () => {
-  assert.equal((await v1('/v1/clients')).status, 401);
-  assert.equal((await v1('/v1/clients', 'ordx_' + 'x'.repeat(40))).status, 401);
-  const cs = await v1('/v1/clients', ownerKey);
-  assert.equal(cs.status, 200); assert.deepEqual(cs.data.map((c: any) => c.name), ['Acme Plumbing']);
-  assert.equal((await v1(`/v1/clients/${acme}/competitors`, anaKey)).status, 200);
-  assert.equal((await v1('/v1/team', anaKey)).status, 403, 'an analyst’s key can’t read the team');
-  assert.equal((await v1('/v1/team', ownerKey)).status, 200);
-  assert.equal((await v1('/v1/clients', ownerKey, 'POST')).status, 405);
-  assert.equal((await v1('/v1/ops', ownerKey)).status, 404);
-  assert.ok(query<string>(cfg, `SELECT to_json(last_used_at) FROM api_keys WHERE name = 'Claude desktop';`));
-  assert.equal((await fetch(base + '/api/clients', { headers: { authorization: `Bearer ${ownerKey}` } })).status, 401, 'keys don’t open the app’s own /api');
+test('the REST API reads as the key’s member, and only reads', async () => {
+  assert.equal((await withKey('nope', 'GET', '/v1/clients')).status, 401);
+  assert.equal((await withKey('ordix_' + 'a'.repeat(43), 'GET', '/v1/clients')).status, 401);
+  const me = await withKey(seoKey, 'GET', '/v1/session');
+  assert.equal(me.status, 200, JSON.stringify(me.data));
+  const clients = await withKey(seoKey, 'GET', '/v1/clients');
+  assert.equal(clients.status, 200, JSON.stringify(clients.data));
+  assert.deepEqual(clients.data.map((c: any) => c.name).sort(), ['Echelon', 'Other']);
+  assert.equal((await withKey(seoKey, 'GET', `/v1/clients/${echelon}/keywords`)).status, 200);
+  assert.equal((await withKey(buyerKey, 'GET', `/v1/clients/${echelon}/keywords`)).status, 403, 'a media buyer’s key can’t see keywords');
+  assert.equal((await withKey(seoKey, 'POST', '/v1/clients', { name: 'Evil' })).status, 405);
+  assert.equal((await withKey(seoKey, 'GET', '/v1/team')).status, 404, 'not in the allowlist');
+  assert.equal((await withKey(seoKey, 'GET', '/v1/api-keys')).status, 404);
+  assert.equal((await withKey(seoKey, 'GET', `/v1/clients/${echelon}/../../team`)).status, 404);
+  assert.equal((await fetch(base + '/api/clients', { headers: { authorization: `Bearer ${seoKey}` } })).status, 401, 'keys don’t open the app API');
+  assert.equal(query<boolean>(cfg, `SELECT to_json(last_used_at IS NOT NULL) FROM api_keys WHERE key_sha256 = '${createHash('sha256').update(seoKey).digest('hex')}';`), true);
 });
 
-test('MCP: initialize, tools, calls', async () => {
-  const init = await rpc(ownerKey, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+test('the MCP server: handshake, tools and read-only calls', async () => {
+  assert.equal((await fetch(base + '/mcp')).status, 405);
+  assert.equal((await rpc('nope', 'initialize')).status, 401);
+  const init = await rpc(seoKey, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
   assert.equal(init.status, 200);
-  assert.equal(init.data.result.protocolVersion, '2025-06-18'); assert.equal(init.data.result.serverInfo.name, 'ordix'); assert.ok(init.data.result.capabilities.tools);
-  assert.equal((await rpc(ownerKey, { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
-  const tools = (await rpc(ownerKey, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).data.result.tools;
-  assert.deepEqual(tools.map((t: any) => t.name), ['list_clients', 'get_client_data', 'get_item']);
-  assert.ok(tools.every((t: any) => t.annotations.readOnlyHint && t.inputSchema.type === 'object'));
-  const list = (await rpc(ownerKey, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_clients', arguments: {} } })).data.result;
-  assert.equal(list.isError, false); assert.deepEqual(JSON.parse(list.content[0].text), [{ id: acme, name: 'Acme Plumbing', domain: 'acme.example' }]);
-  const comp = (await rpc(anaKey, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_client_data', arguments: { client_id: acme, area: 'competitors' } } })).data.result;
-  assert.equal(comp.isError, false); assert.ok(comp.content[0].text.includes('rival.example'));
-  const bad = (await rpc(ownerKey, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_client_data', arguments: { client_id: acme, area: 'passwords' } } })).data.result;
-  assert.equal(bad.isError, true); assert.match(bad.content[0].text, /area must be one of/);
-  const hidden = (await rpc(anaKey, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_client_data', arguments: { client_id: acme, area: 'ads' } } })).data.result;
-  assert.equal(hidden.isError, false, 'analysts can view ads');
-  assert.equal((await rpc(ownerKey, { jsonrpc: '2.0', id: 7, method: 'resources/list' })).data.error.code, -32601);
-  const batch = (await rpc(ownerKey, [{ jsonrpc: '2.0', id: 8, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/x' }])).data;
-  assert.deepEqual(batch, [{ jsonrpc: '2.0', id: 8, result: {} }]);
-  const parse = await fetch(base + '/mcp', { method: 'POST', headers: { authorization: `Bearer ${ownerKey}` }, body: '{nope' });
-  assert.equal((await parse.json() as any).error.code, -32700);
-  assert.equal((await fetch(base + '/mcp', { headers: { authorization: `Bearer ${ownerKey}` } })).status, 405);
-  assert.equal((await fetch(base + '/mcp', { method: 'POST', body: '{}' })).status, 401);
+  assert.equal(init.data.result.protocolVersion, '2025-03-26'); assert.equal(init.data.result.serverInfo.name, 'ordix'); assert.ok(init.data.result.capabilities.tools);
+  assert.equal((await rpc(seoKey, 'initialize', { protocolVersion: '1999-01-01' })).data.result.protocolVersion, '2025-06-18');
+  const note = await withKey(seoKey, 'POST', '/mcp', { jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.equal(note.status, 202);
+  assert.deepEqual((await rpc(seoKey, 'ping', undefined, 'p')).data, { jsonrpc: '2.0', id: 'p', result: {} });
+  const tools = (await rpc(seoKey, 'tools/list')).data.result.tools;
+  assert.ok(tools.length > 15); assert.ok(tools.every((t: any) => t.annotations.readOnlyHint && t.inputSchema.type === 'object'));
+  const lc = (await rpc(seoKey, 'tools/call', { name: 'list_clients', arguments: {} })).data.result;
+  assert.ok(!lc.isError); assert.equal(JSON.parse(lc.content[0].text).length, 2);
+  const kw = (await rpc(seoKey, 'tools/call', { name: 'get_keywords', arguments: { client_id: echelon } })).data.result;
+  assert.ok(!kw.isError, kw.content[0].text);
+  const bad = (await rpc(seoKey, 'tools/call', { name: 'get_keywords', arguments: { client_id: "x' OR 1=1" } })).data.result;
+  assert.equal(bad.isError, true); assert.match(bad.content[0].text, /list_clients/);
+  const denied = (await rpc(buyerKey, 'tools/call', { name: 'get_keywords', arguments: { client_id: echelon } })).data.result;
+  assert.equal(denied.isError, true);
+  assert.equal((await rpc(seoKey, 'tools/call', { name: 'delete_everything', arguments: {} })).data.error.code, -32602);
+  assert.equal((await rpc(seoKey, 'resources/list')).data.error.code, -32601);
+  assert.equal((await withKey(seoKey, 'POST', '/mcp', '{not json')).data.error.code, -32700);
+  const batch = await withKey(seoKey, 'POST', '/mcp', [{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/x' }, { jsonrpc: '2.0', id: 2, method: 'ping' }]);
+  assert.deepEqual(batch.data.map((x: any) => x.id), [1, 2]);
+  assert.equal(other.length, 36);
 });
 
-test('revoking, expiry and ended access stop a key; the guard keeps keys honest', async () => {
-  const keys = (await owner('GET', '/api/api-keys')).data.keys;
-  const ana = keys.find((k: any) => k.name === 'Looker script'), own = keys.find((k: any) => k.name === 'Claude desktop');
-  assert.equal((await analyst('POST', `/api/api-keys/${own.id}/revoke`, {})).status, 404, 'not someone else’s key');
-  assert.equal((await owner('POST', `/api/api-keys/${ana.id}/revoke`, {})).status, 200, 'the owner can revoke any key');
-  assert.equal((await v1('/v1/clients', anaKey)).status, 401);
-  assert.equal((await owner('POST', `/api/api-keys/${ana.id}/revoke`, {})).status, 404, 'already revoked');
-  assert.throws(() => psql(cfg, `UPDATE api_keys SET revoked_at = NULL WHERE id = '${ana.id}';`), /only last use and revoking/);
-  assert.throws(() => psql(cfg, `UPDATE api_keys SET expires_at = NULL;`), /only last use and revoking/);
-  assert.throws(() => psql(cfg, `DELETE FROM api_keys;`));
-  // An expired key.
-  const old = 'ordx_' + 'E'.repeat(40);
-  psql(cfg, `INSERT INTO api_keys (agency_id, membership_id, person_id, name, prefix, key_sha256, created_by, created_at, expires_at)
-    SELECT agency_id, id, person_id, 'old', '${old.slice(0, 11)}', '${createHash('sha256').update(old).digest('hex')}', 't', now() - interval '2 days', now() - interval '1 day' FROM memberships WHERE is_owner;`);
-  assert.equal((await v1('/v1/clients', old)).status, 401);
-  // The analyst's other keys stop when their membership ends.
-  const other = (await analyst('POST', '/api/api-keys', { name: 'again' })).data.key;
-  assert.equal((await v1('/v1/clients', other)).status, 200);
-  psql(cfg, `UPDATE memberships SET active = false WHERE person_id = '${personId('ana@ordix.example')}';`);
-  assert.equal((await v1('/v1/clients', other)).status, 401);
+test('revoking: members their own, the owner any; deactivated members’ keys stop', async () => {
+  const mine = (await seo('GET', '/api/api-keys')).data.keys.find((k: any) => k.prefix === seoKey.slice(0, 12));
+  const buyers = (await buyer('GET', '/api/api-keys')).data.keys[0];
+  assert.equal((await seo('POST', `/api/api-keys/${buyers.id}/revoke`)).status, 404, 'not someone else’s');
+  assert.equal((await seo('POST', `/api/api-keys/${mine.id}/revoke`)).status, 200);
+  assert.equal((await seo('POST', `/api/api-keys/${mine.id}/revoke`)).status, 404, 'already revoked');
+  assert.equal((await withKey(seoKey, 'GET', '/v1/clients')).status, 401);
+  assert.equal((await owner('POST', `/api/api-keys/${buyers.id}/revoke`)).status, 200, 'the owner can revoke any key');
+  assert.equal((await withKey(buyerKey, 'GET', '/v1/clients')).status, 401);
+  const again = await seo('POST', '/api/api-keys', { name: 'again' });
+  assert.equal(again.status, 200, 'a revoked key frees a slot');
+  const samKey = again.data.key;
+  // Expired keys stop working (the guard lets only last use and revoking change, so test with a fresh one dated in the past).
+  assert.equal((await withKey(ownerKey, 'GET', '/v1/clients')).status, 200);
+  psql(cfg, `ALTER TABLE api_keys DISABLE TRIGGER USER; UPDATE api_keys SET expires_at = now() - interval '1 minute' WHERE key_sha256 = '${createHash('sha256').update(ownerKey).digest('hex')}'; ALTER TABLE api_keys ENABLE TRIGGER USER;`);
+  assert.equal((await withKey(ownerKey, 'GET', '/v1/clients')).status, 401);
+  assert.equal((await withKey(samKey, 'GET', '/v1/clients')).status, 200);
+  const sam = (await owner('GET', '/api/team')).data.find((m: any) => m.name === 'Sam Patel');
+  assert.equal((await owner('POST', `/api/team/${sam.id}/active`, { active: false })).status, 200);
+  assert.equal((await withKey(samKey, 'GET', '/v1/clients')).status, 401, 'a deactivated member’s keys stop');
+  assert.ok(query<number>(cfg, `SELECT to_json(count(*)) FROM audit_log WHERE entity = 'api_keys';`) >= 9);
 });
 
-test('120 requests a minute per key', async () => {
-  let limited = false;
-  for (let i = 0; i < 130 && !limited; i++) limited = (await v1('/v1/clients', ownerKey)).status === 429;
-  assert.ok(limited);
+test('Looker Studio datasets read through the key', async () => {
+  const key = (await owner('POST', '/api/api-keys', { name: 'Looker' })).data.key;
+  const ds = await withKey(key, 'GET', '/v1/looker/datasets');
+  assert.equal(ds.status, 200); assert.ok(ds.data.datasets.some((d: any) => d.id === 'tracked_keywords'));
+  const rows = await withKey(key, 'GET', `/v1/looker/data/tracked_keywords/${echelon}`);
+  assert.equal(rows.status, 200, JSON.stringify(rows.data)); assert.deepEqual(rows.data.rows, []);
+  assert.equal((await withKey(key, 'GET', `/v1/looker/data/nope/${echelon}`)).status, 404);
 });

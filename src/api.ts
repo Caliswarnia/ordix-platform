@@ -4,6 +4,10 @@
 //
 //   GET  /api/session                     who you are, your workspace, your access, your agency's branding
 //   GET  /api/clients                     clients you can see
+//   GET  /api/api-keys                    your API keys (every key in the agency for the owner)
+//   POST /api/api-keys                    { name, days: 30|90|365|0 } a read-only key acting as you; shown once (5 active)
+//   POST /api/api-keys/:id/revoke         your key, or any key for the owner
+//   (server.ts) GET /v1/...  and  POST /mcp  with Authorization: Bearer <key>: read routes and MCP tools (publicapi.ts)
 //   POST /api/clients                     { name, domain, cms }                         team: edit
 //   GET  /api/team                        people and their access                       team: view
 //   POST /api/team                        { email, fullName, template, clientId? }      team: edit
@@ -181,6 +185,7 @@ import type { IndexNow } from './indexnow.ts';
 import type { Gbp } from './gbp.ts';
 import type { FixAi } from './fixai.ts';
 import type { Portfolios } from './portfolios.ts';
+import type { PublicApi } from './publicapi.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
@@ -206,7 +211,7 @@ const LEVELS = ['none', 'view', 'edit', 'approve'];
 const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
 const KINDS = ['directory', 'association', 'citation_source', 'competitor_link', 'local', 'industry', 'media', 'other'];
 // Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
-const MAY_STOP = [/^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/clients\/[^/]+\/indexnow\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
+const MAY_STOP = [/^\/api\/api-keys\/[^/]+\/revoke$/, /^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/clients\/[^/]+\/indexnow\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
   /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
   /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/, /^\/api\/local-keywords\/[^/]+\/pause$/, /^\/api\/clients\/[^/]+\/alerts\/prefs$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -223,7 +228,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; portfolios: Portfolios }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios }) {
   const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
@@ -281,6 +286,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
                billing: o.billing.enabled ? o.billing.standing(m) : null,
                templates: Object.entries(TEMPLATES).map(([key, t]) => ({ key, title: t.title, clientLevel: t.clientLevel })) };
     }
+
+    if (method === 'GET' && path === '/api/api-keys') return o.publicApi.list(m);
+    if (method === 'POST' && path === '/api/api-keys') return o.publicApi.create(m, await body(req));
+    if (method === 'POST' && parts[1] === 'api-keys' && UUID.test(parts[2] ?? '') && parts[3] === 'revoke' && parts.length === 4) return o.publicApi.revoke(m, parts[2]);
 
     if (method === 'GET' && path === '/api/clients') {
       return as(m, `SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name, 'domain', c.domain, 'cms', c.cms,

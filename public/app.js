@@ -150,11 +150,12 @@
     if (!isClient) {
       nav += '<h4>Agency</h4>' + navBtn('overview', 'Dashboard') + navBtn('clients', 'Clients');
       nav += '<h4>Clients</h4>' + clients.map(function (c) { return navBtn('client', c.name, c.id); }).join('');
-      if (can('team', 'view') || can('branding', 'edit') || (w.isOwner && S.billing)) nav += '<h4>Admin</h4>';
+      nav += '<h4>Admin</h4>';
       if (can('team', 'view')) nav += navBtn('team', 'Team and access');
       if (can('branding', 'edit')) nav += navBtn('branding', 'Branding');
       if (can('team', 'view')) nav += navBtn('activity', 'Activity log');
       if (w.isOwner && S.billing) nav += navBtn('billing', 'Billing');
+      nav += navBtn('apikeys', 'API and MCP');
     } else {
       nav += '<h4>' + esc(w.client) + '</h4>' + navBtn('client', 'Workspace', w.clientId);
     }
@@ -169,7 +170,7 @@
     if (!isClient && can('branding', 'edit')) links += '<button class="acct-i" role="menuitem" data-go="branding">Branding</button>';
     if (!isClient && can('team', 'view')) links += '<button class="acct-i" role="menuitem" data-go="team">Team and access</button>';
     if (!isClient && w.isOwner && S.billing) links += '<button class="acct-i" role="menuitem" data-go="billing">Billing</button>';
-    links += '<button class="acct-i" role="menuitem" data-go="apikeys">API keys and MCP</button>';
+    links += '<button class="acct-i" role="menuitem" data-go="apikeys">API and MCP</button>';
     if (S.staff) links += '<button class="acct-i" role="menuitem" data-go="ops">Ordix ops</button>';
     if (links) menu += '<div class="acct-sec">' + links + '</div>';
     menu += '<div class="acct-sec"><button class="acct-i" role="menuitem" id="signout">Sign out</button></div>';
@@ -208,8 +209,8 @@
     if (p === 'team') return loadTeam();
     if (p === 'branding') { shell(viewBranding()); return wireBranding(); }
     if (p === 'activity') return loadActivity();
-    if (p === 'apikeys') return loadKeys();
     if (p === 'billing') return loadBilling();
+    if (p === 'apikeys') return loadApiKeys();
     if (p === 'ops' && S.staff) return loadOps();
   }
 
@@ -2610,6 +2611,45 @@
   }
 
   // Team
+  // API keys: read-only keys that act as you (your access, your clients) for the /v1 API and the MCP server.
+  function loadApiKeys(fresh) {
+    api('GET', '/api/api-keys').then(function (r) {
+      if (r.status !== 200) return shell('<div class="empty"><b>' + esc((r.data || {}).error) + '</b></div>');
+      var d = r.data, base = location.origin, when = function (t) { return t ? new Date(t).toLocaleDateString() : '—'; };
+      var html = '<div class="page-head"><div><h1>API and MCP</h1><p>Read-only keys for your own scripts, dashboards and AI assistants. A key sees exactly what you see and can’t change anything.</p></div></div>';
+      if (fresh) html += '<div class="card"><div class="card-h"><h3>Your new key</h3></div><div class="card-b"><p class="small">Copy it now. Ordix stores only a fingerprint, so it won’t be shown again.</p>' +
+        '<pre class="draft mono" id="ak-new"></pre><button class="btn btn-s" id="ak-copy">Copy key</button></div></div>';
+      html += '<div class="card"><div class="card-h"><h3>Keys</h3></div>' + (d.keys.length ? '<div class="tw"><table><thead><tr><th>Name</th>' + (d.owner ? '<th>Person</th>' : '') +
+        '<th>Key</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead><tbody>' + d.keys.map(function (k) {
+          var dead = k.expiresAt && new Date(k.expiresAt) < new Date();
+          return '<tr><td>' + esc(k.name) + '</td>' + (d.owner ? '<td>' + esc(k.person || '') + '</td>' : '') + '<td class="mono">' + esc(k.prefix) + '…</td><td>' + when(k.createdAt) +
+            '</td><td>' + (k.expiresAt ? when(k.expiresAt) : 'never') + '</td><td>' + when(k.lastUsedAt) + '</td><td>' +
+            (k.revokedAt ? '<span class="pill">revoked</span>' : dead ? '<span class="pill">expired</span>' : '<button class="btn btn-s" data-akrev="' + esc(k.id) + '">Revoke</button>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '<div class="empty"><span>No keys yet.</span></div>') + '</div>';
+      html += '<div class="card"><div class="card-h"><h3>Create a key</h3></div><form id="ak-f" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="ak-n">Name</label><input id="ak-n" maxlength="80" placeholder="e.g. Claude on my laptop" required></div>' +
+        '<div class="field"><label for="ak-d">Expires</label><select id="ak-d"><option value="30">in 30 days</option><option value="90" selected>in 90 days</option><option value="365">in a year</option><option value="0">never</option></select></div>' +
+        '</div><p class="small muted">Up to ' + d.max + ' active keys each.</p><p class="err" id="ak-e" role="alert"></p><button class="btn btn-p">Create key</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>How to use it</h3></div><div class="card-b small">' +
+        '<p><b>MCP server</b> (Claude, ChatGPT, Cursor and other AI assistants): add a remote server with this URL and the header <span class="mono">Authorization: Bearer &lt;your key&gt;</span>.</p><pre class="draft mono">' + esc(base + '/mcp') + '</pre>' +
+        '<p>In Claude Code:</p><pre class="draft mono">' + esc('claude mcp add --transport http ordix ' + base + '/mcp --header "Authorization: Bearer <your key>"') + '</pre>' +
+        '<p><b>REST API</b>: GET requests with the same header, for example</p><pre class="draft mono">' + esc('curl -H "Authorization: Bearer <your key>" ' + base + '/v1/clients') + '</pre>' +
+        '<p class="muted">Then <span class="mono">/v1/clients/&lt;id&gt;/seo</span>, <span class="mono">/keywords</span>, <span class="mono">/site</span>, <span class="mono">/backlinks</span>, <span class="mono">/competitors</span>, <span class="mono">/web-analytics</span>, <span class="mono">/gbp</span> and more. 300 requests a minute per key.</p></div></div>';
+      shell(html);
+      if (fresh) { $('ak-new').textContent = fresh; $('ak-copy').addEventListener('click', function () { navigator.clipboard.writeText(fresh); this.textContent = 'Copied'; }); }
+      $('ak-f').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api('POST', '/api/api-keys', { name: $('ak-n').value.trim(), days: Number($('ak-d').value) }).then(function (c) {
+          if (c.status !== 200 && c.status !== 201) { $('ak-e').textContent = (c.data || {}).error || 'Could not create the key'; return; }
+          loadApiKeys(c.data.key);
+        });
+      });
+      root.querySelectorAll('[data-akrev]').forEach(function (b) {
+        b.addEventListener('click', function () { b.disabled = true; api('POST', '/api/api-keys/' + b.dataset.akrev + '/revoke', {}).then(function () { loadApiKeys(); }); });
+      });
+    });
+  }
+
   function loadTeam() {
     api('GET', '/api/team').then(function (r) {
       if (r.status !== 200) return shell('<div class="empty"><b>' + esc(r.data.error) + '</b></div>');
@@ -2747,36 +2787,6 @@
   }
 
   // Activity
-  // API keys and MCP: each person's own read-only keys (the owner sees and revokes every key in the agency).
-  function loadKeys(fresh) {
-    api('GET', '/api/api-keys').then(function (r) {
-      if (r.status !== 200) return shell('<div class="empty"><b>' + esc((r.data || {}).error) + '</b></div>');
-      var d = r.data, o = location.origin;
-      var html = '<div class="page-head"><div><h1>API keys and MCP</h1><p>Read Ordix data from your own scripts, dashboards and AI assistants. A key sees exactly what you see in this workspace, and can only read.</p></div></div>';
-      if (fresh) html += '<div class="card"><div class="card-h"><h3>Your new key</h3></div><div class="card-b"><p class="small"><b>Copy it now.</b> Ordix keeps only a fingerprint, so it can’t be shown again.</p><pre class="code">' + esc(fresh) + '</pre></div></div>';
-      html += '<div class="card"><div class="card-h"><h3>Make a key</h3></div><form id="ak-f" class="card-b" novalidate><div class="form-grid">' +
-        '<div class="field"><label for="ak-n">Name</label><input id="ak-n" maxlength="80" placeholder="Claude desktop"></div>' +
-        '<div class="field"><label for="ak-d">Expires</label><select id="ak-d"><option value="90">In 90 days</option><option value="30">In 30 days</option><option value="365">In a year</option><option value="">Never</option></select></div></div>' +
-        '<button class="btn btn-p" type="submit">Make key</button> <span class="small muted">Up to ' + d.max + ' working keys each.</span></form></div>';
-      html += '<div class="card"><div class="card-h"><h3>' + (d.owner ? 'Keys in your agency' : 'Your keys') + '</h3></div><div class="card-b">' + (d.keys.length ? '<table><thead><tr><th>Name</th>' + (d.owner ? '<th>Person</th>' : '') +
-        '<th>Key</th><th>Made</th><th>Expires</th><th>Last used</th><th></th></tr></thead><tbody>' + d.keys.map(function (k) {
-          var dead = k.revokedAt || (k.expiresAt && new Date(k.expiresAt) < new Date());
-          return '<tr><td>' + esc(k.name) + '</td>' + (d.owner ? '<td>' + esc(k.person) + '</td>' : '') + '<td><code>' + esc(k.prefix) + '…</code></td><td>' + esc(when(k.createdAt)) + '</td><td>' +
-            esc(k.expiresAt ? when(k.expiresAt) : 'never') + '</td><td>' + esc(k.lastUsedAt ? when(k.lastUsedAt) : '—') + '</td><td>' +
-            (k.revokedAt ? '<span class="pill">revoked</span>' : dead ? '<span class="pill">expired</span>' : '<button class="btn btn-s" data-akr="' + esc(k.id) + '">Revoke</button>') + '</td></tr>'; }).join('') + '</tbody></table>'
-        : '<p class="muted">No keys yet.</p>') + '</div></div>';
-      html += '<div class="card"><div class="card-h"><h3>How to use a key</h3></div><div class="card-b">' +
-        '<p class="small"><b>REST:</b> any page’s data, read-only. For example:</p><pre class="code">curl -H "Authorization: Bearer ordx_…" ' + esc(o) + '/v1/clients\ncurl -H "Authorization: Bearer ordx_…" ' + esc(o) + '/v1/clients/CLIENT_ID/keywords</pre>' +
-        '<p class="small"><b>MCP</b> (Claude, ChatGPT and other assistants): add a remote MCP server at <code>' + esc(o) + '/mcp</code> with the header <code>Authorization: Bearer ordx_…</code>. Its tools: list_clients, get_client_data and get_item.</p>' +
-        '<p class="small muted">120 requests a minute per key. Keys stop working when revoked, when they expire, or when your access ends.</p></div></div>';
-      shell(html);
-      $('ak-f').addEventListener('submit', function (e) { e.preventDefault();
-        api('POST', '/api/api-keys', { name: $('ak-n').value, days: $('ak-d').value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); loadKeys(x.data.key); }); });
-      document.querySelectorAll('[data-akr]').forEach(function (b) { b.addEventListener('click', function () {
-        if (!confirm('Revoke this key? Anything using it stops working at once.')) return;
-        api('POST', '/api/api-keys/' + b.dataset.akr + '/revoke', {}).then(function (x) { if (x.status !== 200) toast(x.data.error); loadKeys(); }); }); });
-    });
-  }
   function loadActivity() {
     api('GET', '/api/activity').then(function (r) {
       if (r.status !== 200) return shell('<div class="empty"><b>' + esc(r.data.error) + '</b></div>');
