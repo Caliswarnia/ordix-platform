@@ -348,6 +348,7 @@
       var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
     }
+    if (can('competitors', 'view')) { var cat = tabs.findIndex(function (t) { return t[0] === 'competitors'; }); if (cat >= 0) tabs.splice(cat + 1, 0, ['batch', 'Batch analysis']); }
     if (can('backlinks', 'view')) { var bat = tabs.findIndex(function (t) { return t[0] === 'backlinks'; }); if (bat >= 0) tabs.splice(bat + 1, 0, ['mentions', 'Mentions']); }
     if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
     if (can('seo', 'view') || can('site', 'view') || can('backlinks', 'view')) tabs.push(['alerts', 'Alerts']);
@@ -366,7 +367,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'batch', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -393,6 +394,7 @@
     if (route.tab === 'competitors') loadCompetitors();
     if (route.tab === 'backlinks') loadBacklinks();
     if (route.tab === 'mentions') loadMentions();
+    if (route.tab === 'batch') loadBatch();
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
@@ -463,6 +465,50 @@
       $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
         root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
         api('POST', '/api/clients/' + clientId + '/alerts/prefs', { kinds: ks, email: $('al-e').checked }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); });
+    });
+  }
+
+  // Batch analysis: metrics for up to 2,000 domains or page URLs at once, kept per client, downloadable as CSV.
+  function loadBatch(openId) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/batch').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, html = '';
+      if (d.edit) html += '<div class="card"><div class="card-h"><h3>Analyse a list</h3><span class="small muted">' + (d.connected ? 'Up to ' + d.max.toLocaleString() + ' domains or page addresses · ' + d.today + ' of ' + d.perDay + ' batches today · about $0.10 per 1,000' : 'Needs the agency’s DataForSEO login (Competitors tab, owner)') + '</span></div>' +
+        '<form id="bt-f" class="card-b" novalidate><div class="form-grid"><div class="field full"><label for="bt-n">Name (optional)</label><input id="bt-n" maxlength="120" placeholder="Link prospects, December"></div>' +
+        '<div class="field full"><label for="bt-t">Domains or page addresses, one per line</label><textarea id="bt-t" rows="8" placeholder="example.com\nhttps://news.example/article"></textarea></div></div>' +
+        '<button class="btn btn-p"' + (d.connected ? '' : ' disabled') + '>Analyse</button> <span class="small muted" id="bt-c"></span></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Past batches</h3></div><div class="card-b">' + (d.batches.length ? '<table><thead><tr><th>Name</th><th>Targets</th><th>Cost</th><th>Run</th><th></th></tr></thead><tbody>' + d.batches.map(function (b) {
+        return '<tr><td>' + esc(b.name) + '</td><td>' + b.targets + '</td><td>$' + Number(b.cost).toFixed(2) + '</td><td>' + esc(when(b.at)) + ' · ' + esc(b.by) + '</td><td class="row"><button class="btn btn-s" data-bo="' + b.id + '">Open</button><a class="btn btn-s" href="/api/batches/' + b.id + '/csv">CSV</a></td></tr>'; }).join('') + '</tbody></table>'
+        : '<p class="muted">No batches yet.</p>') + '</div></div><div id="bt-out"></div>';
+      $('panel').innerHTML = html;
+      var t = $('bt-t');
+      if (t) t.addEventListener('input', function () { var c = t.value.split(/[\s,;]+/).filter(Boolean).length; $('bt-c').textContent = c ? c.toLocaleString() + ' entered' : ''; });
+      var bf = $('bt-f');
+      if (bf) bf.addEventListener('submit', function (e) { e.preventDefault(); var btn = bf.querySelector('button'); btn.disabled = true; btn.textContent = 'Analysing…';
+        api('POST', '/api/clients/' + clientId + '/batch', { name: $('bt-n').value, text: t.value }).then(function (x) {
+          if (x.status !== 200) { btn.disabled = false; btn.textContent = 'Analyse'; toast(x.data.error); return; }
+          toast(x.data.targets + ' analysed ($' + Number(x.data.cost).toFixed(2) + ')' + (x.data.invalidCount ? ' · ' + x.data.invalidCount + ' skipped: ' + x.data.invalid.slice(0, 3).join(', ') : ''));
+          loadBatch(x.data.id); }); });
+      root.querySelectorAll('[data-bo]').forEach(function (b) { b.addEventListener('click', function () { showBatch(b.dataset.bo); }); });
+      if (openId) showBatch(openId);
+    });
+  }
+  function showBatch(id, sortKey) {
+    api('GET', '/api/batches/' + id).then(function (r) {
+      if (!$('bt-out')) return;
+      if (r.status !== 200) { toast(r.data.error); return; }
+      var b = r.data, key = sortKey || 'rank';
+      var cols = [['target', 'Target'], ['rank', 'Authority'], ['refDomains', 'Ref. domains'], ['backlinks', 'Backlinks'], ['spam', 'Spam'], ['traffic', 'Organic traffic/mo'], ['keywords', 'Keywords'], ['paidTraffic', 'Paid traffic/mo']];
+      var rows = b.rows.slice().sort(function (x, y) { return key === 'target' ? String(x.target).localeCompare(y.target) : (y[key] == null ? -1 : y[key]) - (x[key] == null ? -1 : x[key]); });
+      function fmt(v) { return v == null ? '—' : Number(v).toLocaleString(); }
+      $('bt-out').innerHTML = '<div class="card"><div class="card-h"><h3>' + esc(b.name) + '</h3><a class="btn btn-s" href="/api/batches/' + b.id + '/csv">Download CSV</a></div><div class="card-b">' +
+        '<p class="small muted">Authority is DataForSEO’s rank (0-1000); spam score 0-100 (higher is worse); traffic is an estimate from Google US rankings. Click a column to sort.</p>' +
+        '<table><thead><tr>' + cols.map(function (c) { return '<th><button class="linkish" data-bs="' + c[0] + '">' + c[1] + (key === c[0] ? ' ▾' : '') + '</button></th>'; }).join('') + '</tr></thead><tbody>' +
+        rows.slice(0, 2000).map(function (x) { return '<tr><td>' + (x.type === 'page' ? '<a href="' + esc(x.target) + '" target="_blank" rel="noopener noreferrer nofollow">' + esc(x.target) + '</a>' : esc(x.target)) + '</td>' +
+          cols.slice(1).map(function (c) { return '<td>' + (c[0] === 'spam' && x.spam >= 60 ? '<span class="pill p-bad">' + x.spam + '</span>' : fmt(x[c[0]])) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>';
+      $('bt-out').querySelectorAll('[data-bs]').forEach(function (h) { h.addEventListener('click', function () { showBatch(id, h.dataset.bs); }); });
     });
   }
 

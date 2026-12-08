@@ -104,6 +104,10 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/batch           past batch analyses                               competitors: view
+//   POST /api/clients/:id/batch           { name, text } metrics for up to 2,000 domains/URLs (DataForSEO, 5 a day)   competitors: edit
+//   GET  /api/batches/:id                 one batch with its rows                           competitors: view
+//   GET  /api/batches/:id/csv             the same as CSV (server.ts)                       competitors: view
 //   GET  /api/clients/:id/mentions        brand mentions, link prospects, search terms      backlinks: view
 //   POST /api/clients/:id/mentions/watch  { terms, exclude, weekly }                        backlinks: edit
 //   POST /api/clients/:id/mentions/search search the web now (DataForSEO, 3 a day)          backlinks: edit
@@ -161,6 +165,7 @@ import type { Local } from './local.ts';
 import type { Alerts } from './alerts.ts';
 import type { Reports } from './reports.ts';
 import type { Mentions } from './mentions.ts';
+import type { Batch } from './batch.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -184,7 +189,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -477,6 +482,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
             str(b, 'location', 120), str(b, 'device'));
         }
       }
+      if (parts[3] === 'batch' && parts.length === 4) {
+        if (method === 'GET') return o.batch.overview(m, clientId);
+        if (method === 'POST') { const b = await body(req, 3e5); return o.batch.run(m, clientId, { name: str(b, 'name', 120), text: typeof b.text === 'string' ? b.text.slice(0, 2.5e5) : '' }); }
+      }
       if (parts[3] === 'mentions') {
         if (method === 'GET' && parts.length === 4) return o.mentions.overview(m, clientId);
         if (method === 'POST' && parts[4] === 'watch' && parts.length === 5) { const b = await body(req);
@@ -581,6 +590,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };
     }
+    if (method === 'GET' && parts[1] === 'batches' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.batch.get(m, parts[2]);
     if (method === 'POST' && parts[1] === 'mentions' && UUID.test(parts[2] ?? '') && parts[3] === 'outreach' && parts.length === 4) return o.mentions.toOutreach(m, parts[2]);
     if (method === 'POST' && parts[1] === 'reports' && UUID.test(parts[2] ?? '') && parts[3] === 'send' && parts.length === 4) {
       const b = await body(req); return o.reports.send(m, parts[2], Array.isArray(b.recipients) ? b.recipients.slice(0, 20) : [], str(b, 'note', 2000));
