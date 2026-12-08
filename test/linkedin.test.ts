@@ -276,6 +276,29 @@ test('posting queue: weekly times per client; Add to queue takes the next free o
   assert.equal(typeof got.data.measured, 'number'); assert.ok(Array.isArray(got.data.best));
 });
 
+test('saved snippets per client, and duplicating any post into a new draft', async () => {
+  const url = `/api/clients/${echelon}/snippets`;
+  assert.equal((await other('POST', url, { name: 'Tags', body: '#hiring' })).status, 403);
+  assert.match((await owner('POST', url, { name: '', body: '#hiring' })).data.error, /name/);
+  assert.match((await owner('POST', url, { name: 'Tags', body: ' ' })).data.error, /snippet text/);
+  const s1 = await owner('POST', url, { name: 'Tags', body: '#hiring #columbus' });
+  assert.equal(s1.status, 200, JSON.stringify(s1.data));
+  await owner('POST', url, { name: 'Apply', body: 'Apply today at the link.' });
+  const list = (await owner('GET', url)).data.snippets;
+  assert.deepEqual(list.map((s: any) => s.name), ['Apply', 'Tags'], 'sorted by name');
+  assert.equal((await other('GET', url)).status, 403);
+  const rm = await owner('POST', `/api/snippets/${list[0].id}/remove`, {});
+  assert.deepEqual(rm.data.snippets.map((s: any) => s.name), ['Tags']);
+  assert.equal((await owner('POST', `/api/snippets/${list[0].id}/remove`, {})).status, 404, 'already removed');
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM social_snippets WHERE client_id = '${echelon}';`), 2, 'removed means archived, not deleted');
+  const src = (await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin'], message: 'Copy me', link_url: 'https://echelonstaffingsolutions.com/jobs', scheduled_at: '2027-03-01T15:00:00Z' })).data;
+  const dup = await owner('POST', `/api/posts/${src.id}/duplicate`, {});
+  assert.equal(dup.status, 200, JSON.stringify(dup.data));
+  assert.notEqual(dup.data.post.id, src.id);
+  assert.deepEqual([dup.data.post.status, dup.data.post.message, dup.data.post.link_url, dup.data.post.networks, dup.data.post.scheduled_at], ['draft', 'Copy me', 'https://echelonstaffingsolutions.com/jobs', ['linkedin'], null]);
+  assert.equal((await other('POST', `/api/posts/${src.id}/duplicate`, {})).status, 404, 'other agencies can’t see it');
+});
+
 test('a lapsed 60-day token without a refresh token asks for a reconnect; with one, it refreshes', async () => {
   assert.equal((await connect('short')).status, 200);
   await startServer();                                     // no tokens in memory

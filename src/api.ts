@@ -55,6 +55,10 @@
 //   POST /api/posts/:id/queue             schedule a draft at the client's next free posting time    social: edit
 //   GET  /api/clients/:id/posting-queue  weekly posting times, next free ones, best times so far   social: view
 //   POST /api/clients/:id/posting-queue  { tz, slots: [{ day: 0-6, time: 'HH:MM' }] }   social: edit
+//   POST /api/posts/:id/duplicate         a new draft with the same content                social: edit
+//   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
+//   POST /api/clients/:id/snippets       { name, body }                                     social: edit
+//   POST /api/snippets/:id/remove         archive a snippet                                  social: edit
 //   POST /api/posts/:id/approve|reject                                                    social: approve
 //   POST /api/clients/:id/media           { data: data:image/...;base64, name } -> { url }  social or ads: edit
 //   GET  /api/clients/:id/social          Facebook Page followers and recent posts       social: view
@@ -399,6 +403,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'submit') return o.social.submit(m, id);
       if (parts[3] === 'unschedule') return { post: o.social.unschedule(m, id) };
       if (parts[3] === 'queue') return o.social.addToQueue(m, id);
+      if (parts[3] === 'duplicate') return { post: o.social.duplicate(m, id) };
       if (parts[3] === 'approve' || parts[3] === 'reject') return { post: await o.social.decide(m, id, parts[3] === 'approve') };
       throw new AuthError(404, 'Not found');
     }
@@ -452,6 +457,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'social-comments' && parts.length === 4) return o.social.comments(m, clientId);
       if (method === 'GET' && parts[3] === 'posting-queue' && parts.length === 4) return o.social.queue(m, clientId);
+      if (method === 'GET' && parts[3] === 'snippets' && parts.length === 4) return o.social.snippets(m, clientId);
+      if (method === 'POST' && parts[3] === 'snippets' && parts.length === 4) { const b = await body(req); return o.social.saveSnippet(m, clientId, b.name, b.body); }
       if (method === 'POST' && parts[3] === 'posting-queue' && parts.length === 4) { const b = await body(req); return o.social.setQueue(m, clientId, b.tz, b.slots); }
       if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
         o.site.overview(m, clientId);                                     // checks access before anything reaches GitHub
@@ -706,6 +713,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (parts[4] === 'reject') { o.infra.reject(m, parts[3]); return { ok: true }; }
       }
     }
+    if (method === 'POST' && parts[1] === 'snippets' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.social.removeSnippet(m, parts[2]);
     if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'reply') return o.social.replyComment(m, parts[2], (await body(req)).text);
       if (parts[3] === 'done' || parts[3] === 'reopen') return o.social.markDone(m, parts[2], parts[3] === 'done');

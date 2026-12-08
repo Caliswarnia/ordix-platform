@@ -612,6 +612,41 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return { ...s, at };
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue };
+  // ---------- saved snippets and duplicating ----------
+  const canSocial = (m: Member, clientId: string, level: 'view' | 'edit') =>
+    as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', :'l'));`, { c: clientId, l: level });
+  /** The client's saved snippets (hashtag sets, sign-offs, disclaimers), by name. */
+  function snippets(m: Member, clientId: string) {
+    if (!canSocial(m, clientId, 'view')) throw new AuthError(403, 'Your role doesn’t include social for this client');
+    return { snippets: as<{ id: string; name: string; body: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'body', body) ORDER BY lower(name)), '[]')
+      FROM social_snippets WHERE client_id = :'c'::uuid AND archived_at IS NULL;`, { c: clientId }) };
+  }
+  function saveSnippet(m: Member, clientId: string, nameIn: unknown, bodyIn: unknown) {
+    if (!canSocial(m, clientId, 'edit')) throw new AuthError(403, 'Your role doesn’t allow posting');
+    const name = String(nameIn ?? '').trim(), body = String(bodyIn ?? '').trim();
+    if (!name || name.length > 60) throw new AuthError(400, 'Give the snippet a name (up to 60 characters)');
+    if (!body || body.length > 2200) throw new AuthError(400, 'Write the snippet text (up to 2,200 characters)');
+    if (q<number>(`SELECT count(*) FROM social_snippets WHERE client_id = :'c'::uuid AND archived_at IS NULL;`, { c: clientId }) >= 100) throw new AuthError(409, 'Up to 100 snippets a client; remove one first');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO social_snippets (agency_id, client_id, name, body, created_by) SELECT agency_id, id, :'name', :'body', :'actor' FROM clients WHERE id = :'c'::uuid; COMMIT;`,
+      { actor: m.email, c: clientId, name, body });
+    return snippets(m, clientId);
+  }
+  function removeSnippet(m: Member, id: string) {
+    const s = as<{ client_id: string } | null>(m, `SELECT to_json(x) FROM (SELECT client_id FROM social_snippets WHERE id = :'id'::uuid AND archived_at IS NULL) x;`, { id });
+    if (!s) throw new AuthError(404, 'Snippet not found');
+    if (!canSocial(m, s.client_id, 'edit')) throw new AuthError(403, 'Your role doesn’t allow posting');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE social_snippets SET archived_at = now() WHERE id = :'id'::uuid; COMMIT;`, { actor: m.email, id });
+    return snippets(m, s.client_id);
+  }
+  /** A new draft with the same text, link, image, networks and Page as any post (no time: set one, or Add to queue). */
+  function duplicate(m: Member, id: string): Post {
+    const { edit, post } = context(m, id);
+    if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '' });
+  }
+
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate };
 }
 export type Social = ReturnType<typeof createSocial>;

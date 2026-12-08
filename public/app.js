@@ -1988,6 +1988,7 @@
       list.map(function (p) {
         var st = POST_STATUS[p.status] || [p.status, ''], acts = '';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
+        if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button>';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
@@ -2076,6 +2077,7 @@
     $('posts').querySelectorAll('[data-ps]').forEach(function (b) { b.addEventListener('click', function () {
       var act = b.dataset.ps; b.disabled = true;
       api('POST', '/api/posts/' + b.dataset.id + '/' + act, {}).then(function (x) {
+        if (act === 'duplicate' && x.status === 200) { toast('Copied to a new draft'); composer = { clientId: clientId, p: x.data.post }; return renderComposer(d); }
         var st = x.data.post ? x.data.post.status : '';
         toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' + (x.data.at ? ' (queued for ' + when(x.data.at) + ')' : '') : act === 'queue' ? 'Queued for ' + when(x.data.at) : act === 'reject' ? 'Rejected' : act === 'unschedule' ? 'Back to drafts' :
           st === 'scheduled' ? 'Scheduled' : st === 'published' ? 'Published' : st === 'partly_published' ? 'Published on some networks; see the error' : 'Didn’t publish; see the error');
@@ -2084,6 +2086,32 @@
     }); });
   }
   function netName(n) { return { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile' }[n] || n; }
+  // Saved snippets in the composer: insert at the cursor, save the selected text (or all of it), remove.
+  function loadSnippets(clientId, after) {
+    api('GET', '/api/clients/' + clientId + '/snippets').then(function (r) {
+      var box = $('pc-snips'); if (!box || r.status !== 200) return;
+      var list = r.data.snippets;
+      box.innerHTML = '<span class="small muted">Snippets:</span>' + list.map(function (s) {
+        return '<span class="snip"><button type="button" class="btn btn-s" data-snip="' + s.id + '" title="' + esc(s.body.slice(0, 200)) + '">+ ' + esc(s.name) + '</button>' +
+          '<button type="button" class="btn btn-s" data-snipx="' + s.id + '" aria-label="Remove snippet ' + esc(s.name) + '">×</button></span>'; }).join('') +
+        '<button type="button" class="btn btn-s" id="pc-snip-save">Save text as snippet</button>';
+      box.querySelectorAll('[data-snip]').forEach(function (b) { b.addEventListener('click', function () {
+        var s = list.find(function (x) { return x.id === b.dataset.snip; }), ta = $('pc-msg'), a = ta.selectionStart, z = ta.selectionEnd, v = ta.value;
+        var pre = v.slice(0, a), ins = (pre && !/\s$/.test(pre) ? '\n\n' : '') + s.body;
+        ta.value = (pre + ins + v.slice(z)).slice(0, 2200); ta.focus(); ta.selectionStart = ta.selectionEnd = Math.min(pre.length + ins.length, ta.value.length); if (after) after();
+      }); });
+      box.querySelectorAll('[data-snipx]').forEach(function (b) { b.addEventListener('click', function () {
+        if (!confirm('Remove this snippet for everyone on this client?')) return;
+        api('POST', '/api/snippets/' + b.dataset.snipx + '/remove', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); loadSnippets(clientId, after); });
+      }); });
+      $('pc-snip-save').addEventListener('click', function () {
+        var ta = $('pc-msg'), text = (ta.value.slice(ta.selectionStart, ta.selectionEnd) || ta.value).trim();
+        if (!text) return toast('Write or select the text to save first');
+        var name = prompt('Name this snippet (for example: Hashtags, Sign-off)'); if (!name || !name.trim()) return;
+        api('POST', '/api/clients/' + clientId + '/snippets', { name: name.trim(), body: text }).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); toast('Snippet saved'); loadSnippets(clientId, after); });
+      });
+    });
+  }
   function renderComposer(d) {
     var p = composer.p, has = function (n) { return p.networks.indexOf(n) >= 0; };
     $('posts').innerHTML = '<div class="card"><div class="card-h"><h3>' + (p.id ? 'Edit post' : 'New post') + '</h3><button class="btn btn-s" id="pc-close">Close</button></div>' +
@@ -2096,7 +2124,7 @@
       '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label></fieldset>' +
-      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span></div>' +
+      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
         '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden></div>' +
@@ -2112,6 +2140,8 @@
       } };
     thumb(); label();
     $('pc-img').addEventListener('input', thumb); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label); $('pc-link').addEventListener('input', label); $('pc-x').addEventListener('change', label);
+    loadSnippets(composer.clientId, label);
+
     $('pc-close').addEventListener('click', function () { composer = null; loadPosts(); });
     $('pc-file').addEventListener('change', function () {
       var f = this.files[0]; if (!f) return;

@@ -242,3 +242,8 @@ details.cluster table { margin-top: 8px; }
 #indexnow textarea, #gbp textarea, #gbp input, #gbp select { flex: 1; min-width: 240px; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 8px 10px; font: inherit; color: var(--ink); resize: vertical; }
 .sc-item { padding: 10px 0; border-bottom: 1px solid var(--line, #e5e5e5); display: grid; gap: 6px; white-space: pre-wrap; }
 .sc-item:last-child { border-bottom: 0; }
+
+/* Saved snippets under the post text */
+.snips { margin-top: 6px; gap: 6px; }
+.snip { display: inline-flex; }
+.snip .btn + .btn { margin-left: -1px; padding-left: 6px; padding-right: 6px; }
