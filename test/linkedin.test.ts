@@ -61,6 +61,10 @@ const fakeLi = (async (url: string | URL | Request, init?: RequestInit) => {
   if (u.pathname === '/rest/images' && u.searchParams.get('action') === 'initializeUpload')
     return json(200, { value: { uploadUrlExpiresAt: Date.now() + 3600e3, uploadUrl: 'https://www.linkedin.com/dms-uploads/abc123/uploadedImage/0', image: 'urn:li:image:C4E10AQF' } });
   if (u.pathname === '/dms-uploads/abc123/uploadedImage/0' && method === 'PUT') return new Response('', { status: 201 });
+  if (u.pathname.startsWith('/rest/socialActions/') && u.pathname.endsWith('/comments') && method === 'POST') return new Response('', { status: 201, headers: { 'x-restli-id': 'urn:li:comment:(urn:li:share:1,11)' } });
+  if (u.pathname.startsWith('/rest/socialActions/') && u.pathname.endsWith('/comments') && method === 'GET') return json(200, { elements: [
+    { commentUrn: 'urn:li:comment:(urn:li:share:1,9)', actor: 'urn:li:person:zz', message: { text: 'Is this remote?' }, created: { time: 1765188000000 } },
+    { commentUrn: 'urn:li:comment:(urn:li:share:1,10)', actor: 'urn:li:organization:111', message: { text: 'Our own reply' }, created: { time: 1765188100000 } }] });
   if (u.pathname.startsWith('/rest/socialActions/')) return decodeURIComponent(u.pathname.slice(20)).startsWith('urn:li:share:')
     ? json(200, { likesSummary: { totalLikes: 9, likedByCurrentUser: false }, commentsSummary: { aggregatedTotalComments: 4, totalFirstLevelComments: 3 } }) : json(404, {});
   if (u.pathname === '/rest/posts' && method === 'POST') return new Response('', { status: 201, headers: { 'x-restli-id': `urn:li:share:${7000 + calls.length}` } });
@@ -183,10 +187,16 @@ test('LinkedIn likes and comments are read back for published posts', async () =
   const social = createSocial({ db: cfg, connections: conns, meta: {} as any, linkedIn: li, mediaDir, publicUrl: 'https://app.ordixit.com' });
   calls.length = 0;
   assert.ok(await social.refreshStats() >= 1);
-  const sa = calls.find(c => c.path.startsWith('/rest/socialActions/'))!;
+  const sa = calls.find(c => c.path.startsWith('/rest/socialActions/') && !c.path.endsWith('/comments'))!;
   assert.match(decodeURIComponent(sa.path), /^\/rest\/socialActions\/urn:li:share:\d+$/);
   const p = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.results?.linkedin?.id);
   assert.deepEqual([p.metrics.linkedin.likes, p.metrics.linkedin.comments, p.metrics.linkedin.shares], [9, 4, null]);
+  const inbox = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data.items.filter((c: any) => c.network === 'linkedin');
+  assert.ok(inbox.length >= 1); assert.ok(inbox.every((c: any) => c.body === 'Is this remote?' && c.author === 'A LinkedIn member'), 'the page’s own comments are left out');
+  calls.length = 0;
+  assert.equal((await owner('POST', `/api/social-comments/${inbox[0].id}/reply`, { text: 'Yes (fully remote)' })).status, 200);
+  const rp = calls.find(c => c.method === 'POST' && c.path.endsWith('/comments'))!;
+  assert.deepEqual(rp.body, { actor: 'urn:li:organization:111', object: p.results.linkedin.id, parentComment: 'urn:li:comment:(urn:li:share:1,9)', message: { text: 'Yes \\(fully remote\\)' } });
 });
 
 test('scheduled LinkedIn posts go out when due', async () => {

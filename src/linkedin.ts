@@ -91,6 +91,19 @@ export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN
       const { data } = await call('GET', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(urn)}`, { token });
       return { likes: Number(data?.likesSummary?.totalLikes ?? 0), comments: Number(data?.commentsSummary?.aggregatedTotalComments ?? data?.commentsSummary?.totalFirstLevelComments ?? 0), shares: null, views: null };
     },
+    /** Comments on a post (newest 50). Commenters are members, shown without names (LinkedIn needs more access for those). */
+    async comments(token: string, urn: string) {
+      const { data } = await call('GET', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(urn)}/comments?count=50`, { token });
+      return (data?.elements ?? []).map((c: any) => ({ id: String(c.commentUrn ?? c.$URN ?? c.id ?? ''), author: String(c.actor ?? '').startsWith('urn:li:organization:') ? 'A LinkedIn page' : 'A LinkedIn member',
+        text: String(c.message?.text ?? ''), at: c.created?.time ? new Date(Number(c.created.time)).toISOString() : null, ownActor: String(c.actor ?? '') }))
+        .filter((c: { id: string; text: string }) => c.id && c.text);
+    },
+    /** Replies to a comment as the page. */
+    async reply(token: string, org: string, postUrn: string, commentUrn: string, text: string) {
+      const { headers } = await call('POST', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(commentUrn)}/comments`, { token,
+        json: { actor: `urn:li:organization:${org}`, object: postUrn, parentComment: commentUrn, message: { text } } });
+      return { id: headers.get('x-restli-id') ?? '' };
+    },
     async post(token: string, org: string, p: { text: string; image?: string; altText?: string }) {
       const { headers } = await call('POST', 'https://api.linkedin.com/rest/posts', { token, json: {
         author: `urn:li:organization:${org}`, commentary: littleText(p.text), visibility: 'PUBLIC',

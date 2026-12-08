@@ -13,7 +13,7 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta } from './meta.ts';
 import { XError, createX, xLength, type X } from './x.ts';
-import { LinkedInError, createLinkedIn, type LinkedIn } from './linkedin.ts';
+import { LinkedInError, createLinkedIn, littleText, type LinkedIn } from './linkedin.ts';
 import { GoogleError, type Google } from './google.ts';
 import { gbpError } from './gbp.ts';
 import type { Connections } from './connections.ts';
@@ -382,6 +382,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
            error = EXCLUDED.error, checked_at = now(); SELECT 'null'::json;`,
         { p: d.id, n: d.network, l: v.likes == null ? '' : String(Math.round(v.likes)), c: v.comments == null ? '' : String(Math.round(v.comments)),
           s: v.shares == null ? '' : String(Math.round(v.shares)), v: v.views == null ? '' : String(Math.round(v.views)), e: (v.error ?? '').slice(0, 300) });
+    const keep = (d: { id: string; network: string }, list: { id: string; author: string; text: string; at: string | null }[]) => {
+      if (!list.length) return;
+      q(`INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at)
+           SELECT p.id, :'n', p.agency_id, p.client_id, c.id, nullif(c.author, ''), left(c.text, 8000), c.at FROM social_posts p,
+             jsonb_to_recordset(:'rows'::jsonb) AS c(id text, author text, text text, at timestamptz) WHERE p.id = :'p'::uuid
+         ON CONFLICT (network, ext_id) DO UPDATE SET body = EXCLUDED.body, author = EXCLUDED.author; SELECT 'null'::json;`,
+        { p: d.id, n: d.network, rows: JSON.stringify(list.slice(0, 50).map(c => ({ ...c, id: c.id.slice(0, 300), author: c.author.slice(0, 200) }))) });
+    };
     const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
     const group = <K extends string>(list: typeof due, key: (d: (typeof due)[number]) => K) => { const g = new Map<K, typeof due>(); for (const d of list) { const k = key(d); g.set(k, [...(g.get(k) ?? []), d]); } return g; };
     // Facebook and Instagram: one Page token per Page.
@@ -393,6 +401,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected');
         const got = await o.meta.engagement(await o.connections.accessToken(conn), pageId, list.map(d => ({ network: d.network as 'facebook' | 'instagram', id: d.ext })));
         for (const d of list) save(d, got[d.ext] ?? { error: 'No numbers came back' });
+        try {
+          const cm = await o.meta.comments(await o.connections.accessToken(conn), pageId, list.map(d => ({ network: d.network as 'facebook' | 'instagram', id: d.ext })));
+          for (const d of list) keep(d, cm[d.ext] ?? []);
+        } catch (e) { if (!(e instanceof MetaError || e instanceof AuthError)) throw e; }
       } catch (e) { fail(list, e); }
     }
     for (const [clientId, list] of group(due.filter(d => d.network === 'x'), d => d.clientId)) {
@@ -408,10 +420,72 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const page = linkedInPage(clientId);
         if (!page) throw new AuthError(409, 'The client’s LinkedIn page isn’t connected');
         const token = await o.connections.accessToken(page.conn);
-        for (const d of list) { try { save(d, await li.stats(token, d.ext)); } catch (e) { if (e instanceof LinkedInError && e.status === 403) e.message = 'LinkedIn refused reading the numbers. Reconnect LinkedIn so it can allow it.'; fail([d], e); } }
+        for (const d of list) {
+          try { keep(d, (await li.comments(token, d.ext)).filter((c: { ownActor: string }) => c.ownActor !== `urn:li:organization:${page.org}`)); } catch (e) { if (!(e instanceof LinkedInError)) throw e; }
+          try { save(d, await li.stats(token, d.ext)); } catch (e) { if (e instanceof LinkedInError && e.status === 403) e.message = 'LinkedIn refused reading the numbers. Reconnect LinkedIn so it can allow it.'; fail([d], e); }
+        }
       } catch (e) { fail(list, e); }
     }
     return due.length;
+  }
+
+
+  /** Comments on the client's posts, newest first (up to 200), with any replies sent from Ordix. */
+  function comments(m: Member, clientId: string) {
+    const d = as<{ ok: boolean; edit: boolean; reply: boolean; items: any[] }>(m, `
+      SELECT json_build_object('ok', can_reach_client(:'c'::uuid) AND current_can('social', 'view'), 'edit', current_can('social', 'edit'),
+        'reply', current_can('social', 'approve') OR (current_can('social', 'edit') AND (SELECT live_actions FROM agencies WHERE id = current_agency_id()) = 'immediate'),
+        'items', (SELECT coalesce(json_agg(x ORDER BY x."open" DESC, x.at DESC NULLS LAST), '[]') FROM (
+          SELECT c.id, c.network, c.author, c.body, c.commented_at AS at, c.done_at AS "doneAt", c.done_by AS "doneBy", p.id AS "postId", left(p.message, 80) AS post,
+            p.results->c.network->>'url' AS "postUrl",
+            (SELECT coalesce(json_agg(json_build_object('body', r.body, 'by', r.sent_by, 'at', r.sent_at) ORDER BY r.sent_at), '[]') FROM social_replies r WHERE r.comment_id = c.id) AS replies,
+            (c.done_at IS NULL AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = c.id)) AS "open"
+          FROM social_comments c JOIN social_posts p ON p.id = c.post_id WHERE c.client_id = :'c'::uuid ORDER BY c.commented_at DESC NULLS LAST LIMIT 200) x));`, { c: clientId });
+    if (!d.ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
+    return { edit: d.edit, reply: d.reply, open: d.items.filter(i => i.open).length, items: d.items };
+  }
+  function commentFor(m: Member, id: string) {
+    const c = as<{ id: string; clientId: string; network: 'facebook' | 'instagram' | 'linkedin'; ext: string; postId: string; pageId: string; postExt: string } | null>(m, `
+      SELECT json_build_object('id', c.id, 'clientId', c.client_id, 'network', c.network, 'ext', c.ext_id, 'postId', p.id, 'pageId', p.page_id, 'postExt', p.results->c.network->>'id')
+      FROM social_comments c JOIN social_posts p ON p.id = c.post_id WHERE c.id = :'i'::uuid;`, { i: id });
+    if (!c) throw new AuthError(404, 'Comment not found');
+    return c;
+  }
+  /** Replies publicly as the Page or company page. Public, so: social approve, or social edit when live actions are immediate. */
+  async function replyComment(m: Member, id: string, textIn: unknown) {
+    const c = commentFor(m, id);
+    const text = typeof textIn === 'string' ? textIn.replace(/\r\n?/g, '\n').trim() : '';
+    if (!text) throw new AuthError(400, 'Write the reply first');
+    if (text.length > 1250) throw new AuthError(400, 'Replies can be up to 1,250 characters');
+    const ok = comments(m, c.clientId).reply;
+    if (!ok) throw new AuthError(403, 'Replies are public. Your agency asks for someone with Social approve access to send them.');
+    let ext = '';
+    try {
+      if (c.network === 'linkedin') {
+        const page = linkedInPage(c.clientId);
+        if (!page) throw new AuthError(409, 'The client’s LinkedIn page isn’t connected');
+        ext = (await li.reply(await o.connections.accessToken(page.conn), page.org, c.postExt, c.ext, littleText(text))).id;
+      } else {
+        const conn = q<string | null>(`SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+          WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND pr.external_id = :'pg' AND c.status = 'connected' ORDER BY c.connected_at DESC LIMIT 1;`, { c: c.clientId, pg: c.pageId });
+        if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected. Reconnect it in Connected accounts.');
+        ext = (await o.meta.replyToComment(await o.connections.accessToken(conn), c.pageId, c.network, c.ext, text)).id;
+      }
+    } catch (e) {
+      if (e instanceof MetaError || e instanceof LinkedInError) throw new AuthError(e.status === 401 ? 409 : 502, e.message);
+      throw e;
+    }
+    q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+       INSERT INTO social_replies (comment_id, agency_id, client_id, body, ext_id, sent_by) SELECT id, agency_id, client_id, :'b', nullif(:'x', ''), :'by' FROM social_comments WHERE id = :'i'::uuid;
+       SELECT 'null'::json; COMMIT;`, { by: m.email, i: id, b: text, x: ext });
+    return { ok: true };
+  }
+  /** Marks a comment handled without replying (social edit), or opens it again. */
+  function markDone(m: Member, id: string, done: boolean) {
+    const c = commentFor(m, id);
+    if (!comments(m, c.clientId).edit) throw new AuthError(403, 'Your role doesn’t allow this');
+    q(`UPDATE social_comments SET done_at = CASE WHEN :'d'::boolean THEN now() END, done_by = CASE WHEN :'d'::boolean THEN :'by' END WHERE id = :'i'::uuid; SELECT 'null'::json;`, { d: String(done), by: m.email, i: id });
+    return { ok: true };
   }
 
   /** Saves an uploaded JPEG or PNG (a data: URL from the browser) and returns its public address. */
@@ -443,6 +517,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     try { return { body: readFileSync(join(o.mediaDir, name)), type }; } catch { return null; }
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone };
 }
 export type Social = ReturnType<typeof createSocial>;

@@ -10,7 +10,7 @@
 import type { FetchFn } from './google.ts';
 
 const READ_SCOPES = ['email', 'ads_read', 'pages_show_list', 'pages_read_engagement'];
-const WRITE_SCOPES = ['ads_management', 'pages_manage_ads', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'];
+const WRITE_SCOPES = ['ads_management', 'pages_manage_ads', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish', 'pages_read_user_content', 'pages_manage_engagement', 'instagram_manage_comments'];
 export const META_SCOPES = process.env.META_WRITE === '0' ? READ_SCOPES : [...READ_SCOPES, ...WRITE_SCOPES];
 export const META_VERSION = process.env.META_API_VERSION ?? 'v25.0';
 
@@ -155,6 +155,27 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
         } catch (e) { if (!(e instanceof MetaError)) throw e; out[it.id] = { likes: null, comments: null, shares: null, error: e.message }; }
       }
       return out;
+    },
+    /** Top-level comments on posts Ordix published (newest 50 each), with replies the Page already made. */
+    async comments(token: string, pageId: string, items: { network: 'facebook' | 'instagram'; id: string }[]) {
+      const pt = await pageToken(token, pageId);
+      const out: Record<string, { id: string; author: string; text: string; at: string | null }[]> = {};
+      for (const it of items) {
+        try {
+          const d = it.network === 'facebook'
+            ? await get(`${it.id}/comments`, pt, { fields: 'id,message,from{id,name},created_time', filter: 'toplevel', order: 'reverse_chronological', limit: '50' })
+            : await get(`${it.id}/comments`, pt, { fields: 'id,text,username,timestamp', limit: '50' });
+          out[it.id] = (d.data ?? []).map((c: any) => ({ id: String(c.id), author: String(c.from?.name ?? c.username ?? '').slice(0, 200), text: String(c.message ?? c.text ?? ''), at: c.created_time ?? c.timestamp ?? null }))
+            .filter((c: { text: string }, i: number) => c.text && (d.data[i]?.from?.id ?? '') !== pageId);
+        } catch (e) { if (!(e instanceof MetaError)) throw e; }
+      }
+      return out;
+    },
+    /** Replies to a comment as the Page (Facebook) or the Instagram account. */
+    async replyToComment(token: string, pageId: string, network: 'facebook' | 'instagram', commentId: string, message: string) {
+      const pt = await pageToken(token, pageId);
+      const d = await post(network === 'facebook' ? `${commentId}/comments` : `${commentId}/replies`, pt, { message });
+      return { id: String(d.id ?? '') };
     },
     /** A Page's followers and recent posts with reactions, comments and shares. The Page token is
      *  fetched for this request only and never stored. */

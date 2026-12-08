@@ -47,6 +47,9 @@
 //   GET  /api/clients/:id/posts           social posts, Pages and the live-action mode   social: view
 //   POST /api/clients/:id/posts           { id?, page_id, networks, message, link_url, image_url, scheduled_at }  social: edit
 //   POST /api/clients/:id/posts/bulk      { csv, tz, go? } check (and with go, schedule) up to 100 posts from a CSV   social: edit
+//   GET  /api/clients/:id/social-comments comments on published posts, open ones first   social: view
+//   POST /api/social-comments/:id/reply   { text } reply publicly as the page   social: approve, or edit when live actions are immediate
+//   POST /api/social-comments/:id/done|reopen  mark handled without replying   social: edit
 //   POST /api/posts/:id/submit            publish now or schedule (approve_first: waits)  social: edit
 //   POST /api/posts/:id/unschedule        back to a draft                                 social: edit
 //   POST /api/posts/:id/approve|reject                                                    social: approve
@@ -443,6 +446,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'social-comments' && parts.length === 4) return o.social.comments(m, clientId);
       if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
         o.site.overview(m, clientId);                                     // checks access before anything reaches GitHub
         await o.sitePrs.sync(clientId).catch(e => console.error(e));      // merged pull requests mark their fixes done
@@ -695,6 +699,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (parts[4] === 'confirm') return o.infra.confirm(m, parts[3], str(b, 'target', 200));
         if (parts[4] === 'reject') { o.infra.reject(m, parts[3]); return { ok: true }; }
       }
+    }
+    if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {
+      if (parts[3] === 'reply') return o.social.replyComment(m, parts[2], (await body(req)).text);
+      if (parts[3] === 'done' || parts[3] === 'reopen') return o.social.markDone(m, parts[2], parts[3] === 'done');
     }
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };

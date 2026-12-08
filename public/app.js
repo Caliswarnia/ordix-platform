@@ -1915,9 +1915,10 @@
       if (month.length) html += '<div class="tiles"><div class="card tile"><span class="k">Published, last 30 days</span><span class="v">' + month.length + '</span></div>' +
         (counted ? '<div class="card tile"><span class="k">Likes</span><span class="v">' + num(tot.likes) + '</span></div><div class="card tile"><span class="k">Comments</span><span class="v">' + num(tot.comments) + '</span></div><div class="card tile"><span class="k">Shares</span><span class="v">' + num(tot.shares) + '</span></div>'
           : '<div class="card tile"><span class="k">Likes and comments</span><span class="v small">Read back within a few hours of posting</span></div>') + '</div>';
-      html += postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
+      loadComments(clientId);
     });
   }
   function calendar(list) {
@@ -1954,6 +1955,31 @@
         return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
+  }
+  var scAll = false;
+  function loadComments(clientId) {
+    api('GET', '/api/clients/' + clientId + '/social-comments').then(function (r) {
+      var box = $('sc'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, list = scAll ? d.items : d.items.filter(function (c) { return c.open; });
+      if (!d.items.length) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="card"><div class="card-h"><h3>Comments' + (d.open ? ' <span class="pill p-warn">' + d.open + ' to answer</span>' : '') + '</h3><button class="btn btn-s" id="sc-all">' + (scAll ? 'Show open only' : 'Show all') + '</button></div><div class="card-b">' +
+        (list.length ? list.map(function (c) {
+          return '<div class="sc-item"><div class="small muted">' + esc(netName(c.network)) + ' \u00b7 ' + esc(c.author || 'Someone') + (c.at ? ' \u00b7 ' + esc(when(c.at)) : '') + ' \u00b7 on ' +
+            (c.postUrl ? '<a href="' + esc(c.postUrl) + '" target="_blank" rel="noopener">' + esc(c.post || 'a post') + '</a>' : esc(c.post || 'a post')) + '</div><div>' + esc(c.body) + '</div>' +
+            c.replies.map(function (x) { return '<div class="small"><b>Reply</b> by ' + esc(x.by) + ' \u00b7 ' + esc(when(x.at)) + ': ' + esc(x.body) + '</div>'; }).join('') +
+            (c.doneAt ? '<div class="small muted">Marked handled by ' + esc(c.doneBy) + (d.edit ? ' <button class="btn btn-s" data-scd="reopen" data-id="' + c.id + '">Reopen</button>' : '') + '</div>' : '') +
+            (c.open && (d.reply || d.edit) ? '<div class="row">' + (d.reply ? '<input class="grow" id="scr-' + c.id + '" maxlength="1250" aria-label="Reply" placeholder="Reply as the page"><button class="btn btn-s btn-p" data-scr="' + c.id + '">Reply</button>' : '<span class="small muted">Replies need someone with Social approve access.</span>') +
+              (d.edit ? '<button class="btn btn-s" data-scd="done" data-id="' + c.id + '">Mark handled</button>' : '') + '</div>' : '') + '</div>';
+        }).join('') : '<p class="muted small">No comments waiting for an answer.</p>') + '</div></div>';
+      $('sc-all').addEventListener('click', function () { scAll = !scAll; loadComments(clientId); });
+      box.querySelectorAll('[data-scr]').forEach(function (b) { b.addEventListener('click', function () {
+        var t = $('scr-' + b.dataset.scr).value; b.disabled = true;
+        api('POST', '/api/social-comments/' + b.dataset.scr + '/reply', { text: t }).then(function (x) { b.disabled = false; if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); toast('Reply sent'); loadComments(clientId); });
+      }); });
+      box.querySelectorAll('[data-scd]').forEach(function (b) { b.addEventListener('click', function () {
+        api('POST', '/api/social-comments/' + b.dataset.id + '/' + b.dataset.scd, {}).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); loadComments(clientId); });
+      }); });
+    });
   }
   var bulkOpen = null;
   var BULK_SAMPLE = 'date,time,networks,text,link,image\n2026-12-15,9:30 AM,facebook;linkedin,"We\u2019re hiring forklift operators in Columbus.",https://example.com/jobs,\n2026-12-16,12:00,google,"Open Saturday 9 to 1.",,';

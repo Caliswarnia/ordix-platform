@@ -33,6 +33,7 @@ const fakeMeta: FetchFn = async (url, init) => {
     if (p === '222/feed' || p === '222/photos' || p === '333/feed' || p === '333/photos')
       return tok === `page-token-${p.slice(0, 3)}` ? json(200, p.endsWith('photos') ? { id: 'photo-1', post_id: `${p.slice(0, 3)}_9001` } : { id: `${p.slice(0, 3)}_9002` }) : json(400, { error: { code: 190 } });
     if (p === 'ig-777/media') return json(200, { id: 'container-1' });
+    if (/^c-fb-\d\/comments$/.test(p) || p === 'c-ig-1/replies') return tok?.startsWith('page-token-') ? json(200, { id: `reply-${posts.length}` }) : json(400, { error: { code: 190 } });
     if (p === 'ig-777/media_publish') {
       if (igNotReadyOnce) { igNotReadyOnce = false; return json(400, { error: { code: 9007, message: 'Media ID is not available' } }); }
       return json(200, { id: 'ig-media-1' });
@@ -47,6 +48,10 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Echelon Staffing Solutions', access_token: 'page-token-222' }, { id: '333', name: 'Echelon Careers', access_token: 'page-token-333' }] });
   if (p === '222') return json(200, { instagram_business_account: { id: 'ig-777' } });
   if (p === '333') return json(200, {});
+  if (/^\d+_\d+\/comments$/.test(p)) return json(200, { data: p.startsWith('222_9001') ? [
+    { id: 'c-fb-1', message: 'Is this still open?', from: { id: '501', name: 'Jo Diaz' }, created_time: '2026-12-08T10:00:00+0000' },
+    { id: 'c-fb-2', message: 'Yes it is!', from: { id: '222', name: 'Echelon Staffing Solutions' }, created_time: '2026-12-08T10:05:00+0000' }] : [] });
+  if (p === 'ig-media-1/comments') return json(200, { data: [{ id: 'c-ig-1', text: 'Love this', username: 'sam.k', timestamp: '2026-12-08T11:00:00+0000' }] });
   if (/^\d+_\d+$/.test(p) && /reactions/.test(q.get('fields') ?? '')) return q.get('access_token')?.startsWith('page-token-') ? json(200, { reactions: { summary: { total_count: 12 } }, comments: { summary: { total_count: 3 } }, shares: { count: 2 } }) : json(400, { error: { code: 190 } });
   if (p === 'ig-media-1' && /like_count/.test(q.get('fields') ?? '')) return json(200, { like_count: 40, comments_count: 5 });
   if (p === 'ig-media-1') return json(200, { permalink: 'https://www.instagram.com/p/abc/' });
@@ -198,4 +203,34 @@ test('likes, comments and shares of published posts are read back, then not agai
   assert.deepEqual([both.metrics.instagram.likes, both.metrics.instagram.comments, both.metrics.instagram.shares], [40, 5, null]);
   assert.equal((await other('GET', `/api/clients/${echelon}/posts`)).status, 403);
   assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_metrics';`), 0, 'numbers aren’t audited');
+});
+
+test('comments inbox: comments on published posts (not the Page’s own), replies as the Page, approval rules, marking handled', async () => {
+  const d = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
+  const fb = d.items.find((c: any) => c.network === 'facebook'), ig = d.items.find((c: any) => c.network === 'instagram');
+  assert.deepEqual([fb.author, fb.body, fb.open], ['Jo Diaz', 'Is this still open?', true]);
+  assert.deepEqual([ig.author, ig.body], ['sam.k', 'Love this']);
+  assert.ok(!d.items.some((c: any) => c.body === 'Yes it is!'), 'the Page’s own comments are left out');
+  assert.equal(d.open, d.items.length);
+  assert.equal((await other('GET', `/api/clients/${echelon}/social-comments`)).status, 403);
+  // approve_first: the media buyer can't reply, the owner can.
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  assert.equal((await buyer('POST', `/api/social-comments/${fb.id}/reply`, { text: 'Yes!' })).status, 403);
+  assert.equal((await owner('POST', `/api/social-comments/${fb.id}/reply`, { text: '' })).status, 400);
+  const before1 = posts.length;
+  assert.equal((await owner('POST', `/api/social-comments/${fb.id}/reply`, { text: 'Yes, apply on our site!' })).status, 200);
+  assert.equal((await owner('POST', `/api/social-comments/${ig.id}/reply`, { text: 'Thank you!' })).status, 200);
+  const sent = posts.slice(before1);
+  assert.deepEqual(sent.map(x => [x.path, x.body.get('message'), x.body.get('access_token')]), [['c-fb-1/comments', 'Yes, apply on our site!', 'page-token-222'], ['c-ig-1/replies', 'Thank you!', 'page-token-222']]);
+  const after1 = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
+  assert.equal(after1.open, d.open - 2);
+  assert.equal(after1.items.find((c: any) => c.id === fb.id).replies[0].by, 'owner@ordix.example');
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_replies';`) >= 2);
+  assert.throws(() => psql(cfg, `DELETE FROM social_replies;`), /append-only/);
+  await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+  const rest = after1.items.find((c: any) => c.open);
+  if (rest) {
+    assert.equal((await buyer('POST', `/api/social-comments/${rest.id}/done`, {})).status, 200, 'social edit can mark handled');
+    assert.equal((await owner('GET', `/api/clients/${echelon}/social-comments`)).data.items.find((c: any) => c.id === rest.id).open, false);
+  }
 });

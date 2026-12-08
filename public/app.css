@@ -240,3 +240,5 @@ details.cluster { border-bottom: 1px solid var(--line, #e5e7eb); padding: 8px 0;
 details.cluster summary { cursor: pointer; }
 details.cluster table { margin-top: 8px; }
 #indexnow textarea, #gbp textarea, #gbp input, #gbp select { flex: 1; min-width: 240px; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 8px 10px; font: inherit; color: var(--ink); resize: vertical; }
+.sc-item { padding: 10px 0; border-bottom: 1px solid var(--line, #e5e5e5); display: grid; gap: 6px; white-space: pre-wrap; }
+.sc-item:last-child { border-bottom: 0; }
