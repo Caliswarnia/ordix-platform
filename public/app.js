@@ -1900,10 +1900,11 @@
       var d = r.data || {};
       if (r.status !== 200) { $('posts').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
       if (composer && composer.clientId === clientId) return renderComposer(d);
+      if (bulkOpen === clientId) return renderBulk(d, clientId);
       if (!calMonth) { var t = new Date(); calMonth = new Date(t.getFullYear(), t.getMonth(), 1); }
       var html = '<div class="card"><div class="card-h"><h3>Posts</h3><div class="row"><span class="small muted">' +
         (d.mode === 'approve_first' ? (d.approve ? 'Your posts go out directly' : 'Posts need approval before they go out') : 'Posts go out directly') + '</span>' +
-        (d.edit ? '<button class="btn btn-s btn-p" id="ps-new">New post</button>' : '') + '</div></div>';
+        (d.edit ? '<button class="btn btn-s" id="ps-bulk">Bulk schedule</button><button class="btn btn-s btn-p" id="ps-new">New post</button>' : '') + '</div></div>';
       if (!d.pages.length && !d.xAccount) html += '<div class="card-b"><p class="muted small">Connect the client’s Meta account (a Facebook Page admin) or X account in Connected accounts to post. Instagram posts go to the professional account linked to the Page.</p></div>';
       html += calendar(d.posts) + '</div>';
       var waiting = d.posts.filter(function (p) { return ['draft', 'waiting_approval', 'scheduled', 'failed', 'rejected', 'partly_published'].indexOf(p.status) >= 0; });
@@ -1942,7 +1943,39 @@
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
+  var bulkOpen = null;
+  var BULK_SAMPLE = 'date,time,networks,text,link,image\n2026-12-15,9:30 AM,facebook;linkedin,"We\u2019re hiring forklift operators in Columbus.",https://example.com/jobs,\n2026-12-16,12:00,google,"Open Saturday 9 to 1.",,';
+  function renderBulk(d, clientId, result, csv) {
+    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    var html = '<div class="card"><div class="card-h"><h3>Bulk schedule</h3><button class="btn btn-s" id="bk-close">Close</button></div><form id="bk" class="card-b" novalidate>' +
+      '<p class="small muted">Paste or open a CSV with a header row: <b>date</b>, <b>time</b>, <b>text</b>, and optionally <b>networks</b> (facebook, instagram, x, linkedin, google; separate several with ;), <b>link</b>, <b>image</b> (https address) and <b>page</b> (the Facebook Page name). Times are in ' + esc(tz) + '. Up to 100 posts; each is scheduled like one made by hand' + (d.mode === 'approve_first' && !d.approve ? ' and sent for approval' : '') + '.</p>' +
+      '<div class="field"><label for="bk-csv">CSV</label><textarea id="bk-csv" rows="8" placeholder="' + esc(BULK_SAMPLE) + '">' + esc(csv || '') + '</textarea></div>' +
+      '<div class="row"><label class="btn btn-s" for="bk-file">Open a CSV file</label><input id="bk-file" type="file" accept=".csv,text/csv" hidden><button class="btn btn-p">Check</button>' +
+      (result && !result.bad && !result.created ? '<button type="button" class="btn btn-p" id="bk-go">Schedule ' + result.ok + ' post' + (result.ok === 1 ? '' : 's') + '</button>' : '') + '</div><p class="err" id="bk-err"></p></form></div>';
+    if (result) html += table(result.created ? 'Scheduled ' + result.scheduled + (result.waiting ? ', ' + result.waiting + ' waiting for approval' : '') : result.bad ? result.bad + ' of ' + (result.ok + result.bad) + ' rows need fixing; nothing was scheduled' : 'Ready: ' + result.ok + ' posts',
+      ['Row', 'When', 'Where', 'Text', ''], result.rows.map(function (x) {
+        return [String(x.line), x.at ? esc(when(x.at)) : '\u2014', esc(x.networks.map(netName).join(', ')), esc(x.text), x.error ? '<span class="err small">' + esc(x.error) + '</span>' : '<span class="pill p-good">OK</span>'];
+      }));
+    $('posts').innerHTML = html;
+    $('bk-close').addEventListener('click', function () { bulkOpen = null; loadPosts(); });
+    $('bk-file').addEventListener('change', function () {
+      var f = this.files[0]; if (!f) return;
+      if (f.size > 1e6) { $('bk-err').textContent = 'That file is over 1 MB'; return; }
+      f.text().then(function (t) { $('bk-csv').value = t; });
+    });
+    var send = function (go) {
+      var text = $('bk-csv').value; $('bk-err').textContent = '';
+      return api('POST', '/api/clients/' + clientId + '/posts/bulk', { csv: text, tz: tz, go: go }).then(function (x) {
+        if (x.status !== 200) { $('bk-err').textContent = x.data.error || 'That didn\u2019t work'; return; }
+        renderBulk(d, clientId, x.data, go && x.data.created ? '' : text);
+        if (go && x.data.created) toast('Scheduled ' + x.data.created + ' posts');
+      });
+    };
+    $('bk').addEventListener('submit', function (e) { e.preventDefault(); send(false); });
+    if ($('bk-go')) $('bk-go').addEventListener('click', function () { this.disabled = true; this.textContent = 'Scheduling\u2026'; send(true); });
+  }
   function wirePosts(d, clientId) {
+    if ($('ps-bulk')) $('ps-bulk').addEventListener('click', function () { bulkOpen = clientId; renderBulk(d, clientId); });
     var nav = function (n) { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + n, 1); loadPosts(); };
     if ($('cal-prev')) $('cal-prev').addEventListener('click', function () { nav(-1); });
     if ($('cal-next')) $('cal-next').addEventListener('click', function () { nav(1); });

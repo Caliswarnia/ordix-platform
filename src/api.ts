@@ -46,6 +46,7 @@
 //   POST /api/site-fixes/:id              { status: approved | rejected | done }         site: approve (done: edit)
 //   GET  /api/clients/:id/posts           social posts, Pages and the live-action mode   social: view
 //   POST /api/clients/:id/posts           { id?, page_id, networks, message, link_url, image_url, scheduled_at }  social: edit
+//   POST /api/clients/:id/posts/bulk      { csv, tz, go? } check (and with go, schedule) up to 100 posts from a CSV   social: edit
 //   POST /api/posts/:id/submit            publish now or schedule (approve_first: waits)  social: edit
 //   POST /api/posts/:id/unschedule        back to a draft                                 social: edit
 //   POST /api/posts/:id/approve|reject                                                    social: approve
@@ -491,6 +492,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST' && parts[5] === 'write' && parts.length === 6) return o.fixAi.draft(m, clientId);
       }
       if (method === 'POST' && parts[3] === 'site' && parts[4] === 'audit' && parts.length === 5) { const { started } = o.site.start(m, clientId); return { started }; }
+      if (method === 'POST' && parts[3] === 'posts' && parts[4] === 'bulk' && parts.length === 5) {
+        const b = await body(req, 1.2e6);
+        return o.social.bulk(m, clientId, typeof b.csv === 'string' ? b.csv : '', str(b, 'tz', 64) || 'UTC', b.go === true);
+      }
       if (method === 'POST' && parts[3] === 'posts' && parts.length === 4) {
         const b = await body(req);
         return o.social.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);

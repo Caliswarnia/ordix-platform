@@ -14,6 +14,7 @@ import { LocalEncryptedStore } from '../src/secrets.ts';
 import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createLinkedIn, littleText } from '../src/linkedin.ts';
+import { parseCsv, zonedTime } from '../src/social.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -183,6 +184,43 @@ test('scheduled LinkedIn posts go out when due', async () => {
   const social = createSocial({ db: cfg, connections: conns, meta: {} as any, linkedIn: li, mediaDir, publicUrl: 'https://app.ordixit.com' });
   assert.equal(await social.runDue(), 1);
   assert.equal(query<string>(cfg, `SELECT to_json(status) FROM social_posts WHERE id = '${d.data.id}';`), 'published');
+});
+
+test('bulk schedule from a CSV: every row checked first, then each scheduled in the person’s time zone', async () => {
+  assert.deepEqual(parseCsv('a,b\r\n"x, ""y""\nz",2\n\n'), [['a', 'b'], ['x, "y"\nz', '2']]);
+  assert.equal(zonedTime('2027-01-15', '9:30 AM', 'America/Phoenix')!.toISOString(), '2027-01-15T16:30:00.000Z');
+  assert.equal(zonedTime('07/04/2027', '17:05', 'America/New_York')!.toISOString(), '2027-07-04T21:05:00.000Z', 'summer time');
+  assert.equal(zonedTime('2027-03-14', '02:30', 'America/New_York'), null, 'a time skipped by the clock change');
+  assert.equal(zonedTime('2027-02-30', '10:00', 'UTC'), null); assert.equal(zonedTime('2027-01-15', '13:00 PM', 'UTC'), null);
+  assert.equal(zonedTime('2027-01-15', '10:00', 'Not/AZone'), null);
+  const url = `/api/clients/${echelon}/posts/bulk`;
+  assert.match((await owner('POST', url, { csv: 'when,text\n2027-01-15 09:00,Hi', tz: 'UTC' })).data.error, /date, time and text/);
+  assert.equal((await other('POST', url, { csv: 'date,time,text\n2027-01-15,09:00,Hi', tz: 'UTC' })).status, 403);
+  const before1 = query<number>(cfg, `SELECT count(*) FROM social_posts;`);
+  const csv = 'Date,Time,Networks,Text,Link\n' +
+    '2027-01-15,9:30 AM,linkedin,"Hiring forklift operators, Columbus",https://echelonstaffingsolutions.com/jobs\n' +
+    '2020-01-01,10:00,linkedin,Old,\n' +
+    '2027-01-16,10:00,myspace,Nope,\n' +
+    '2027-01-17,10:00,facebook,No page,\n' +
+    '2027-01-18,25:00,linkedin,Bad time,\n' +
+    '2027-01-19,10:00,LinkedIn,Fine too,http://insecure.example\n';
+  const chk = await owner('POST', url, { csv, tz: 'America/Phoenix', go: true });
+  assert.equal(chk.status, 200, JSON.stringify(chk.data));
+  assert.deepEqual([chk.data.ok, chk.data.bad, chk.data.created], [1, 5, 0], 'nothing is created while any row is wrong');
+  assert.deepEqual(chk.data.rows.map((r: any) => [r.line, !!r.error]), [[2, false], [3, true], [4, true], [5, true], [6, true], [7, true]]);
+  assert.match(chk.data.rows[1].error, /has passed/); assert.match(chk.data.rows[2].error, /facebook, instagram, x, linkedin or google/);
+  assert.match(chk.data.rows[3].error, /Facebook Page/); assert.match(chk.data.rows[4].error, /time like/); assert.match(chk.data.rows[5].error, /https/);
+  assert.equal(chk.data.rows[0].at, '2027-01-15T16:30:00.000Z');
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM social_posts;`), before1);
+  const good = 'date,time,networks,text,link\n2027-01-15,9:30 AM,linkedin,"Hiring forklift operators, Columbus",https://echelonstaffingsolutions.com/jobs\n2027-01-16,14:00,linkedin,Second,\n';
+  const dry = await owner('POST', url, { csv: good, tz: 'America/Phoenix' });
+  assert.deepEqual([dry.data.ok, dry.data.created], [2, 0], 'checking alone creates nothing');
+  const go = await owner('POST', url, { csv: good, tz: 'America/Phoenix', go: true });
+  assert.deepEqual([go.data.created, go.data.scheduled, go.data.waiting], [2, 2, 0]);
+  assert.deepEqual(query(cfg, `SELECT json_agg(json_build_object('s', status, 'at', to_char(scheduled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI'), 'm', message, 'n', networks) ORDER BY scheduled_at) FROM social_posts WHERE scheduled_at > '2027-01-01';`),
+    [{ s: 'scheduled', at: '2027-01-15T16:30', m: 'Hiring forklift operators, Columbus', n: ['linkedin'] }, { s: 'scheduled', at: '2027-01-16T21:00', m: 'Second', n: ['linkedin'] }]);
+  const many = 'date,time,text\n' + Array.from({ length: 101 }, () => '2027-02-01,10:00,x').join('\n');
+  assert.match((await owner('POST', url, { csv: many, tz: 'UTC' })).data.error, /Up to 100 posts/);
 });
 
 test('a lapsed 60-day token without a refresh token asks for a reconnect; with one, it refreshes', async () => {

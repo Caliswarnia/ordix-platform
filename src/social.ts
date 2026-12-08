@@ -48,6 +48,43 @@ const MEDIA_TYPES: Record<string, { ext: string; magic: number[] }> = {
 };
 export const MEDIA_NAME = /^[0-9a-f]{32}\.(jpg|png)$/;
 
+
+/** Rows of a CSV (quoted fields, doubled quotes, line breaks inside quotes). */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = []; let row: string[] = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; continue; }
+    if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+/** A wall-clock time in an IANA time zone, as a UTC Date (null if it isn't a real time). */
+export function zonedTime(date: string, time: string, tz: string): Date | null {
+  const d = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(date.trim()) ?? /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date.trim());
+  const t = /^(\d{1,2}):(\d{2})\s*([AaPp][Mm])?$/.exec(time.trim());
+  if (!d || !t) return null;
+  const [y, mo, da] = d[1].length === 4 ? [+d[1], +d[2], +d[3]] : [+d[3], +d[1], +d[2]];
+  let h = +t[1]; const mi = +t[2], ap = t[3]?.toLowerCase();
+  if (ap) { if (h < 1 || h > 12) return null; h = (h % 12) + (ap === 'pm' ? 12 : 0); }
+  if (mo < 1 || mo > 12 || da < 1 || da > 31 || h > 23 || mi > 59) return null;
+  let fmt: Intl.DateTimeFormat;
+  try { fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }); } catch { return null; }
+  const want = Date.UTC(y, mo - 1, da, h, mi);
+  const offset = (ms: number) => { const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map(x => [x.type, x.value])); return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - ms; };
+  let utc = want - offset(want); utc = want - offset(utc);
+  const back = new Date(utc + offset(utc));
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== da || back.getUTCHours() !== h || back.getUTCMinutes() !== mi) return null;
+  return new Date(utc);
+}
+const NET_ALIAS: Record<string, Network> = { facebook: 'facebook', fb: 'facebook', instagram: 'instagram', ig: 'instagram', x: 'x', twitter: 'x',
+  linkedin: 'linkedin', google: 'google', gbp: 'google', 'google business profile': 'google', 'business profile': 'google' };
+export const BULK_MAX = 100;
+
 export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; mediaDir: string; publicUrl: string; now?: () => Date }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
@@ -274,6 +311,54 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return due?.length ?? 0;
   }
 
+
+  /** Many posts at once from a CSV (columns: date, time, networks, text, link, image, page). Every row is checked
+   *  first; nothing is created unless all rows are fine and `go` is set. Each row then becomes a post scheduled
+   *  like one made by hand (or sent for approval). */
+  async function bulk(m: Member, clientId: string, csv: string, tz: string, go: boolean) {
+    const ov = overview(m, clientId);
+    if (!ov.edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    const table = parseCsv(String(csv ?? '').slice(0, 1_000_000));
+    if (table.length < 2) throw new AuthError(400, 'Paste a CSV with a header row and at least one post');
+    const head = table[0].map(h => h.trim().toLowerCase());
+    const col = (...names: string[]) => head.findIndex(h => names.includes(h));
+    const c = { date: col('date', 'day'), time: col('time'), nets: col('networks', 'network', 'where'), text: col('text', 'message', 'post', 'caption'),
+      link: col('link', 'url', 'link_url'), image: col('image', 'image_url', 'photo'), page: col('page', 'facebook page') };
+    if (c.date < 0 || c.time < 0 || c.text < 0) throw new AuthError(400, 'The header row needs date, time and text columns (networks, link, image and page are optional)');
+    const body = table.slice(1);
+    if (body.length > BULK_MAX) throw new AuthError(400, `Up to ${BULK_MAX} posts at a time; this has ${body.length}`);
+    const cell = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '') : '').trim();
+    const rows = body.map((r, i) => {
+      const line = i + 2, text = cell(r, c.text).replace(/\r\n?/g, '\n');
+      const at = zonedTime(cell(r, c.date), cell(r, c.time), tz);
+      const rawNets = cell(r, c.nets) ? cell(r, c.nets).toLowerCase().split(/\s*[;|/+]\s*|\s*,\s*/).filter(Boolean) : ['facebook'];
+      const nets = [...new Set(rawNets.map(n => NET_ALIAS[n.trim()]))];
+      const pageIn = cell(r, c.page), page = pageIn ? ov.pages.find(p => p.id === pageIn || p.label.toLowerCase() === pageIn.toLowerCase()) : ov.pages.length === 1 ? ov.pages[0] : undefined;
+      const post = { client_id: clientId, networks: nets.filter(Boolean) as Network[], message: text.slice(0, 2200), link_url: cell(r, c.link), image_url: cell(r, c.image), page_id: page?.id ?? '' } as Post;
+      let error = '';
+      try {
+        if (!at) throw new AuthError(400, 'Use a date like 2026-12-15 and a time like 09:30 or 9:30 AM');
+        if (at.getTime() < now().getTime() + 5 * 60_000) throw new AuthError(400, 'That time has passed (or is less than 5 minutes away)');
+        if (nets.includes(undefined as unknown as Network)) throw new AuthError(400, 'Networks can be facebook, instagram, x, linkedin or google');
+        if (text.length > 2200) throw new AuthError(400, 'Posts can be up to 2,200 characters');
+        if (pageIn && !page) throw new AuthError(400, `No connected Facebook Page called “${pageIn}”`);
+        for (const u of [post.link_url, post.image_url]) if (u && !/^https:\/\/\S+$/.test(u)) throw new AuthError(400, 'Links and images must start with https://');
+        ready(post);
+      } catch (e) { if (!(e instanceof AuthError)) throw e; error = e.message; }
+      return { line, at: at ? at.toISOString() : null, networks: post.networks, text: text.slice(0, 120), error, post };
+    });
+    const bad = rows.filter(r => r.error).length;
+    const view = rows.map(({ post: _p, ...r }) => r);
+    if (bad || !go) return { rows: view, ok: rows.length - bad, bad, created: 0, scheduled: 0, waiting: 0 };
+    let scheduled = 0, waiting = 0;
+    for (const r of rows) {
+      const d = saveDraft(m, clientId, null, { networks: r.post.networks, message: r.post.message, link_url: r.post.link_url, image_url: r.post.image_url, page_id: r.post.page_id, scheduled_at: r.at });
+      const s = await submit(m, d.id);
+      if (s.waiting) waiting++; else scheduled++;
+    }
+    return { rows: view, ok: rows.length, bad: 0, created: rows.length, scheduled, waiting };
+  }
+
   /** Saves an uploaded JPEG or PNG (a data: URL from the browser) and returns its public address. */
   function upload(m: Member, clientId: string, dataUrl: string, originalName: string): { url: string } {
     const mt = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
@@ -303,6 +388,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     try { return { body: readFileSync(join(o.mediaDir, name)), type }; } catch { return null; }
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk };
 }
 export type Social = ReturnType<typeof createSocial>;
