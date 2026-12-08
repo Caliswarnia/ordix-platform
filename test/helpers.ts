@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { DbConfig } from '../src/db.ts';
 
-export const MIGRATIONS = ['001_core.sql', '002_sign_in.sql', '003_connections.sql', '004_meta.sql', '005_idle_limit.sql', '006_reconnect.sql', '007_ai_search.sql', '008_competitors.sql', '009_backlinks.sql', '010_ops.sql', '011_paid_media.sql', '012_social_posts.sql', '013_site_health.sql', '014_assistant.sql', '015_site_prs.sql', '016_site_cms.sql', '017_x_posting.sql', '018_market_data.sql', '019_ai_studio.sql', '020_video.sql', '021_infrastructure.sql', '022_billing.sql', '023_keywords.sql', '024_traffic.sql'];
+export const MIGRATIONS = ['001_core.sql', '002_sign_in.sql', '003_connections.sql', '004_meta.sql', '005_idle_limit.sql', '006_reconnect.sql', '007_ai_search.sql', '008_competitors.sql', '009_backlinks.sql', '010_ops.sql', '011_paid_media.sql', '012_social_posts.sql', '013_site_health.sql', '014_assistant.sql', '015_site_prs.sql', '016_site_cms.sql', '017_x_posting.sql', '018_market_data.sql', '019_ai_studio.sql', '020_video.sql', '021_infrastructure.sql', '022_billing.sql', '023_keywords.sql', '024_traffic.sql', '025_link_profile.sql'];
 
 export function psql(c: DbConfig, sql: string): string {
   return execFileSync('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-h', c.host, '-p', String(c.port), '-U', c.user, '-d', c.database],

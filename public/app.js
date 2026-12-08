@@ -1709,6 +1709,48 @@
   var BL_KIND = { directory: 'Directory', association: 'Association', citation_source: 'Cited by AI', competitor_link: 'Competitor link', local: 'Local listing', industry: 'Industry site', media: 'Media', other: 'Other' };
   var BL_Q = { high: ['High', 'p-good'], medium: ['Medium', 'p-info'], low: ['Low', ''], avoid: ['Avoid', 'p-bad'] };
   var BL_ST = ['new', 'drafting', 'contacted', 'replied', 'won', 'lost', 'skipped'];
+  // Backlink analytics (DataForSEO): the client's or any domain's profile, history, strongest links, anchors, lost links.
+  var lpShown = {};
+  function loadLinkProfile(clientId, show) {
+    api('GET', '/api/clients/' + clientId + '/link-profile').then(function (r) {
+      var box = $('bl-profile'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data;
+      if (!d.connected) { box.innerHTML = ''; return; }
+      if (show) lpShown[clientId] = show;
+      var cur = d.profiles.find(function (p) { return p.domain === lpShown[clientId]; }) || d.profiles.find(function (p) { return p.role === 'client'; }) || d.profiles[0];
+      var html = '<div class="card"><div class="card-h"><h3>Backlink analytics</h3><span class="small muted">$' + d.spentThisMonth.toFixed(2) + ' this month</span></div><div class="card-b">' +
+        (d.edit ? '<div class="row"><button class="btn btn-s" id="lp-own">' + (d.client ? 'Analyze ' + esc(d.client) : 'Analyze the client') + '</button>' +
+          d.rivals.map(function (x) { return '<button class="btn btn-s" data-lpd="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') +
+          '<form id="lp-f" class="row" novalidate><input id="lp-d" class="inline" placeholder="any-site.com" aria-label="Domain to analyze"><button class="btn btn-s">Analyze</button></form></div>' : '') +
+        (d.profiles.length > 1 ? '<div class="row small">Showing: ' + d.profiles.map(function (p) { return '<button class="btn btn-s" data-lps="' + esc(p.domain) + '"' + (p === cur ? ' aria-pressed="true"' : '') + '>' + esc(p.domain) + '</button>'; }).join('') + '</div>' : '') + '</div>';
+      if (cur) {
+        var s = cur.summary, h = cur.history, mx = Math.max.apply(null, h.map(function (x) { return x.referringDomains; }).concat([1]));
+        html += '<div class="card-b"><div class="tiles">' +
+          '<div class="card tile"><span class="k">Authority (of 1000)</span><span class="v">' + num(s.authority) + '</span></div>' +
+          '<div class="card tile"><span class="k">Linking sites</span><span class="v">' + num(s.referringDomains) + '</span></div>' +
+          '<div class="card tile"><span class="k">Backlinks</span><span class="v">' + num(s.backlinks) + '</span></div>' +
+          '<div class="card tile"><span class="k">Followed links</span><span class="v">' + (s.followShare == null ? '\u2014' : s.followShare + '%') + '</span></div>' +
+          '<div class="card tile"><span class="k">Spam score</span><span class="v">' + num(s.spamScore) + '</span></div></div>' +
+          '<p class="small muted">' + esc(cur.domain) + ' · ' + esc(when(cur.at)) + ' by ' + esc(cur.by) + '</p>' +
+          (h.length ? '<p class="small"><b>Linking sites, 12 months</b></p><svg class="spark wide" viewBox="0 0 ' + h.length * 10 + ' 30" role="img" aria-label="Linking sites by month">' + h.map(function (x, j) {
+            var ht = Math.max(1, Math.round(x.referringDomains / mx * 30)); return '<rect x="' + j * 10 + '" y="' + (30 - ht) + '" width="7" height="' + ht + '"><title>' + esc(x.month) + ': ' + num(x.referringDomains) + ' (+' + num(x.newDomains) + ' / \u2212' + num(x.lostDomains) + ')</title></rect>'; }).join('') + '</svg>' : '') + '</div>';
+        var link = function (u, label) { return u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer nofollow">' + esc(label) + '</a>' : esc(label); };
+        var sec = function (title, cols, rows) { return rows.length ? '<details class="card-b small"><summary><b>' + esc(title) + '</b> (' + rows.length + ')</summary><div class="tw"><table><thead><tr>' +
+          cols.map(function (c, i) { return '<th' + (i ? ' class="num"' : '') + '>' + c + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.map(function (r) { return '<tr>' + r.map(function (c, i) { return '<td' + (i ? ' class="num"' : '') + '>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></details>' : ''; };
+        html += sec('Strongest links (one per site)', ['From', 'Anchor', 'Authority', 'Followed', 'First seen'], cur.links.map(function (l) { return [link(l.fromUrl, l.from), esc(l.anchor || '\u2014'), num(l.authority), l.follow ? 'Yes' : 'No', esc(l.firstSeen || '')]; })) +
+          sec('Top anchors', ['Anchor text', 'Linking sites', 'Backlinks'], cur.anchors.map(function (a) { return [esc(a.anchor || '(no text)'), num(a.referringDomains), num(a.backlinks)]; })) +
+          sec('Top linking sites', ['Site', 'Authority', 'Backlinks', 'First seen'], cur.domains.map(function (x) { return [esc(x.domain), num(x.authority), num(x.backlinks), esc(x.firstSeen || '')]; })) +
+          sec('Links lost in the last 90 days', ['From', 'Anchor', 'Authority', 'Lost'], cur.lost.map(function (l) { return [link(l.fromUrl, l.from), esc(l.anchor || '\u2014'), num(l.authority), esc(l.lostOn || '')]; }));
+      } else html += '<div class="card-b"><p class="muted small">No analysis yet. Each analysis is charged to the agency\u2019s DataForSEO balance and reused for 20 hours.</p></div>';
+      box.innerHTML = html + '</div>';
+      var go = function (domain, btn) { if (btn) { btn.disabled = true; btn.textContent = 'Working\u2026'; }
+        api('POST', '/api/clients/' + clientId + '/link-profile', { domain: domain }).then(function (x) { if (x.status !== 200) toast(x.data.error || 'That didn\u2019t work'); loadLinkProfile(clientId, x.status === 200 ? x.data.domain : null); }); };
+      if ($('lp-own')) $('lp-own').addEventListener('click', function () { go('', this); });
+      box.querySelectorAll('[data-lpd]').forEach(function (b) { b.addEventListener('click', function () { go(b.dataset.lpd, b); }); });
+      box.querySelectorAll('[data-lps]').forEach(function (b) { b.addEventListener('click', function () { loadLinkProfile(clientId, b.dataset.lps); }); });
+      if ($('lp-f')) $('lp-f').addEventListener('submit', function (e) { e.preventDefault(); go($('lp-d').value); });
+    });
+  }
   function loadBacklinks() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/backlinks').then(function (r) {
@@ -1738,7 +1780,8 @@
         '<p class="small muted">Import a CSV of linking sites exported from any SEO tool (Ahrefs, Semrush, Moz) or from Search Console’s Links report.</p>' +
         '<form id="bli" class="row" novalidate><select id="bl-of" class="inline" aria-label="Whose links"><option value="competitor">A competitor’s links</option><option value="client">The client’s own links</option></select>' +
         '<input id="bl-c" class="grow" placeholder="competitor.com" aria-label="Competitor"><input id="bl-f" type="file" accept=".csv,.tsv,.txt" aria-label="CSV file"><button class="btn btn-s">Import</button></form></div></div>';
-      $('panel').innerHTML = html;
+      $('panel').innerHTML = html + '<div id="bl-profile"></div>';
+      loadLinkProfile(clientId);
       var after = function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); if (x.data && typeof x.data.added === 'number') toast(x.data.added + ' added'); loadBacklinks(); };
       if ($('bl-find')) $('bl-find').addEventListener('click', function () { api('POST', '/api/clients/' + clientId + '/backlinks/discover', {}).then(after); });
       if ($('blf')) $('blf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/backlinks', { url: $('bl-u').value, kind: $('bl-k').value }).then(after); });

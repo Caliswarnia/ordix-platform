@@ -30,6 +30,7 @@ import { createVideo, type Runner } from './video.ts';
 import { createInfra } from './infra.ts';
 import { createKeywords } from './keywords.ts';
 import { createTraffic } from './traffic.ts';
+import { createLinkProfile } from './linkprofile.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import type { DbConfig } from './db.ts';
 
@@ -126,7 +127,8 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 10 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const traffic = createTraffic({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic });
+  const linkProfile = createLinkProfile({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
