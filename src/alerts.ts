@@ -7,9 +7,9 @@ import type { Mailer } from './mail.ts';
 import { dataForSeo, bare } from './marketdata.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export const KINDS = ['rank', 'ai', 'local', 'site', 'links'] as const;
-const AREA: Record<string, string> = { rank: 'seo', ai: 'seo', local: 'seo', site: 'site', links: 'backlinks' };
-const LABEL: Record<string, string> = { rank: 'Keyword rankings', ai: 'AI Overview citations', local: 'Map-pack rankings', site: 'New site health issues', links: 'New and lost backlinks' };
+export const KINDS = ['rank', 'ai', 'local', 'site', 'links', 'mention'] as const;
+const AREA: Record<string, string> = { rank: 'seo', ai: 'seo', local: 'seo', site: 'site', links: 'backlinks', mention: 'backlinks' };
+const LABEL: Record<string, string> = { rank: 'Keyword rankings', ai: 'AI Overview citations', local: 'Map-pack rankings', site: 'New site health issues', links: 'New and lost backlinks', mention: 'New brand mentions' };
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 /** Whether a position change is worth an alert, and whether it's good news. Null = not in the top 100. */
@@ -68,6 +68,12 @@ export function createAlerts(o: { db: DbConfig; secrets: SecretStore; mailer: Ma
     const fixes = q<{ id: string; clientId: string; title: string; url: string | null }[]>(`SELECT coalesce(json_agg(json_build_object('id', id, 'clientId', client_id, 'title', title, 'url', target_url)), '[]')
       FROM site_fixes WHERE severity = 'high' AND found_at > now() - interval '3 days';`);
     for (const x of fixes) rows.push({ clientId: x.clientId, kind: 'site', key: `site:${x.id}`, good: false, title: `New site issue: ${x.title}`, detail: { url: x.url } });
+    // Brand mentions found by the weekly look (not by a person's own search), at most 10 per client per run.
+    const ments = q<{ id: string; clientId: string; term: string; domain: string; title: string; url: string; sentiment: string | null; links: boolean | null }[]>(`
+      SELECT coalesce(json_agg(json_build_object('id', id, 'clientId', client_id, 'term', term, 'domain', domain, 'title', title, 'url', url, 'sentiment', sentiment, 'links', links_to_client)), '[]')
+      FROM (SELECT *, row_number() OVER (PARTITION BY client_id ORDER BY domain_rank DESC NULLS LAST) AS n FROM mentions WHERE via = 'watch' AND found_at > now() - interval '3 days') x WHERE n <= 10;`);
+    for (const x of ments) rows.push({ clientId: x.clientId, kind: 'mention', key: `mention:${x.id}`, good: x.sentiment === 'positive' ? true : x.sentiment === 'negative' ? false : null,
+      title: `“${x.term}” mentioned on ${x.domain}${x.title ? `: ${x.title}` : ''}${x.links === false ? ' (no link yet)' : ''}`, detail: { url: x.url, domain: x.domain, links: x.links } });
     let n = 0;
     for (let i = 0; i < rows.length; i += 200) n += add(rows.slice(i, i + 200));
     return n;
@@ -149,15 +155,15 @@ export function createAlerts(o: { db: DbConfig; secrets: SecretStore; mailer: Ma
     reach(m, clientId);
     return as<Record<string, unknown>>(m, `SELECT json_build_object(
       'mail', :'mail'::boolean,
-      'kinds', (SELECT coalesce(json_agg(k), '[]') FROM unnest(ARRAY['rank','ai','local','site','links']) k WHERE current_can(CASE WHEN k = 'site' THEN 'site' WHEN k = 'links' THEN 'backlinks' ELSE 'seo' END, 'view')),
+      'kinds', (SELECT coalesce(json_agg(k), '[]') FROM unnest(ARRAY['rank','ai','local','site','links','mention']) k WHERE current_can(CASE WHEN k = 'site' THEN 'site' WHEN k IN ('links', 'mention') THEN 'backlinks' ELSE 'seo' END, 'view')),
       'prefs', (SELECT json_build_object('kinds', kinds, 'email', email) FROM alert_prefs WHERE membership_id = (current_membership()).id AND client_id = :'c'::uuid),
       'alerts', (SELECT coalesce(json_agg(json_build_object('id', id, 'kind', kind, 'title', title, 'good', good, 'detail', detail, 'at', created_at) ORDER BY created_at DESC), '[]')
                  FROM (SELECT * FROM alerts WHERE client_id = :'c'::uuid ORDER BY created_at DESC LIMIT 100) a));`, { c: clientId, mail: String(o.mailer.enabled) });
   }
   function savePrefs(m: Member, clientId: string, kindsIn: unknown[], email: boolean) {
     reach(m, clientId);
-    const allowed = new Set(as<string[]>(m, `SELECT coalesce(json_agg(k), '[]') FROM unnest(ARRAY['rank','ai','local','site','links']) k
-      WHERE current_can(CASE WHEN k = 'site' THEN 'site' WHEN k = 'links' THEN 'backlinks' ELSE 'seo' END, 'view');`));
+    const allowed = new Set(as<string[]>(m, `SELECT coalesce(json_agg(k), '[]') FROM unnest(ARRAY['rank','ai','local','site','links','mention']) k
+      WHERE current_can(CASE WHEN k = 'site' THEN 'site' WHEN k IN ('links', 'mention') THEN 'backlinks' ELSE 'seo' END, 'view');`));
     const kinds = [...new Set(kindsIn.map(String))].filter(k => allowed.has(k));
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
        INSERT INTO alert_prefs (membership_id, client_id, agency_id, kinds, email) SELECT :'m'::uuid, id, agency_id, :'k'::text[], :'e'::boolean FROM clients WHERE id = :'c'::uuid

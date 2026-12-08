@@ -35,6 +35,7 @@ import { createWriting } from './writing.ts';
 import { createLocal } from './local.ts';
 import { createAlerts } from './alerts.ts';
 import { createReports } from './reports.ts';
+import { createMentions } from './mentions.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import type { DbConfig } from './db.ts';
@@ -146,9 +147,10 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 20 * 60_000).unref(); setInterval(tick, 3 * 3600_000).unref();
   }
   const alerts = createAlerts({ db: o.db, secrets: o.secrets, mailer: o.mailer ?? createSesMailer(null), fetchFn: o.marketFetch, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const mentions = createMentions({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch, crawl: o.crawl });
   if (o.alertsSchedule) {
     // Hourly: record what changed, watch links weekly, email digests.
-    const tick = () => { alerts.run().catch(e => console.error(e)); };
+    const tick = () => { mentions.runWeekly().catch(e => console.error(e)).then(() => alerts.run()).catch(e => console.error(e)); };
     setTimeout(tick, 30 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const reports = createReports({ db: o.db, mailer: o.mailer ?? createSesMailer(null), connections, siteScores: id => site.scores(id), now: o.now });
@@ -156,7 +158,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { reports.runDue().catch(e => console.error(e)); };
     setTimeout(tick, 15 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

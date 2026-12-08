@@ -348,6 +348,7 @@
       var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
     }
+    if (can('backlinks', 'view')) { var bat = tabs.findIndex(function (t) { return t[0] === 'backlinks'; }); if (bat >= 0) tabs.splice(bat + 1, 0, ['mentions', 'Mentions']); }
     if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
     if (can('seo', 'view') || can('site', 'view') || can('backlinks', 'view')) tabs.push(['alerts', 'Alerts']);
     if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
@@ -365,7 +366,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -391,6 +392,7 @@
     if (route.tab === 'ai') loadAi();
     if (route.tab === 'competitors') loadCompetitors();
     if (route.tab === 'backlinks') loadBacklinks();
+    if (route.tab === 'mentions') loadMentions();
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
@@ -449,7 +451,7 @@
       if (!$('panel') || route.client !== clientId) return;
       if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
       var d = r.data, p = d.prefs || { kinds: [], email: true };
-      var LBL = { rank: 'Keyword rankings (moves of 3+ places, top 10 and top 3)', ai: 'AI Overview citations gained or lost', local: 'Map-pack rankings', site: 'New high-priority site health issues', links: 'New and lost backlinks (weekly, uses DataForSEO)' };
+      var LBL = { rank: 'Keyword rankings (moves of 3+ places, top 10 and top 3)', ai: 'AI Overview citations gained or lost', local: 'Map-pack rankings', site: 'New high-priority site health issues', links: 'New and lost backlinks (weekly, uses DataForSEO)', mention: 'New brand mentions on the web (when the weekly look is on in Mentions)' };
       var html = '<div class="card"><div class="card-h"><h3>My alerts for this client</h3><span class="small muted">' + (d.mail ? 'Sent as one email digest each hour there’s something new' : 'Email isn’t set up on this server yet; alerts still show below') + '</span></div>' +
         '<form id="al-p" class="card-b" novalidate><ul class="checks">' + d.kinds.map(function (k) {
           return '<li><label><input type="checkbox" data-ak="' + k + '"' + (p.kinds.indexOf(k) >= 0 ? ' checked' : '') + '> ' + esc(LBL[k]) + '</label></li>'; }).join('') +
@@ -461,6 +463,50 @@
       $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
         root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
         api('POST', '/api/clients/' + clientId + '/alerts/prefs', { kinds: ks, email: $('al-e').checked }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); });
+    });
+  }
+
+  // Mentions (Content Explorer): pages that name the brand, whether they link to the site, and link prospects.
+  function loadMentions(filter) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/mentions').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, w = d.watch, n = d.counts, ro = d.edit ? '' : ' disabled';
+      filter = filter || 'all';
+      var html = '<div class="card"><div class="card-h"><h3>What to look for</h3><span class="small muted">' + (d.connected ? 'DataForSEO · $' + Number(d.spentThisMonth).toFixed(2) + ' this month' + (d.searchedAt ? ' · last searched ' + esc(when(d.searchedAt)) : '') : 'Searching needs the agency’s DataForSEO login (Competitors tab, owner)') + '</span></div>' +
+        '<form id="mn-w" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field full"><label for="mn-t">Names to look for (up to 5, one per line; searched as exact phrases)</label><textarea id="mn-t" rows="3"' + ro + '>' + esc(w.terms.join('\n')) + '</textarea></div>' +
+        '<div class="field full"><label for="mn-x">Sites to leave out (the client’s own site is always left out)</label><input id="mn-x" placeholder="facebook.com, yelp.com" value="' + esc(w.exclude.join(', ')) + '"' + ro + '></div></div>' +
+        '<p><label><input type="checkbox" id="mn-wk"' + (w.weekly ? ' checked' : '') + ro + '> Look again every week and alert on new mentions</label></p>' +
+        (d.edit ? '<div class="row"><button class="btn btn-s">Save</button><button type="button" class="btn btn-s btn-p" id="mn-s"' + (d.connected ? '' : ' disabled') + '>Search now</button>' +
+          '<button type="button" class="btn btn-s" id="mn-c"' + (n.unchecked && d.domain ? '' : ' disabled') + '>Check links (' + n.unchecked + ' to check)</button></div>' : '') + '</form></div>';
+      html += '<div class="tiles">' + [['Mentions', n.all], ['Link to the site', n.linked], ['Link prospects', n.prospects], ['Positive', n.positive], ['Negative', n.negative]].map(function (k) {
+        return '<div class="card tile"><span class="k">' + k[0] + '</span><span class="v">' + k[1] + '</span></div>'; }).join('') + '</div>';
+      var list = d.mentions.filter(function (x) { return filter === 'prospects' ? x.links === false : filter === 'negative' ? x.sentiment === 'negative' : filter === 'linked' ? x.links === true : true; });
+      html += '<div class="card"><div class="card-h"><h3>Pages that mention the brand</h3><div class="row">' + [['all', 'All'], ['prospects', 'Link prospects'], ['linked', 'Linking'], ['negative', 'Negative']].map(function (b) {
+        return '<button class="btn btn-s' + (filter === b[0] ? ' btn-p' : '') + '" data-mf="' + b[0] + '">' + b[1] + '</button>'; }).join('') + '</div></div><div class="card-b">' +
+        (list.length ? '<table><thead><tr><th>Page</th><th>Published</th><th>Tone</th><th>Link</th><th></th></tr></thead><tbody>' + list.map(function (x) {
+          var link = x.links === true ? '<span class="pill p-good">Links to you</span>' : x.links === false ? '<span class="pill p-warn">No link</span>' : x.checked ? '<span class="pill p-info" title="' + esc(x.error || '') + '">Couldn’t read</span>' : '<span class="muted small">Not checked</span>';
+          var tone = x.sentiment === 'positive' ? '<span class="pill p-good">Positive</span>' : x.sentiment === 'negative' ? '<span class="pill p-bad">Negative</span>' : '<span class="muted small">Neutral</span>';
+          return '<tr><td><a href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer nofollow">' + esc(x.title || x.url) + '</a><div class="small muted">' + esc(x.domain) + (x.rank != null ? ' · rank ' + x.rank : '') + ' · “' + esc(x.term) + '”</div>' +
+            (x.snippet ? '<div class="small">' + esc(x.snippet) + '</div>' : '') + '</td><td>' + esc(x.published ? when(x.published) : '—') + '</td><td>' + tone + '</td><td>' + link + '</td><td>' +
+            (d.edit && x.links === false ? (x.outreach ? '<span class="small muted">In outreach</span>' : '<button class="btn btn-s" data-mo="' + x.id + '">Add to outreach</button>') : '') + '</td></tr>'; }).join('') + '</tbody></table>'
+          : '<p class="muted">' + (n.all ? 'Nothing in this view.' : 'No mentions yet. Save the names to look for, then Search now.') + '</p>') + '</div></div>';
+      $('panel').innerHTML = html;
+      function lines(v) { return v.split(/\n|,/).map(function (x) { return x.trim(); }).filter(Boolean); }
+      var wf = $('mn-w');
+      wf.addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/mentions/watch', { terms: $('mn-t').value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean), exclude: lines($('mn-x').value), weekly: $('mn-wk').checked }).then(function (x) {
+          toast(x.status === 200 ? 'Saved' : x.data.error); if (x.status === 200) loadMentions(filter); }); });
+      function busy(id, label, path) { var b = $(id); if (!b) return; b.addEventListener('click', function () { b.disabled = true; b.textContent = label;
+        api('POST', '/api/clients/' + clientId + '/mentions/' + path).then(function (x) {
+          if (x.status !== 200) { toast(x.data.error); loadMentions(filter); return; }
+          toast(path === 'search' ? x.data.added + ' new of ' + x.data.found + ' found ($' + Number(x.data.cost).toFixed(2) + ')' : x.data.checked + ' checked, ' + x.data.linked + ' link to the site'); loadMentions(filter); }); }); }
+      busy('mn-s', 'Searching…', 'search'); busy('mn-c', 'Checking…', 'check');
+      root.querySelectorAll('[data-mf]').forEach(function (b) { b.addEventListener('click', function () { loadMentions(b.dataset.mf); }); });
+      root.querySelectorAll('[data-mo]').forEach(function (b) { b.addEventListener('click', function () { b.disabled = true;
+        api('POST', '/api/mentions/' + b.dataset.mo + '/outreach').then(function (x) { toast(x.status === 200 ? (x.data.added ? 'Added to Backlinks outreach' : 'Already in outreach') : x.data.error); loadMentions(filter); }); }); });
     });
   }
 

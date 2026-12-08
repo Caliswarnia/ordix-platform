@@ -104,6 +104,11 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/mentions        brand mentions, link prospects, search terms      backlinks: view
+//   POST /api/clients/:id/mentions/watch  { terms, exclude, weekly }                        backlinks: edit
+//   POST /api/clients/:id/mentions/search search the web now (DataForSEO, 3 a day)          backlinks: edit
+//   POST /api/clients/:id/mentions/check  check up to 20 pages for a link to the site      backlinks: edit
+//   POST /api/mentions/:id/outreach       add the mention's site to Backlinks outreach      backlinks: edit
 //   GET  /api/clients/:id/reports         reports made, schedules                         reports: view
 //   POST /api/clients/:id/reports         { sections, period, note, recipients } make a PDF now (and email it)   reports: edit
 //   POST /api/clients/:id/reports/schedules  { id?, name, sections, frequency, recipients, note, active }   reports: edit
@@ -155,6 +160,7 @@ import type { Writing } from './writing.ts';
 import type { Local } from './local.ts';
 import type { Alerts } from './alerts.ts';
 import type { Reports } from './reports.ts';
+import type { Mentions } from './mentions.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -178,7 +184,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -471,6 +477,13 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
             str(b, 'location', 120), str(b, 'device'));
         }
       }
+      if (parts[3] === 'mentions') {
+        if (method === 'GET' && parts.length === 4) return o.mentions.overview(m, clientId);
+        if (method === 'POST' && parts[4] === 'watch' && parts.length === 5) { const b = await body(req);
+          return o.mentions.saveWatch(m, clientId, { terms: Array.isArray(b.terms) ? b.terms.slice(0, 20) : [], exclude: Array.isArray(b.exclude) ? b.exclude.slice(0, 50) : [], weekly: b.weekly === true }); }
+        if (method === 'POST' && parts[4] === 'search' && parts.length === 5) return o.mentions.search(m, clientId);
+        if (method === 'POST' && parts[4] === 'check' && parts.length === 5) return o.mentions.checkLinks(m, clientId);
+      }
       if (parts[3] === 'reports') {
         if (method === 'GET' && parts.length === 4) return o.reports.overview(m, clientId);
         if (method === 'POST' && parts.length === 4) { const b = await body(req);
@@ -568,6 +581,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };
     }
+    if (method === 'POST' && parts[1] === 'mentions' && UUID.test(parts[2] ?? '') && parts[3] === 'outreach' && parts.length === 4) return o.mentions.toOutreach(m, parts[2]);
     if (method === 'POST' && parts[1] === 'reports' && UUID.test(parts[2] ?? '') && parts[3] === 'send' && parts.length === 4) {
       const b = await body(req); return o.reports.send(m, parts[2], Array.isArray(b.recipients) ? b.recipients.slice(0, 20) : [], str(b, 'note', 2000));
     }
