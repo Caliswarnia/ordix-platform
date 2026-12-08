@@ -335,7 +335,7 @@
       return can(a[0], 'view');
     });
     // Keywords (research and rank tracking) sits right after SEO.
-    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['writing', 'Writing']); }
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['writing', 'Writing'], ['local', 'Local']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -361,7 +361,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -392,6 +392,75 @@
     if (route.tab === 'infra') loadInfra();
     if (route.tab === 'keywords') loadKeywords();
     if (route.tab === 'writing') loadWriting();
+    if (route.tab === 'local') loadLocal();
+  }
+
+  // Local SEO: the official business details, the Google Business Profile, a listings check, and map-pack rank grids.
+  function mapGrid(s) {
+    var n = s.grid, rows = '';
+    for (var r = 0; r < n; r++) { rows += '<tr>'; for (var c = 0; c < n; c++) { var p = s.points[r * n + c] || {}, k = p.rank;
+      var cls = k == null ? 'g-none' : k <= 3 ? 'g-top' : k <= 10 ? 'g-mid' : 'g-low';
+      rows += '<td class="' + cls + (r === (n - 1) / 2 && c === (n - 1) / 2 ? ' g-centre' : '') + '" title="' + esc(k == null ? 'Not in the top 20' + (p.first ? ' · #1: ' + p.first : '') : '#' + k + (p.first ? ' · #1: ' + p.first : '')) + '">' + (k == null ? '20+' : k) + '</td>'; }
+      rows += '</tr>'; }
+    return '<table class="mapgrid" aria-label="Map-pack position at each grid point">' + rows + '</table>';
+  }
+  function loadLocal(show) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/local').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, p = d.profile || { name: '', address: '', phone: '', website: '' }, g = p.gbp, ro = d.edit ? '' : ' disabled';
+      var html = '<div class="card"><div class="card-h"><h3>Business details</h3><span class="small muted">' + (d.connected ? 'DataForSEO · $' + Number(d.spentThisMonth).toFixed(2) + ' this month' : 'Finding on Google needs the agency’s DataForSEO login (Competitors tab)') + '</span></div>' +
+        '<form id="lc-p" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="lp-n">Business name (as on Google)</label><input id="lp-n" maxlength="200" value="' + esc(p.name) + '"' + ro + '></div>' +
+        '<div class="field"><label for="lp-ph">Phone</label><input id="lp-ph" maxlength="40" value="' + esc(p.phone) + '"' + ro + '></div>' +
+        '<div class="field full"><label for="lp-a">Address</label><input id="lp-a" maxlength="300" placeholder="123 Main St, Phoenix, AZ 85004" value="' + esc(p.address) + '"' + ro + '></div>' +
+        '<div class="field full"><label for="lp-w">Website</label><input id="lp-w" maxlength="300" placeholder="https://example.com" value="' + esc(p.website) + '"' + ro + '></div></div>' +
+        (d.edit ? '<div class="row"><button class="btn btn-p">Save</button>' + (d.connected && p.name ? '<button type="button" id="lc-f" class="btn btn-s">Find on Google</button>' : '') + (p.name ? '<button type="button" id="lc-a" class="btn btn-s">Check listings</button>' : '') + '</div>' : '') +
+        '</form>';
+      if (g) html += '<div class="card-b"><p><b>' + esc(g.title) + '</b> <span class="pill ' + (g.claimed ? 'p-good' : 'p-warn') + '">' + (g.claimed ? 'Claimed' : 'Not claimed') + '</span>' +
+        (g.rating ? ' <span class="small">' + g.rating + '★ · ' + num(g.reviews) + ' reviews</span>' : '') + '</p><p class="small muted">' + esc(g.category || '') + (g.extraCategories && g.extraCategories.length ? ' · ' + g.extraCategories.map(esc).join(', ') : '') +
+        '<br>' + esc(g.address || '(no address)') + ' · ' + esc(g.phone || '(no phone)') + (g.url ? ' · <a href="' + esc(g.url) + '" target="_blank" rel="noopener noreferrer">' + esc(g.domain || g.url) + '</a>' : '') +
+        '<br>Found ' + esc(when(p.gbpAt)) + '</p></div>';
+      if (d.lastError && d.lastError.error) html += '<p class="card-b small err">Last lookup failed: ' + esc(d.lastError.error) + '</p>';
+      html += '<div id="lc-ares"></div></div>';
+      var kws = d.keywords, k = kws.find(function (x) { return x.id === show; }) || kws.find(function (x) { return x.latest; }) || kws[0];
+      html += '<div class="card"><div class="card-h"><h3>Map-pack rankings</h3><span class="small muted">Google Maps top 20 at each point · scanned weekly</span></div>' +
+        (d.edit ? '<form id="lc-k" class="card-b row" novalidate><input id="lk-k" class="inline" placeholder="Keyword, e.g. plumber" aria-label="Local keyword"><select id="lk-g" aria-label="Grid size"><option value="3">3×3 (9 points)</option><option value="5" selected>5×5 (25 points)</option><option value="7">7×7 (49 points)</option></select>' +
+          '<select id="lk-s" aria-label="Spacing"><option value="0.5">0.5 km apart</option><option value="1" selected>1 km apart</option><option value="2">2 km apart</option><option value="5">5 km apart</option></select><button class="btn btn-p">Track</button></form>' : '') +
+        (p.lat == null ? '<p class="card-b small muted">Use “Find on Google” first, so Ordix knows where the business is.</p>' : '');
+      if (kws.length) html += '<div class="tw"><table><thead><tr><th>Keyword</th><th>Grid</th><th class="num">Avg. position</th><th class="num">Top 3</th><th class="num">Found</th><th>Trend</th><th>Scanned</th><th></th></tr></thead><tbody>' + kws.map(function (x) {
+        var l = x.latest, h = x.history.filter(function (y) { return y.avg != null; }), mx = 20;
+        var spark = h.length > 1 ? '<svg class="spark" viewBox="0 0 ' + h.length * 4 + ' 20" aria-hidden="true">' + h.map(function (y, i) { var v = Math.max(1, 20 - Number(y.avg)); return '<rect x="' + i * 4 + '" y="' + (20 - v) + '" width="3" height="' + v + '"></rect>'; }).join('') + '</svg>' : '';
+        return '<tr' + (x.active ? '' : ' class="muted"') + '><td><button class="linkish" data-lk="' + x.id + '">' + esc(x.keyword) + '</button></td><td>' + x.grid + '×' + x.grid + ' · ' + Number(x.spacing) + ' km</td>' +
+          '<td class="num">' + (l && l.avg != null ? l.avg : '—') + '</td><td class="num">' + (l ? l.top3 + ' / ' + l.points.length : '—') + '</td><td class="num">' + (l ? l.found + ' / ' + l.points.length : '—') + '</td>' +
+          '<td>' + spark + '</td><td class="small">' + (l ? esc(when(l.at)) : 'Not yet') + '</td><td class="row">' + (d.edit ? (x.active && d.connected && p.lat != null ? '<button class="btn btn-s" data-ls="' + x.id + '">Scan now</button>' : '') +
+          '<button class="btn btn-s" data-la="' + x.id + '|' + (x.active ? 'pause' : 'resume') + '">' + (x.active ? 'Pause' : 'Resume') + '</button>' : '') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+      if (k && k.latest) html += '<div class="card-b"><p class="small"><b>“' + esc(k.keyword) + '”</b> · ' + esc(when(k.latest.at)) + ' · the centre cell is the business; north is up</p>' + mapGrid(k.latest) +
+        '<p class="small muted"><span class="pill g-top">1–3 map pack</span> <span class="pill g-mid">4–10</span> <span class="pill g-low">11–20</span> <span class="pill g-none">not in top 20</span></p></div>';
+      else if (!kws.length) html += '<div class="empty"><span>No local keywords yet. Track the searches customers make nearby, like “plumber” or “dentist near me”.</span></div>';
+      html += '</div>';
+      $('panel').innerHTML = html;
+      var post = function (path, body) { return api('POST', path, body || {}); };
+      $('lc-p').addEventListener('submit', function (e) { e.preventDefault(); if (!d.edit) return;
+        post('/api/clients/' + clientId + '/local/profile', { name: $('lp-n').value, address: $('lp-a').value, phone: $('lp-ph').value, website: $('lp-w').value })
+          .then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); if (x.status === 200) loadLocal(show); }); });
+      if ($('lc-f')) $('lc-f').addEventListener('click', function () { this.disabled = true; this.textContent = 'Looking…';
+        post('/api/clients/' + clientId + '/local/find').then(function (x) { if (x.status !== 200) toast(x.data.error); loadLocal(show); }); });
+      if ($('lc-a')) $('lc-a').addEventListener('click', function () { $('lc-ares').innerHTML = '<p class="card-b muted">Checking…</p>';
+        post('/api/clients/' + clientId + '/local/audit').then(function (x) {
+          $('lc-ares').innerHTML = x.status !== 200 ? '<p class="card-b err">' + esc(x.data.error) + '</p>' : '<div class="card-b"><p><span class="pill ' + (x.data.score >= 80 ? 'p-good' : x.data.score >= 50 ? 'p-warn' : 'p-bad') + '">Listings ' + x.data.score + ' / 100</span></p><ul class="checks">' +
+            x.data.checks.map(function (c) { return '<li><span class="pill ' + (c.ok === true ? 'p-good' : c.ok === false ? 'p-warn' : '') + '">' + (c.ok === true ? 'Good' : c.ok === false ? 'Fix' : 'n/a') + '</span> <b>' + esc(c.label) + '</b> <span class="small muted">' + esc(c.detail) + '</span></li>'; }).join('') +
+            '</ul><p class="small"><b>Check these listings by hand:</b> ' + x.data.links.map(function (l) { return '<a href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">' + esc(l.name) + '</a>'; }).join(' · ') + '</p></div>'; }); });
+      if ($('lc-k')) $('lc-k').addEventListener('submit', function (e) { e.preventDefault();
+        post('/api/clients/' + clientId + '/local/keywords', { keyword: $('lk-k').value, grid: Number($('lk-g').value), spacing: Number($('lk-s').value) })
+          .then(function (x) { if (x.status !== 200) toast(x.data.error); loadLocal(x.status === 200 ? x.data.id : show); }); });
+      root.querySelectorAll('[data-lk]').forEach(function (b) { b.addEventListener('click', function () { loadLocal(b.dataset.lk); }); });
+      root.querySelectorAll('[data-ls]').forEach(function (b) { b.addEventListener('click', function () { b.disabled = true; b.textContent = 'Scanning…';
+        post('/api/local-keywords/' + b.dataset.ls + '/scan').then(function (x) { if (x.status !== 200) toast(x.data.error); loadLocal(b.dataset.ls); }); }); });
+      root.querySelectorAll('[data-la]').forEach(function (b) { b.addEventListener('click', function () { var v = b.dataset.la.split('|');
+        post('/api/local-keywords/' + v[0] + '/' + v[1]).then(function (x) { if (x.status !== 200) toast(x.data.error); loadLocal(v[0]); }); }); });
+    });
   }
 
   // Writing help: topic research (Google's top 10), a writing assistant for drafts, and a check of live pages.
