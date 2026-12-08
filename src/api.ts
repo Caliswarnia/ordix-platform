@@ -106,6 +106,10 @@
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
 //   GET  /api/clients/:id/web-analytics   Ordix's own page-view stats, last 30 days vs the 30 before   seo: view
 //   POST /api/clients/:id/web-analytics/enable|disable|rotate  the tracking script and its key   site: edit
+//   GET  /api/clients/:id/indexnow        IndexNow key, whether the key file was found, recent sends   site: view
+//   POST /api/clients/:id/indexnow/enable|disable|rotate|verify   key on/off/new, check the key file   site: edit
+//   POST /api/clients/:id/indexnow/key-pr  pull request adding the key file (repository connected)   site: edit
+//   POST /api/clients/:id/indexnow/submit  { urls } or { all: true } (latest audit's pages), 10 a day   site: edit
 //   GET  /api/clients/:id/inventory       every page with clicks, flags and suggested action  seo: view
 //   POST /api/clients/:id/inventory/decide { url, action, note } what to do with a page    seo: edit
 //   GET  /api/clients/:id/clusters        past keyword groupings                            seo: view
@@ -159,6 +163,7 @@ import type { Social } from './social.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
+import type { IndexNow } from './indexnow.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
@@ -183,7 +188,7 @@ const LEVELS = ['none', 'view', 'edit', 'approve'];
 const MODULES = ['seo', 'site', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'reports', 'accounts', 'margins', 'team', 'branding'];
 const KINDS = ['directory', 'association', 'citation_source', 'competitor_link', 'local', 'industry', 'media', 'other'];
 // Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
-const MAY_STOP = [/^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
+const MAY_STOP = [/^\/api\/clients\/[^/]+\/web-analytics\/disable$/, /^\/api\/clients\/[^/]+\/indexnow\/disable$/, /^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
   /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
   /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/, /^\/api\/local-keywords\/[^/]+\/pause$/, /^\/api\/clients\/[^/]+\/alerts\/prefs$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -200,7 +205,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -427,6 +432,13 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.sitePrs.connect(m, clientId, str(b, 'repo', 200), str(b, 'branch', 100), str(b, 'root', 200), typeof b.token === 'string' ? b.token : '');
       }
       if (method === 'POST' && parts[3] === 'repo' && parts[4] === 'disconnect' && parts.length === 5) { o.sitePrs.disconnect(m, clientId); return { ok: true }; }
+      if (parts[3] === 'indexnow') {
+        if (method === 'GET' && parts.length === 4) return o.indexNow.info(m, clientId);
+        if (method === 'POST' && parts.length === 5 && ['enable', 'disable', 'rotate'].includes(parts[4])) return o.indexNow.setup(m, clientId, parts[4] as 'enable' | 'disable' | 'rotate');
+        if (method === 'POST' && parts[4] === 'verify' && parts.length === 5) return o.indexNow.verify(m, clientId);
+        if (method === 'POST' && parts[4] === 'key-pr' && parts.length === 5) return o.indexNow.keyFilePr(m, clientId);
+        if (method === 'POST' && parts[4] === 'submit' && parts.length === 5) return o.indexNow.submit(m, clientId, await body(req));
+      }
       if (method === 'POST' && parts[3] === 'site' && parts[4] === 'audit' && parts.length === 5) { const { started } = o.site.start(m, clientId); return { started }; }
       if (method === 'POST' && parts[3] === 'posts' && parts.length === 4) {
         const b = await body(req);

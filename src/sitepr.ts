@@ -246,6 +246,31 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     catch (e) { if (e instanceof AuthError) return { ...opened, merged: false, mergeError: e.message }; throw e; }
   }
 
+  /** Site edit: a pull request adding one new file next to the site's index.html (e.g. the IndexNow key file). */
+  async function addFile(m: Member, clientId: string, name: string, text: string, what: string) {
+    need(m, clientId, 'site', 'edit');
+    const repo = repoOf(clientId);
+    if (!repo) throw new AuthError(409, 'Connect the website’s GitHub repository first (Connected accounts)');
+    const gh = github(o.secrets.get(repo.ref));
+    const base = await gh('GET', `/repos/${repo.repo}/git/ref/heads/${encodeURIComponent(repo.branch)}`);
+    if (base.status !== 200) fail(base, `read the ${repo.branch} branch`);
+    const tree = await gh('GET', `/repos/${repo.repo}/git/trees/${base.data.object.sha}?recursive=1`);
+    if (tree.status !== 200) fail(tree, 'list the repository files');
+    const paths = new Set((tree.data.tree ?? []).filter((t: { type: string }) => t.type === 'blob').map((t: { path: string }) => t.path));
+    const target = `${repo.root}${name}`;
+    if (paths.has(target)) return { url: null, exists: true, path: target };
+    if (!paths.has(`${repo.root}index.html`)) throw new AuthError(409, 'Ordix can’t tell where the published site files live (no index.html at the site folder). Add the file by hand.');
+    const branch = `ordix/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 40)}-${randomBytes(3).toString('hex')}`;
+    const mk = await gh('POST', `/repos/${repo.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: base.data.object.sha });
+    if (mk.status !== 201) fail(mk, 'create a branch');
+    const put = await gh('PUT', `/repos/${repo.repo}/contents/${target.split('/').map(encodeURIComponent).join('/')}`, { message: `Ordix: add ${target}`, content: b64(text), branch });
+    if (put.status !== 200 && put.status !== 201) fail(put, `commit ${target}`);
+    const pr = await gh('POST', `/repos/${repo.repo}/pulls`, { title: `Add ${what}`, head: branch, base: repo.branch,
+      body: `Adds \`${target}\` (${what}). It changes nothing else on the site.\n\nOpened by ${m.email} through Ordix.` });
+    if (pr.status !== 201) fail(pr, 'open the pull request');
+    return { url: pr.data.html_url as string, exists: false, path: target };
+  }
+
   /** Marks fixes done when their pull request was merged; clears the link when it was closed unmerged. */
   async function sync(clientId: string, force = false): Promise<void> {
     if (!force && (lastSync.get(clientId) ?? 0) > Date.now() - (o.syncEveryMs ?? 30_000)) return;   // GitHub is asked at most every 30 s per client
@@ -266,6 +291,6 @@ export function createSitePrs(o: { db: DbConfig; secrets: SecretStore; fetchFn?:
     }
   }
 
-  return { connect, disconnect, info, open, merge, openAndMerge, mayMerge, sync };
+  return { connect, disconnect, info, open, merge, openAndMerge, mayMerge, sync, addFile };
 }
 export type SitePrs = ReturnType<typeof createSitePrs>;

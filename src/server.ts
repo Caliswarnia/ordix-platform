@@ -39,6 +39,7 @@ import { createMentions } from './mentions.ts';
 import { createBatch } from './batch.ts';
 import { createClusters } from './clusters.ts';
 import { createInventory } from './inventory.ts';
+import { createIndexNow } from './indexnow.ts';
 import { createWebStats } from './webstats.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
@@ -74,6 +75,8 @@ export interface AppOptions {
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
   socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)
+  indexNowFetch?: typeof fetch;                           // key-file checks and IndexNow sends (tests pass a fake)
+  indexNowSchedule?: boolean;                             // every 5 minutes: send pages of fixes just done (off in tests)
   webFlushMs?: number;                                    // how often web analytics events are written (default 5 s)
   reportsSchedule?: boolean;                              // hourly: scheduled PDF reports that are due (off in tests)
   now?: () => Date;                                       // the clock for reports (tests)
@@ -169,7 +172,12 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { reports.runDue().catch(e => console.error(e)); };
     setTimeout(tick, 15 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web });
+  const indexNow = createIndexNow({ db: o.db, fetchFn: o.indexNowFetch, prs: sitePrs });
+  if (o.indexNowSchedule) {
+    const tick = () => { indexNow.run().catch(e => console.error(e)); };
+    setTimeout(tick, 3 * 60_000).unref(); setInterval(tick, 5 * 60_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, clusters, inventory, web, indexNow });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -304,7 +312,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.X_CLIENT_ID, clientSecret: process.env.X_CLIENT_SECRET } : undefined;
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
-  createAppServer({ db, secrets, stripe, billingSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
+  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

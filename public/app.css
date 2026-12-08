@@ -239,3 +239,4 @@ button.linkish { background: none; border: 0; padding: 0; color: var(--accent); 
 details.cluster { border-bottom: 1px solid var(--line, #e5e7eb); padding: 8px 0; }
 details.cluster summary { cursor: pointer; }
 details.cluster table { margin-top: 8px; }
+#indexnow textarea { flex: 1; min-width: 240px; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 8px 10px; font: inherit; color: var(--ink); resize: vertical; }

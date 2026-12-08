@@ -1288,8 +1288,8 @@
         $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + (d.running ? 'Auditing ' + esc(d.domain) + '…' : d.latest && d.latest.error ? 'The last audit couldn’t read the site' : 'No audit yet') + '</b><span>' +
           (d.running ? 'Ordix reads up to 80 public pages, one a second, and obeys robots.txt. This takes a minute or two.'
             : d.latest && d.latest.error ? esc(d.latest.error) : 'The audit checks titles, descriptions, headings, broken pages, speed, schema, image alt text, internal links, robots.txt and the sitemap, then queues fixes for approval. It also runs weekly on its own.') +
-          '</span>' + runBtn + '</div></div>';
-        wireSite(clientId, d); return;
+          '</span>' + runBtn + '</div></div><div id="indexnow"></div>';
+        wireSite(clientId, d); loadIndexNow(clientId); return;
       }
       var h = d.history[0], prev = d.history[1], site = (d.latest && d.latest.site) || {};
       var tone = h.score >= 85 ? 'p-good' : h.score >= 60 ? 'p-warn' : 'p-bad';
@@ -1341,10 +1341,47 @@
             (acts ? '<div class="row">' + acts + '</div>' : '') + '</div>';
         }).join('') + '</div></div>';
       });
-      $('panel').innerHTML = html;
+      $('panel').innerHTML = html + '<div id="indexnow"></div>';
       prNote = null;
       wireChart();
       wireSite(clientId, d);
+      loadIndexNow(clientId);
+    });
+  }
+  // IndexNow, under Site health: the key, whether the site serves the key file, and pages sent to Bing and the others.
+  function loadIndexNow(clientId) {
+    api('GET', '/api/clients/' + clientId + '/indexnow').then(function (r) {
+      var box = $('indexnow'); if (!box || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { box.innerHTML = ''; return; }
+      var s = d.site, btn = function (a, label, p) { return '<button class="btn btn-s' + (p ? ' btn-p' : '') + '" data-ix="' + a + '">' + label + '</button>'; };
+      var acts = !d.manage ? '' : !s ? btn('enable', 'Turn on', true) : !s.active ? btn('enable', 'Turn back on', true)
+        : (s.verifiedAt ? btn('submit-all', 'Send all audited pages') : btn('verify', 'Check the key file', true) + (d.repo ? ' ' + btn('key-pr', 'Add it with a pull request') : '')) + ' ' + btn('disable', 'Turn off');
+      var html = '<div class="card"><div class="card-h"><h3>IndexNow</h3><div class="row">' + acts + '</div></div><div class="card-b">' +
+        '<p class="small muted">Tells Bing, Yandex, Seznam, Naver and other IndexNow search engines when pages change, so fixes are crawled again within days. Google doesn’t use IndexNow; it re-reads the sitemap.</p>';
+      if (!s) html += '<p class="small">' + (d.manage ? 'Off. Turn it on to get a key for ' + esc(d.domain || 'the site') + '.' : 'Off. Someone who can edit Site health can turn it on.') + '</p>';
+      else if (!s.active) html += '<p class="small">Off: nothing is sent.</p>';
+      else if (!s.verifiedAt) html += '<p class="small"><b>One step left:</b> the site must serve a file named <code>' + esc(s.key) + '.txt</code> at its top folder, containing just the key:</p><pre class="code">' + esc(s.key) + '</pre>' +
+        '<p class="small muted">' + (d.repo ? 'Ordix can add it with a pull request; merge it, then check. ' : 'Upload it to the site’s top folder (WordPress: with an IndexNow or SEO plugin, or by FTP), then check. ') + 'It must open at ' + esc(s.keyUrl) + ' or the www. address.</p>' +
+        (s.checkError ? '<p class="small down">' + esc(s.checkError) + '</p>' : '');
+      else html += '<p class="small">On. Key file found at <a href="' + esc(s.keyUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(s.keyUrl) + '</a>. Pages of fixes are sent within 5 minutes of being done' + (d.waiting ? ' (' + d.waiting + ' waiting now)' : '') + '.</p>' +
+        (d.manage ? '<div class="row"><textarea id="ix-urls" rows="3" placeholder="Page addresses on ' + esc(s.host) + ', one per line" aria-label="Page addresses to send"></textarea> ' + btn('submit', 'Send these') + '</div>' : '');
+      if (d.pings.length) html += '<table><thead><tr><th>When</th><th>Why</th><th>Pages</th><th>Answer</th></tr></thead><tbody>' + d.pings.map(function (p) {
+        return '<tr><td>' + esc(when(p.at)) + '</td><td>' + ({ fix: 'Fixes done', manual: 'Sent by ' + esc(p.by), audit: 'All pages, by ' + esc(p.by) })[p.trigger] + '</td><td>' + p.count +
+          '<div class="small muted">' + p.urls.map(esc).join('<br>') + (p.count > p.urls.length ? '<br>…' : '') + '</div></td><td><span class="pill ' + (p.ok ? 'p-good' : 'p-bad') + '">' + esc(p.message) + '</span></td></tr>'; }).join('') + '</tbody></table>';
+      box.innerHTML = html + '</div></div>';
+      box.querySelectorAll('[data-ix]').forEach(function (b) { b.addEventListener('click', function () {
+        var a = b.dataset.ix, path = a === 'submit-all' || a === 'submit' ? 'submit' : a, body = a === 'submit-all' ? { all: true } : a === 'submit' ? { urls: ($('ix-urls').value || '').split(/\s+/).filter(Boolean) } : {};
+        if (a === 'submit-all' && !confirm('Send every page from the latest audit to IndexNow?')) return;
+        b.disabled = true;
+        api('POST', '/api/clients/' + clientId + '/indexnow/' + path, body).then(function (x) {
+          if (x.status !== 200) toast((x.data || {}).error || 'That didn’t work');
+          else if (a === 'key-pr') toast(x.data.exists ? 'The key file is already in the repository. Check it once it’s live.' : 'Pull request opened. Merge it, then check the key file.');
+          else if (path === 'submit') toast(x.data.ok ? x.data.sent + ' page' + (x.data.sent === 1 ? '' : 's') + ' sent' : x.data.message);
+          else if (a === 'verify') toast(x.data.site && x.data.site.verifiedAt ? 'Key file found' : 'Key file not found yet');
+          loadIndexNow(clientId);
+        });
+      }); });
     });
   }
   function wireSite(clientId, d) {
