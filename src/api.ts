@@ -105,6 +105,7 @@
 //   POST /api/clients/:id/keywords/gap        { domains? } Content Gap vs up to 3 competitors (3 a day)   seo: edit
 //   POST /api/clients/:id/keywords/check      check today's positions now                 seo: edit
 //   POST /api/keywords/:id/pause|resume                                                    seo: edit
+//   POST /api/keywords/:id/ai-mode          { on } also check it in Google AI Mode daily (up to 50)   seo: edit
 //   GET  /api/clients/:id/traffic         traffic estimates: the client, competitors, looked-up domains   competitors: view
 //   POST /api/clients/:id/traffic/compare the client and confirmed competitors (DataForSEO)   competitors: edit
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
@@ -692,6 +693,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };
+    }
+    if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && parts[3] === 'ai-mode') {
+      o.keywords.setAiMode(m, parts[2], (await body(req)).on === true); return { ok: true };
     }
     if (method === 'GET' && parts[1] === 'clusters' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.clusters.get(m, parts[2]);
     if (method === 'GET' && parts[1] === 'batches' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.batch.get(m, parts[2]);

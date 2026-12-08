@@ -44,6 +44,21 @@ export function serpExtras(items: any[], rivals: string[], domain: string): { ri
   const refs = ai.flatMap(a => [...(a.references ?? []), ...(a.items ?? []).flatMap((x: any) => x?.references ?? [])]);
   return { rivals: out, aiOverview: ai.length > 0, aiCited: !!own && refs.some((r: any) => { const d = bare(r?.domain ?? r?.url ?? ''); return d === own || d.endsWith('.' + own); }) };
 }
+/** Google AI Mode answer: is the site cited, which rivals are, and the top cited domains (in order, up to 10). */
+export function aiModeCitations(items: any[], rivals: string[], domain: string): { cited: boolean; rivals: Record<string, boolean>; sources: string[] } {
+  const refs: any[] = [];
+  const walk = (x: any, depth: number) => {
+    if (!x || typeof x !== 'object' || depth > 4) return;
+    for (const r of x.references ?? []) refs.push(r);
+    for (const c of x.items ?? []) walk(c, depth + 1);
+  };
+  for (const i of items) walk(i, 0);
+  const doms = refs.map(r => bare(String(r?.domain || r?.url || ''))).filter(Boolean);
+  const has = (d: string) => { const b = bare(d); return !!b && doms.some(x => x === b || x.endsWith('.' + b)); };
+  const out: Record<string, boolean> = {};
+  for (const r of rivals.slice(0, 5)) out[bare(r)] = has(r);
+  return { cited: has(domain), rivals: out, sources: [...new Set(doms)].slice(0, 10) };
+}
 /** Estimated share of clicks: volume-weighted click-through by position (top 20), per domain, 0-100. */
 const CTR = [0, 0.28, 0.15, 0.11, 0.08, 0.07, 0.05, 0.04, 0.03, 0.025, 0.02];
 export const ctrAt = (p: number | null | undefined) => !p ? 0 : p <= 10 ? CTR[p] : p <= 20 ? 0.01 : 0;
@@ -190,7 +205,7 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
   const checking = new Set<string>();
   async function checkClient(clientId: string, actor: string): Promise<{ checked: number; cost: number | null }> {
     if (checking.has(clientId)) throw new AuthError(409, 'Already checking');
-    const todo = q<{ id: string; keyword: string; location: string; device: string }[]>(`SELECT coalesce(json_agg(json_build_object('id', t.id, 'keyword', t.keyword, 'location', t.location, 'device', t.device)), '[]')
+    const todo = q<{ id: string; keyword: string; location: string; device: string; aiMode: boolean }[]>(`SELECT coalesce(json_agg(json_build_object('id', t.id, 'keyword', t.keyword, 'location', t.location, 'device', t.device, 'aiMode', t.ai_mode)), '[]')
       FROM tracked_keywords t WHERE t.client_id = :'c'::uuid AND t.active AND NOT EXISTS (SELECT 1 FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on = current_date);`, { c: clientId });
     if (!todo.length) return { checked: 0, cost: 0 };
     const rivals = q<string[]>(`SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM (SELECT domain, created_at FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed' ORDER BY created_at LIMIT 5) x;`, { c: clientId });
@@ -203,15 +218,34 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
           const r = await dataForSeo(f, cred, 'POST', '/serp/google/organic/live/advanced', { keyword: t.keyword, location_name: t.location, language_code: 'en', device: t.device, depth: 100 });
           spend(r.cost);
           const items = r.result?.items ?? [], hit = findRank(items, domain), x = serpExtras(items, rivals, domain);
-          q(`INSERT INTO keyword_ranks (tracked_id, checked_on, position, url, features, rivals, ai_overview, ai_cited, top10)
-             VALUES (:'t'::uuid, current_date, nullif(:'p', '')::int, nullif(:'u', ''), :'f'::text[], :'rv'::jsonb, :'ao'::boolean, :'ac'::boolean, ARRAY(SELECT jsonb_array_elements_text(:'tp'::jsonb)))
+          // AI Mode (opted-in keywords only): a failure there doesn't lose the day's rank.
+          let am: ReturnType<typeof aiModeCitations> | null = null;
+          if (t.aiMode) {
+            try {
+              const a = await dataForSeo(f, cred, 'POST', '/serp/google/ai_mode/live/advanced', { keyword: t.keyword, location_name: t.location, language_code: 'en', device: t.device });
+              spend(a.cost);
+              am = aiModeCitations(a.result?.items ?? [], rivals, domain);
+            } catch (e) { if (!(e instanceof AuthError)) throw e; }
+          }
+          q(`INSERT INTO keyword_ranks (tracked_id, checked_on, position, url, features, rivals, ai_overview, ai_cited, top10, ai_mode_cited, ai_mode_rivals, ai_mode_sources)
+             VALUES (:'t'::uuid, current_date, nullif(:'p', '')::int, nullif(:'u', ''), :'f'::text[], :'rv'::jsonb, :'ao'::boolean, :'ac'::boolean, ARRAY(SELECT jsonb_array_elements_text(:'tp'::jsonb)),
+               nullif(:'mc', '')::boolean, nullif(:'mr', '')::jsonb, CASE WHEN :'ms' = '' THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(nullif(:'ms', '')::jsonb)) END)
              ON CONFLICT DO NOTHING; SELECT 'null'::json;`, { t: t.id, p: hit.position === null ? '' : String(hit.position), u: hit.url ?? '', f: `{${hit.features.join(',')}}`,
-             rv: JSON.stringify(x.rivals), ao: String(x.aiOverview), ac: String(x.aiCited), tp: JSON.stringify(topPages(items)) });
+             rv: JSON.stringify(x.rivals), ao: String(x.aiOverview), ac: String(x.aiCited), tp: JSON.stringify(topPages(items)),
+             mc: am ? String(am.cited) : '', mr: am ? JSON.stringify(am.rivals) : '', ms: am ? JSON.stringify(am.sources) : '' });
           checked++;
         }));
         return { checked };
       });
     } finally { checking.delete(clientId); }
+  }
+  /** Turns Google AI Mode checking on or off for one tracked keyword (up to 50 a client). */
+  function setAiMode(m: Member, id: string, on: boolean) {
+    const c = as<string | null>(m, `SELECT to_json(client_id) FROM tracked_keywords WHERE id = :'i'::uuid;`, { i: id });
+    if (!c) throw new AuthError(404, 'Not found');
+    need(m, c, 'edit');
+    try { as(m, `UPDATE tracked_keywords SET ai_mode = :'a'::boolean WHERE id = :'i'::uuid; SELECT 'null'::json;`, { i: id, a: String(on) }); }
+    catch { throw new AuthError(400, 'A client can check up to 50 keywords in AI Mode. Turn some off first.'); }
   }
   async function checkNow(m: Member, clientId: string) { need(m, clientId, 'edit'); return checkClient(clientId, m.email); }
   /** The daily job: clients with keywords not checked today, whose agency has DataForSEO and may act (billing). */
@@ -238,6 +272,7 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
       'spentThisMonth', (SELECT coalesce(sum(cost_usd), 0) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind IN ('keyword_ideas', 'ranked_keywords', 'rank_check', 'content_gap') AND pulled_at > date_trunc('month', now())),
       'tracked', (SELECT coalesce(json_agg(x ORDER BY x.active DESC, x.position NULLS LAST, x.keyword), '[]') FROM (
         SELECT t.id, t.keyword, t.location, t.device, t.volume, t.difficulty, t.cpc, t.active, l.position, l.url, l.features, l.checked_on AS "checkedOn", l.rivals, l.ai_overview AS "aiOverview", l.ai_cited AS "aiCited",
+          t.ai_mode AS "aiMode", l.ai_mode_cited AS "aiModeCited", l.ai_mode_rivals AS "aiModeRivals", l.ai_mode_sources AS "aiModeSources",
           (SELECT r.position FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on <= current_date - 7 ORDER BY r.checked_on DESC LIMIT 1) AS "weekAgo",
           (SELECT min(r.position) FROM keyword_ranks r WHERE r.tracked_id = t.id) AS best,
           (SELECT coalesce(json_agg(h.position ORDER BY h.checked_on), '[]') FROM (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id ORDER BY r.checked_on DESC LIMIT 30) h) AS history
@@ -245,12 +280,17 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
         WHERE t.client_id = :'c'::uuid) x));`, { c: clientId });
     const live = (d.tracked as { active: boolean; position: number | null; volume: number | null; rivals: Record<string, number | null> | null; aiOverview: boolean | null; aiCited: boolean | null }[]).filter(t => t.active);
     const checked = live.filter(t => t.aiOverview !== null && t.aiOverview !== undefined);
+    const am = (live as unknown as { aiModeCited: boolean | null; aiModeRivals: Record<string, boolean> | null; aiModeSources: string[] | null }[]).filter(t => t.aiModeCited !== null && t.aiModeCited !== undefined);
+    const tally = (list: string[]) => { const n = new Map<string, number>(); for (const x of list) n.set(x, (n.get(x) ?? 0) + 1); return [...n].map(([domain, count]) => ({ domain, count })).sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain)); };
+    const aiMode = { checked: am.length, cited: am.filter(t => t.aiModeCited).length,
+      rivals: tally(am.flatMap(t => Object.entries(t.aiModeRivals ?? {}).filter(([, v]) => v).map(([k]) => k))),
+      sources: tally(am.flatMap(t => t.aiModeSources ?? [])).slice(0, 10) };
     return { ...d, spentThisMonth: Number(d.spentThisMonth), shareOfVoice: d.domain ? shareOfVoice(live, d.domain) : [],
-      ai: { checked: checked.length, overviews: checked.filter(t => t.aiOverview).length, cited: checked.filter(t => t.aiCited).length },
+      ai: { checked: checked.length, overviews: checked.filter(t => t.aiOverview).length, cited: checked.filter(t => t.aiCited).length }, aiMode,
       summary: { tracked: live.length, top3: live.filter(t => t.position && t.position <= 3).length,
       top10: live.filter(t => t.position && t.position <= 10).length, top100: live.filter(t => t.position).length } };
   }
 
-  return { research, ranking, gap, track, setActive, checkNow, runDue, overview };
+  return { research, ranking, gap, track, setActive, setAiMode, checkNow, runDue, overview };
 }
 export type Keywords = ReturnType<typeof createKeywords>;

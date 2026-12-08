@@ -12,7 +12,7 @@ import { createAppServer } from '../src/server.ts';
 import { LocalEncryptedStore } from '../src/secrets.ts';
 import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
-import { createKeywords, findRank, cleanLocation, cleanKeyword, serpExtras, shareOfVoice, ctrAt } from '../src/keywords.ts';
+import { createKeywords, findRank, cleanLocation, cleanKeyword, serpExtras, shareOfVoice, ctrAt, aiModeCitations } from '../src/keywords.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -45,6 +45,11 @@ const fake = (async (url: string | URL | Request, init?: RequestInit) => {
     if (task.keyword === 'ai test') items.push({ type: 'ai_overview', items: [{ references: [{ domain: 'blog.echelon.example', url: 'https://blog.echelon.example/x' }] }] });
     for (let i = 1; i <= 20; i++) items.push({ type: 'organic', rank_group: i, domain: i === pos ? 'www.echelon.example' : `other${i}.example`, url: i === pos ? 'https://www.echelon.example/phoenix' : `https://other${i}.example/` });
     return json(200, ok(0.002, { keyword: task.keyword, items }));
+  }
+  if (p === '/serp/google/ai_mode/live/advanced') {
+    if (task.keyword === 'ai mode broken') return json(200, { status_code: 20000, cost: 0, tasks: [{ status_code: 40501, status_message: 'Invalid Field', cost: 0, result: null }] });
+    return json(200, ok(0.004, { keyword: task.keyword, items: [{ type: 'ai_overview', markdown: 'answer', references: [{ domain: 'other1.example', url: 'https://other1.example/a' }, { domain: 'wiki.example' }],
+      items: [{ type: 'ai_overview_element', references: [{ url: 'https://www.echelon.example/phoenix' }, { domain: 'wiki.example' }] }] }] }));
   }
   if (p === '/dataforseo_labs/google/domain_intersection/live') {
     const rows: Record<string, [string, number, number][]> = { 'rival.example': [['temp agency phoenix', 1900, 3], ['day labor phoenix', 880, 7]], 'other.example': [['temp agency phoenix', 1900, 9], ['forklift jobs', 4400, 15]] };
@@ -223,4 +228,34 @@ test('rank checks keep competitors’ positions and AI Overviews; Share of Voice
   assert.deepEqual([t.rivals, t.aiOverview, t.aiCited], [{ 'other1.example': 1 }, true, true]);
   assert.deepEqual(o.ai, { checked: 1, overviews: 1, cited: 1 });
   assert.deepEqual(o.shareOfVoice, [{ domain: 'other1.example', client: false, share: 28 }, { domain: 'echelon.example', client: true, share: 11 }]);
+});
+
+test('Google AI Mode: per keyword opt-in, cited or not with competitors and sources, 50 a client, SEO edit', async () => {
+  assert.deepEqual(aiModeCitations([{ type: 'ai_overview', references: [{ domain: 'blog.echelon.example' }, { url: 'https://rival.example/x' }, { domain: 'rival.example' }] }], ['rival.example', 'gone.example'], 'echelon.example'),
+    { cited: true, rivals: { 'rival.example': true, 'gone.example': false }, sources: ['blog.echelon.example', 'rival.example'] });
+  assert.deepEqual(aiModeCitations([], [], 'echelon.example'), { cited: false, rivals: {}, sources: [] });
+  position = { 'ai mode test': 5, 'ai mode broken': 7, 'no ai mode': 9 };
+  await seo('POST', `/api/clients/${echelon}/keywords/track`, { keywords: ['ai mode test', 'ai mode broken', 'no ai mode'] });
+  const ids = Object.fromEntries((await am('GET', `/api/clients/${echelon}/keywords`)).data.tracked.map((x: any) => [x.keyword, x.id]));
+  assert.equal((await am('POST', `/api/keywords/${ids['ai mode test']}/ai-mode`, { on: true })).status, 403);
+  for (const k of ['ai mode test', 'ai mode broken']) assert.equal((await seo('POST', `/api/keywords/${ids[k]}/ai-mode`, { on: true })).status, 200);
+  const before = calls.length;
+  const c = await seo('POST', `/api/clients/${echelon}/keywords/check`);
+  assert.equal(c.status, 200, JSON.stringify(c.data)); assert.equal(c.data.checked, 3, 'a failed AI Mode check keeps the rank');
+  const aiCalls = calls.slice(before).filter(x => x.path === '/serp/google/ai_mode/live/advanced');
+  assert.deepEqual(aiCalls.map(x => x.task.keyword).sort(), ['ai mode broken', 'ai mode test'], 'only opted-in keywords');
+  assert.equal(c.data.cost, 0.002 * 3 + 0.004);
+  const o = (await am('GET', `/api/clients/${echelon}/keywords`)).data;
+  const t = Object.fromEntries(o.tracked.map((x: any) => [x.keyword, x]));
+  assert.deepEqual([t['ai mode test'].aiMode, t['ai mode test'].aiModeCited, t['ai mode test'].aiModeRivals, t['ai mode test'].aiModeSources],
+    [true, true, { 'other1.example': true }, ['other1.example', 'wiki.example', 'echelon.example']]);
+  assert.equal(t['ai mode test'].position, 5);
+  assert.deepEqual([t['ai mode broken'].aiModeCited, t['ai mode broken'].position], [null, 7]);
+  assert.deepEqual([t['no ai mode'].aiMode, t['no ai mode'].aiModeCited], [false, null]);
+  assert.deepEqual(o.aiMode, { checked: 1, cited: 1, rivals: [{ domain: 'other1.example', count: 1 }],
+    sources: [{ domain: 'echelon.example', count: 1 }, { domain: 'other1.example', count: 1 }, { domain: 'wiki.example', count: 1 }] });
+  assert.equal((await seo('POST', `/api/keywords/${ids['ai mode broken']}/ai-mode`, { on: false })).status, 200);
+  psql(cfg, `UPDATE tracked_keywords SET ai_mode = true WHERE id IN (SELECT id FROM tracked_keywords WHERE client_id = '${echelon}' AND NOT ai_mode AND id <> '${ids['no ai mode']}' LIMIT 49);`);
+  const r = await seo('POST', `/api/keywords/${ids['no ai mode']}/ai-mode`, { on: true });
+  assert.equal(r.status, 400); assert.match(r.data.error, /up to 50/);
 });

@@ -1101,12 +1101,14 @@
       if (note) html += '<p class="muted small">' + esc(note) + '</p>';
       // Tracked keywords
       var tr = d.tracked;
-      html += tr.length ? table('Rank tracking (Google top 100, checked daily)', ['Keyword', 'Position', '7 days', 'Best', 'Volume', 'Difficulty', 'Page', ''], tr.map(function (t) {
+      html += tr.length ? table('Rank tracking (Google top 100, checked daily)', ['Keyword', 'Position', '7 days', 'Best', 'Volume', 'Difficulty', 'Page', 'AI Mode', ''], tr.map(function (t) {
         var ch = t.position && t.weekAgo ? t.weekAgo - t.position : null;
         return [esc(t.keyword) + '<div class="muted small">' + esc(t.location) + ' · ' + esc(t.device) + (t.active ? '' : ' · paused') + '</div>',
           t.checkedOn ? (t.position ? '<b>' + t.position + '</b>' : '<span class="muted">100+</span>') : '<span class="muted">Not checked yet</span>',
           ch == null ? '\u2014' : '<span class="' + (ch > 0 ? 'up' : ch < 0 ? 'down' : '') + '">' + (ch > 0 ? '\u25B2' + ch : ch < 0 ? '\u25BC' + (-ch) : '0') + '</span>',
           t.best || '\u2014', n(t.volume), kd(t.difficulty), t.url ? '<a class="small" href="' + esc(t.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 50)) + '</a>' : '',
+          (t.aiMode ? (t.aiModeCited === true ? '<span class="pill p-good">Cited</span>' : t.aiModeCited === false ? '<span class="pill p-warn">Not cited</span>' : '<span class="muted small">Next check</span>') : '<span class="muted small">Off</span>') +
+            (edit ? ' <button class="btn btn-s" data-kwai="' + t.id + '" data-on="' + (t.aiMode ? '' : '1') + '">' + (t.aiMode ? 'Stop' : 'Check') + '</button>' : ''),
           d.edit ? '<button class="btn btn-s" data-kw="' + t.id + '" data-act="' + (t.active ? 'pause' : 'resume') + '">' + (t.active ? 'Pause' : 'Resume') + '</button>' : ''];
       })) : '<div class="card"><div class="empty"><b>No tracked keywords yet</b><span>Research keywords below and track the ones that matter, or add them by hand.</span></div></div>';
       if (edit) html += '<div class="card"><div class="card-h"><h3>Track keywords</h3>' + (tr.length ? '<button class="btn btn-s" id="kw-check">Check positions now</button>' : '') + '</div><form id="kw-add" class="card-b" novalidate><div class="form-grid">' +
@@ -1119,6 +1121,12 @@
         (d.ai.checked ? ' · AI Overview on ' + d.ai.overviews + ' of ' + d.ai.checked + ' keywords, citing the site on ' + d.ai.cited : '') + '</span></div><div class="card-b"><ul class="checks">' +
         d.shareOfVoice.map(function (v) { var w = Math.max(1, Math.round(v.share * 2)); return '<li><svg class="spark wide" viewBox="0 0 200 10" aria-hidden="true"><rect x="0" y="0" width="' + w + '" height="10"></rect></svg> <b>' + v.share + '%</b> ' + (v.client ? '<b>' + esc(v.domain) + '</b>' : esc(v.domain)) + '</li>'; }).join('') +
         '</ul>' + (d.competitors.length ? '' : '<p class="small muted">Confirm competitors in the Competitors tab to compare with them.</p>') + '</div></div>';
+      // Google AI Mode (opted-in keywords, checked with the daily rank check)
+      var am = d.aiMode;
+      if (am && am.checked) html += '<div class="card"><div class="card-h"><h3>Google AI Mode</h3><span class="small muted">Latest check of ' + am.checked + ' keyword' + (am.checked === 1 ? '' : 's') + ' · the site is cited on ' + am.cited + '</span></div><div class="card-b">' +
+        (am.rivals.length ? '<p class="small">Competitors cited: ' + am.rivals.map(function (r) { return esc(r.domain) + ' (' + r.count + ')'; }).join(', ') + '</p>' : '') +
+        (am.sources.length ? '<p class="small muted">Most cited sources: ' + am.sources.map(function (r) { return esc(r.domain) + ' (' + r.count + ')'; }).join(', ') + '</p>' : '') + '</div></div>';
+      else if (tr.length && edit) html += '<p class="small muted">Turn on AI Mode for a tracked keyword to see whether Google AI Mode cites the site (one extra results page per keyword a day, about $0.004).</p>';
       // Content Gap
       var gp = d.gap && d.gap.result;
       if (edit) html += '<div class="card"><div class="card-h"><h3>Content Gap</h3><span class="small muted">Keywords competitors rank for and this site doesn\u2019t</span></div><form id="kw-gap" class="card-b row" novalidate>' +
@@ -1156,6 +1164,7 @@
       loadVolatility(clientId);
       var done = function (x, msg) { if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); loadKeywords(msg); };
       var busy = function (b) { if (b) { b.disabled = true; b.textContent = 'Working\u2026'; } };
+      root.querySelectorAll('[data-kwai]').forEach(function (b) { b.addEventListener('click', function () { busy(b); api('POST', '/api/keywords/' + b.dataset.kwai + '/ai-mode', { on: !!b.dataset.on }).then(function (x) { done(x, b.dataset.on ? 'AI Mode turns on with the next daily check.' : ''); }); }); });
       root.querySelectorAll('[data-kw]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/keywords/' + b.dataset.kw + '/' + b.dataset.act, {}).then(function (x) { done(x); }); }); });
       if ($('kw-add')) $('kw-add').addEventListener('submit', function (e) {
         e.preventDefault();
