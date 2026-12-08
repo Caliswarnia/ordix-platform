@@ -123,8 +123,11 @@ test('ad keywords and the backlink gap need a confirmed competitor; ad library l
   assert.deepEqual(one, { domain: 'rival-one.example', total: 35, keywords: [{ keyword: 'staffing agency columbus', volume: 1300, cpc: 14.24, position: 1 }] });
   assert.equal(calls.filter(c => c.path.includes('ranked_keywords')).every(c => c.task.item_types[0] === 'paid' && c.task.item_types.length === 1), true);
   const ov = (await seo('GET', `/api/clients/${echelon}/market`)).data;
-  assert.deepEqual(ov.ads.find((a: { domain: string }) => a.domain === 'rival-two.example'), { domain: 'rival-two.example', ...adLibraryLinks('rival-two.example') });
-  assert.match(adLibraryLinks('rival-two.example').meta, /^https:\/\/www\.facebook\.com\/ads\/library\/\?.*q=rival-two\.example/);
+  const two = ov.ads.find((a: { domain: string }) => a.domain === 'rival-two.example');
+  assert.deepEqual(two, { domain: 'rival-two.example', name: two.name, ...adLibraryLinks('rival-two.example', two.name) });
+  assert.match(adLibraryLinks('stromengineering.com', 'Strom Engineering').meta, /^https:\/\/www\.facebook\.com\/ads\/library\/\?.*q=Strom%20Engineering$/);
+  assert.match(adLibraryLinks('stromengineering.com').meta, /q=stromengineering$/, 'no name: the domain without its ending');
+  assert.equal(adLibraryLinks('stromengineering.com', 'Strom').google, 'https://adstransparency.google.com/?region=US&domain=stromengineering.com');
 });
 
 test('the backlink gap goes to Backlinks graded; links the client already has are not opportunities', async () => {

@@ -478,7 +478,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       // Competitors
       if (parts[3] === 'competitors' && parts.length === 4) {
         if (method === 'GET') return o.ai.competitors(m, clientId);
-        if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
+        if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true, analysis: o.competitors.startForNew(m, clientId).analysis }; }
       }
       if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
       if (parts[3] === 'infra') {
@@ -617,7 +617,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'competitors' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req); const st = str(b, 'status');
       if (st !== 'confirmed' && st !== 'rejected') throw new AuthError(400, 'Choose confirmed or rejected');
-      o.ai.decideCompetitor(m, parts[2], st); return { ok: true };
+      o.ai.decideCompetitor(m, parts[2], st);
+      const cid = st === 'confirmed' ? query<string | null>(o.db, `SELECT to_json(client_id) FROM client_competitors WHERE id = :'i'::uuid;`, { i: parts[2] }) : null;
+      return { ok: true, analysis: cid ? o.competitors.startForNew(m, cid).analysis : 'none' };
     }
     if (method === 'POST' && parts[1] === 'changes' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req); const st = str(b, 'status');

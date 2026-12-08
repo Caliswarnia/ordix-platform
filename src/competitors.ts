@@ -80,7 +80,7 @@ export async function recordCrawl(db: DbConfig, opts: CrawlOptions | undefined,
   }
 }
 
-export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
+export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions; autoAnalyze?: boolean }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const need = (m: Member, clientId: string, lvl: string) => {
@@ -127,9 +127,23 @@ export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
     if (!ready.rivals) throw new AuthError(400, 'Confirm at least one competitor first');
     if (q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM site_crawls WHERE client_id = :'c'::uuid AND started_at > now() - interval '6 hours'));`, { c: clientId }))
       throw new AuthError(429, 'Analyzed in the last 6 hours. Try again later.');
+    return { started: true, done: launch(clientId, m.email) };
+  }
+  const launch = (clientId: string, actor: string) => {
     running.add(clientId);
-    const done = analyze(clientId, m.email).catch(e => { if (!(e instanceof AuthError)) throw e; return 0; }).finally(() => running.delete(clientId));
-    return { started: true, done };
+    return analyze(clientId, actor).catch(e => { if (!(e instanceof AuthError)) console.error(e); return 0; }).finally(() => running.delete(clientId));
+  };
+
+  /** After a competitor is added or confirmed: compare sites at once when a confirmed competitor has never been
+   *  crawled for this client (the 6-hour limit is for re-running "Analyze now", not for new competitors). */
+  function startForNew(m: Member, clientId: string): { analysis: 'started' | 'running' | 'none'; done?: Promise<number> } {
+    if (!o.autoAnalyze) return { analysis: 'none' };
+    if (running.has(clientId)) return { analysis: 'running' };
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('competitors', 'edit'));`, { c: clientId });
+    const fresh = ok && q<boolean>(`SELECT to_json((SELECT domain IS NOT NULL FROM clients WHERE id = :'c'::uuid) AND EXISTS (SELECT 1 FROM client_competitors k WHERE k.client_id = :'c'::uuid
+        AND k.status = 'confirmed' AND NOT EXISTS (SELECT 1 FROM site_crawls s WHERE s.client_id = k.client_id AND s.role = 'competitor' AND s.domain = k.domain)));`, { c: clientId });
+    if (!fresh) return { analysis: 'none' };
+    return { analysis: 'started', done: launch(clientId, m.email) };
   }
 
   function overview(m: Member, clientId: string) {
@@ -163,6 +177,6 @@ export function createCompetitors(o: { db: DbConfig; crawl?: CrawlOptions }) {
     if (!changed) throw new AuthError(409, status === 'done' ? 'A change has to be approved before it’s marked done' : 'That change can’t move to that state');
   }
 
-  return { start, overview, decide, analyze };
+  return { start, startForNew, overview, decide, analyze };
 }
 export type Competitors = ReturnType<typeof createCompetitors>;

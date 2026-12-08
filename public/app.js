@@ -1913,7 +1913,10 @@
       loadMarket(clientId);
       loadTraffic(clientId);
       loadAnalysis(clientId, list.some(function (c) { return c.status === 'confirmed'; }));
-      var after = function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work'); loadCompetitors(); };
+      var after = function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work');
+        if (r.data && r.data.analysis === 'started') toast('Added. Comparing their site now (about a minute). Traffic and the backlink gap come from the buttons under Market data.');
+        else if (r.data && r.data.analysis === 'running') toast('Added. A comparison is already running; run Analyze now afterwards to include this one.');
+        loadCompetitors(); };
       root.querySelectorAll('[data-cc]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/competitors/' + b.dataset.cc, { status: b.dataset.st }).then(after); }); });
       if ($('ccf')) $('ccf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/competitors', { name: $('cc-n').value, domain: $('cc-d').value }).then(after); });
     });
@@ -1983,8 +1986,8 @@
         '<div class="tw"><table><thead><tr><th>Site</th><th class="num">Authority (of 1000)</th><th class="num">Linking sites</th><th class="num">Backlinks</th></tr></thead><tbody>' +
         p.backlinks.result.sites.map(function (x) { return '<tr><td>' + esc(x.domain) + (x.role === 'client' ? ' <span class="pill p-info">client</span>' : '') + '</td><td class="num">' + num(x.rank) + '</td><td class="num">' + num(x.referringDomains) + '</td><td class="num">' + num(x.backlinks) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted">' + num(p.backlinks.result.gap) + ' sites link to competitors but not to the client; they’re in the Backlinks tab as graded opportunities.</p></div>';
-      if (d.ads.length) html += '<div class="card-b"><b class="small">Their ads</b><p class="small muted">Live ads in the public ad libraries (opens Meta and Google):</p><ul class="small">' + d.ads.map(function (a) {
-        return '<li>' + esc(a.domain) + ': <a href="' + esc(a.meta) + '" target="_blank" rel="noopener">Facebook and Instagram ads</a> · <a href="' + esc(a.google) + '" target="_blank" rel="noopener">Google ads</a></li>'; }).join('') + '</ul></div>';
+      if (d.ads.length) html += '<div class="card-b"><b class="small">Their ads</b><p class="small muted">Live ads in the public ad libraries (opens Meta and Google). Meta’s library is searched by company name; if the brand advertises under another name, search that there.</p><ul class="small">' + d.ads.map(function (a) {
+        return '<li>' + esc(a.name ? a.name + ' (' + a.domain + ')' : a.domain) + ': <a href="' + esc(a.meta) + '" target="_blank" rel="noopener">Facebook and Instagram ads</a> · <a href="' + esc(a.google) + '" target="_blank" rel="noopener">Google ads</a></li>'; }).join('') + '</ul></div>';
       box.innerHTML = html + '</div>';
       if ($('dfs-f')) $('dfs-f').addEventListener('submit', function (e) {
         e.preventDefault(); $('dfs-err').textContent = 'Checking with DataForSEO…';

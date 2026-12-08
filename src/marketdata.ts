@@ -20,9 +20,12 @@ const MAX_RIVALS = 5;
 export const bare = (d: string) => String(d ?? '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '');
 const BIG = /(^|\.)(wikipedia\.org|youtube\.com|amazon\.com|facebook\.com|linkedin\.com|indeed\.com|glassdoor\.com|reddit\.com|yelp\.com|google\.com|ziprecruiter\.com|x\.com|instagram\.com)$/;
 
-export function adLibraryLinks(domain: string) {
+/** Public ad library links. Meta's Ad Library searches ad text and advertiser names, not web addresses, so it's searched
+ *  by the company name (falling back to the domain without its ending); Google's transparency center takes the domain. */
+export function adLibraryLinks(domain: string, name?: string | null) {
+  const who = (name ?? '').trim() || domain.replace(/\.[a-z.]+$/i, '');
   return {
-    meta: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&search_type=keyword_unordered&q=${encodeURIComponent(domain)}`,
+    meta: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&search_type=keyword_unordered&q=${encodeURIComponent(who)}`,
     google: `https://adstransparency.google.com/?region=US&domain=${encodeURIComponent(domain)}`,
   };
 }
@@ -188,15 +191,16 @@ export function createMarketData(o: { db: DbConfig; secrets: SecretStore; backli
 
   function overview(m: Member, clientId: string) {
     need(m, clientId, 'competitors', 'view');
-    const d = as<{ edit: boolean; owner: boolean; login: string | null; pulls: Record<string, unknown>; rivals: string[] }>(m, `SELECT json_build_object(
+    const d = as<{ edit: boolean; owner: boolean; login: string | null; pulls: Record<string, unknown>; rivals: string[]; names: Record<string, string> }>(m, `SELECT json_build_object(
       'edit', current_can('competitors', 'edit'), 'owner', coalesce((current_membership()).is_owner, false),
       'login', (SELECT k.model FROM agency_api_keys k WHERE k.agency_id = current_agency_id() AND k.provider = 'dataforseo'),
       'pulls', (SELECT coalesce(json_object_agg(kind, json_build_object('at', pulled_at, 'by', pulled_by, 'cost', cost_usd, 'result', result, 'error', error)), '{}')
                 FROM (SELECT DISTINCT ON (kind) * FROM market_data_pulls WHERE client_id = :'c'::uuid ORDER BY kind, pulled_at DESC) p),
-      'rivals', (SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed'));`, { c: clientId });
+      'rivals', (SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed'),
+      'names', (SELECT coalesce(json_object_agg(domain, name), '{}') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed'));`, { c: clientId });
     const connected = q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM clients c JOIN agency_api_keys k ON k.agency_id = c.agency_id AND k.provider = 'dataforseo' WHERE c.id = :'c'::uuid));`, { c: clientId });
     const spent = q<number>(`SELECT to_json(coalesce(sum(cost_usd), 0)) FROM market_data_pulls WHERE client_id = :'c'::uuid AND pulled_at > date_trunc('month', now());`, { c: clientId });
-    return { ...d, connected, spentThisMonth: Number(spent), ads: d.rivals.map(domain => ({ domain, ...adLibraryLinks(domain) })) };
+    return { ...d, connected, spentThisMonth: Number(spent), ads: d.rivals.map(domain => ({ domain, name: d.names[domain] ?? null, ...adLibraryLinks(domain, d.names[domain]) })) };
   }
 
   return { saveKey, discover, adKeywords, backlinkGap, overview };

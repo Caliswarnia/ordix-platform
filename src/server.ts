@@ -78,6 +78,7 @@ export interface AppOptions {
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)
   indexNowFetch?: typeof fetch;                           // key-file checks and IndexNow sends (tests pass a fake)
   indexNowSchedule?: boolean;                             // every 5 minutes: send pages of fixes just done (off in tests)
+  autoAnalyze?: boolean;                                  // compare sites as soon as a new competitor is added (off in tests)
   webFlushMs?: number;                                    // how often web analytics events are written (default 5 s)
   reportsSchedule?: boolean;                              // hourly: scheduled PDF reports that are due (off in tests)
   now?: () => Date;                                       // the clock for reports (tests)
@@ -112,7 +113,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { ai.runDue().then(() => ai.runDaily()).catch(() => {}); };
     setTimeout(tick, 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const competitors = createCompetitors({ db: o.db, crawl: o.crawl });
+  const competitors = createCompetitors({ db: o.db, crawl: o.crawl, autoAnalyze: o.autoAnalyze });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
@@ -315,7 +316,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.X_CLIENT_ID, clientSecret: process.env.X_CLIENT_SECRET } : undefined;
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
-  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
+  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

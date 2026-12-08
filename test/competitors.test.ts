@@ -56,7 +56,7 @@ before(async () => {
   createAgency(cfg, { name: 'Brightline Digital', slug: 'brightline', ownerEmail: 'dana@brightline.example', ownerName: 'Dana Ortiz' }, 't');
   createAgency(cfg, { name: 'Copperline Marketing', slug: 'copperline', ownerEmail: 'kim@copperline.example', ownerName: 'Kim Lee' }, 't');
   server = createAppServer({ db: cfg, secrets: new LocalEncryptedStore(join(mkdtempSync(join(tmpdir(), 'ordix-')), 's.json'), 'e'.repeat(64)),
-    crawl: { fetchFn: fakeFetch as any, delayMs: 0, checkHost: async () => true } });
+    crawl: { fetchFn: fakeFetch as any, delayMs: 0, checkHost: async () => true }, autoAnalyze: true });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   owner = await onboard('dana@brightline.example');
@@ -98,8 +98,16 @@ test('proposals: topics two rivals cover, schema most use, and the client’s ow
 
 test('analysis runs in the background, obeys robots.txt and queues proposals; approval rules hold', async () => {
   assert.equal((await owner('POST', `/api/clients/${echelon}/competitors/analyze`, {})).status, 400, 'needs a confirmed competitor');
-  for (const d of ['rival-one.example', 'rival-two.example', 'rival-three.example']) await owner('POST', `/api/clients/${echelon}/competitors`, { name: d, domain: d });
-  assert.equal((await owner('POST', `/api/clients/${echelon}/competitors/analyze`, {})).status, 200);
+  // Adding the first competitor starts the comparison at once; the next ones arrive while it runs.
+  const added = [];
+  for (const d of ['rival-one.example', 'rival-two.example', 'rival-three.example']) added.push((await owner('POST', `/api/clients/${echelon}/competitors`, { name: d, domain: d })).data.analysis);
+  assert.equal(added[0], 'started');
+  assert.ok(added.slice(1).every(a => a === 'started' || a === 'running'), JSON.stringify(added));
+  for (let i = 0; i < 50 && (await owner('GET', `/api/clients/${echelon}/competitors/analysis`)).data.running; i++) await new Promise(r => setTimeout(r, 100));
+  if (added.slice(1).includes('running')) {        // the ones added mid-run weren't crawled: "Analyze now" picks them up
+    psql(cfg, `UPDATE site_crawls SET started_at = now() - interval '7 hours';`);
+    assert.equal((await owner('POST', `/api/clients/${echelon}/competitors/analyze`, {})).status, 200);
+  }
   let d: any;
   for (let i = 0; i < 50; i++) { d = (await owner('GET', `/api/clients/${echelon}/competitors/analysis`)).data; if (!d.running) break; await new Promise(r => setTimeout(r, 100)); }
   assert.equal(d.running, false);
