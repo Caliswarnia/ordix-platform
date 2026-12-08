@@ -538,6 +538,22 @@
         '<div class="field"><label for="kw-loc">Location</label><input id="kw-loc" value="United States" placeholder="Phoenix,Arizona,United States"></div>' +
         '<div class="field"><label for="kw-dev">Device</label><select id="kw-dev"><option value="desktop">Desktop</option><option value="mobile">Mobile</option></select></div></div>' +
         '<button class="btn btn-p">Track</button></form></div>';
+      // Share of Voice and AI Overviews (from the daily rank checks)
+      if (d.shareOfVoice.length) html += '<div class="card"><div class="card-h"><h3>Share of Voice</h3><span class="small muted">Estimated share of clicks across tracked keywords, by volume and position' +
+        (d.ai.checked ? ' · AI Overview on ' + d.ai.overviews + ' of ' + d.ai.checked + ' keywords, citing the site on ' + d.ai.cited : '') + '</span></div><div class="card-b"><ul class="checks">' +
+        d.shareOfVoice.map(function (v) { var w = Math.max(1, Math.round(v.share * 2)); return '<li><svg class="spark wide" viewBox="0 0 200 10" aria-hidden="true"><rect x="0" y="0" width="' + w + '" height="10"></rect></svg> <b>' + v.share + '%</b> ' + (v.client ? '<b>' + esc(v.domain) + '</b>' : esc(v.domain)) + '</li>'; }).join('') +
+        '</ul>' + (d.competitors.length ? '' : '<p class="small muted">Confirm competitors in the Competitors tab to compare with them.</p>') + '</div></div>';
+      // Content Gap
+      var gp = d.gap && d.gap.result;
+      if (edit) html += '<div class="card"><div class="card-h"><h3>Content Gap</h3><span class="small muted">Keywords competitors rank for and this site doesn\u2019t</span></div><form id="kw-gap" class="card-b row" novalidate>' +
+        '<input id="kw-gapd" class="grow" aria-label="Competitor domains" placeholder="' + esc(d.competitors.length ? 'Confirmed competitors: ' + d.competitors.slice(0, 3).join(', ') + ' (or enter up to 3 domains)' : 'Up to 3 competitor domains, comma separated') + '"><button class="btn btn-p">Find gaps</button></form></div>';
+      if (gp && gp.items.length) {
+        html += table('Content Gap vs ' + gp.domains.join(', ') + ' (' + num(gp.total) + ' keywords, ' + when(d.gap.at) + ')', [edit ? '<input type="checkbox" id="kg-all" aria-label="Select all">' : '', 'Keyword', 'Competitors', 'Volume', 'Difficulty', 'CPC'].concat(gp.domains.map(esc)), gp.items.slice(0, 200).map(function (k, i) {
+          return [edit ? '<input type="checkbox" data-kg="' + i + '" aria-label="Select ' + esc(k.keyword) + '">' : '', esc(k.keyword), k.shared + ' / ' + gp.domains.length, n(k.volume), kd(k.difficulty), cpc(k.cpc)]
+            .concat(gp.domains.map(function (dm) { return k.rivals[dm] || '\u2014'; }));
+        }));
+        if (edit) html += '<div class="row"><button class="btn btn-p" id="kg-track">Track selected</button></div>';
+      }
       // Research
       var rs = d.research && d.research.result;
       if (edit) html += '<div class="card"><div class="card-h"><h3>Keyword research</h3></div><form id="kw-r" class="card-b row" novalidate>' +
@@ -572,6 +588,15 @@
       if ($('kw-check')) $('kw-check').addEventListener('click', function () { busy(this); api('POST', '/api/clients/' + clientId + '/keywords/check', {}).then(function (x) { done(x, x.status === 200 ? x.data.checked + ' keyword(s) checked.' : ''); }); });
       if ($('kw-r')) $('kw-r').addEventListener('submit', function (e) { e.preventDefault(); busy(this.querySelector('button')); api('POST', '/api/clients/' + clientId + '/keywords/research', { seed: $('kw-seed').value, location: $('kw-rloc').value }).then(function (x) { done(x); }); });
       if ($('kw-rank')) $('kw-rank').addEventListener('click', function () { busy(this); api('POST', '/api/clients/' + clientId + '/keywords/ranking', {}).then(function (x) { done(x); }); });
+      if ($('kw-gap')) $('kw-gap').addEventListener('submit', function (e) { e.preventDefault(); busy(this.querySelector('button'));
+        api('POST', '/api/clients/' + clientId + '/keywords/gap', { domains: $('kw-gapd').value.split(/[\s,]+/).filter(Boolean) }).then(function (x) { done(x); }); });
+      if ($('kg-all')) $('kg-all').addEventListener('change', function () { var on = this.checked; root.querySelectorAll('[data-kg]').forEach(function (c) { c.checked = on; }); });
+      if ($('kg-track')) $('kg-track').addEventListener('click', function () {
+        var pick = []; root.querySelectorAll('[data-kg]:checked').forEach(function (c) { var k = gp.items[Number(c.dataset.kg)]; pick.push({ keyword: k.keyword, volume: k.volume, difficulty: k.difficulty, cpc: k.cpc }); });
+        if (!pick.length) return toast('Select keywords first');
+        api('POST', '/api/clients/' + clientId + '/keywords/track', { keywords: pick, location: 'United States', device: 'desktop' })
+          .then(function (x) { done(x, x.status === 200 ? x.data.added + ' keyword(s) tracked. Positions are checked once a day.' : ''); });
+      });
       if ($('kw-all')) $('kw-all').addEventListener('change', function () { var on = this.checked; root.querySelectorAll('[data-ki]').forEach(function (c) { c.checked = on; }); });
       if ($('kw-track-sel')) $('kw-track-sel').addEventListener('click', function () {
         var pick = []; root.querySelectorAll('[data-ki]:checked').forEach(function (c) { var k = rs.items[Number(c.dataset.ki)]; pick.push({ keyword: k.keyword, volume: k.volume, difficulty: k.difficulty, cpc: k.cpc }); });

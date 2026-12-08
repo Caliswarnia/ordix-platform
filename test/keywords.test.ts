@@ -12,7 +12,7 @@ import { createAppServer } from '../src/server.ts';
 import { LocalEncryptedStore } from '../src/secrets.ts';
 import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
-import { createKeywords, findRank, cleanLocation, cleanKeyword } from '../src/keywords.ts';
+import { createKeywords, findRank, cleanLocation, cleanKeyword, serpExtras, shareOfVoice, ctrAt } from '../src/keywords.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
 
@@ -39,11 +39,17 @@ const fake = (async (url: string | URL | Request, init?: RequestInit) => {
   ] }));
   if (p === '/dataforseo_labs/google/ranked_keywords/live') return json(200, ok(0.0124, { total_count: 57, metrics: { organic: { etv: 812.4 } }, items: [
     { keyword_data: { keyword: 'echelon staffing', keyword_info: { search_volume: 210, cpc: 1 } }, ranked_serp_element: { serp_item: { type: 'organic', rank_group: 1, url: 'https://echelon.example/', etv: 120.6 } } }] }));
-  if (p === '/serp/google/organic/live/regular') {
+  if (p === '/serp/google/organic/live/advanced') {
     const pos = position[task.keyword];
     const items: any[] = [{ type: 'local_pack', rank_group: 1 }, { type: 'people_also_ask', rank_group: 1 }];
+    if (task.keyword === 'ai test') items.push({ type: 'ai_overview', items: [{ references: [{ domain: 'blog.echelon.example', url: 'https://blog.echelon.example/x' }] }] });
     for (let i = 1; i <= 20; i++) items.push({ type: 'organic', rank_group: i, domain: i === pos ? 'www.echelon.example' : `other${i}.example`, url: i === pos ? 'https://www.echelon.example/phoenix' : `https://other${i}.example/` });
     return json(200, ok(0.002, { keyword: task.keyword, items }));
+  }
+  if (p === '/dataforseo_labs/google/domain_intersection/live') {
+    const rows: Record<string, [string, number, number][]> = { 'rival.example': [['temp agency phoenix', 1900, 3], ['day labor phoenix', 880, 7]], 'other.example': [['temp agency phoenix', 1900, 9], ['forklift jobs', 4400, 15]] };
+    return json(200, ok(0.0113, { total_count: 2, items: (rows[task.target1] ?? []).map(([k, v, pos]) => ({ keyword_data: { keyword: k, keyword_info: { search_volume: v, cpc: 2 }, keyword_properties: { keyword_difficulty: 30 } },
+      first_domain_serp_element: { type: 'organic', rank_group: pos, url: `https://${task.target1}/` }, second_domain_serp_element: null })) }));
   }
   return json(404, { status_code: 40400, status_message: 'Not Found' });
 }) as typeof fetch;
@@ -130,7 +136,7 @@ test('tracking: daily positions in the top 100, change over 7 days, history, pau
   assert.equal((await seo('POST', `/api/clients/${echelon}/keywords/track`, { keywords: ['temp jobs phoenix'], location: 'Phoenix,Arizona,United States', device: 'mobile' })).data.added, 1, 'adding again just resumes');
   r = await seo('POST', `/api/clients/${echelon}/keywords/check`);
   assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.checked, 3);
-  const serp = calls.filter(c => c.path === '/serp/google/organic/live/regular');
+  const serp = calls.filter(c => c.path === '/serp/google/organic/live/advanced');
   assert.deepEqual(serp.map(c => [c.task.location_name, c.task.device, c.task.depth])[0], ['Phoenix,Arizona,United States', 'mobile', 100]);
   assert.equal((await seo('POST', `/api/clients/${echelon}/keywords/check`)).data.checked, 0, 'once a day');
   // A week of history: yesterday's check of each keyword, and one 8 days ago.
@@ -173,4 +179,46 @@ test('the daily job checks due clients and skips agencies whose billing lapsed',
   assert.equal(query<string>(cfg, `SELECT to_json(pulled_by) FROM market_data_pulls WHERE kind = 'rank_check' ORDER BY pulled_at DESC LIMIT 1;`), 'system:rank-tracker');
   assert.equal(await kw.runDue(), 0, 'done for today');
   assert.ok(query<number>(cfg, `SELECT count(*) FROM market_data_pulls WHERE client_id = '${echelon}' AND kind IN ('keyword_ideas', 'ranked_keywords', 'rank_check');`) >= 3);
+});
+
+test('helpers: competitors and AI Overviews from the same page, Share of Voice', () => {
+  const items = [{ type: 'ai_overview', references: [{ domain: 'www.echelon.example' }] }, { type: 'organic', rank_group: 1, domain: 'rival.example' }, { type: 'organic', rank_group: 3, domain: 'echelon.example' }];
+  assert.deepEqual(serpExtras(items, ['rival.example', 'gone.example'], 'echelon.example'), { rivals: { 'rival.example': 1, 'gone.example': null }, aiOverview: true, aiCited: true });
+  assert.deepEqual(serpExtras(items.slice(1), [], 'echelon.example'), { rivals: {}, aiOverview: false, aiCited: false });
+  assert.equal(ctrAt(1), 0.28); assert.equal(ctrAt(15), 0.01); assert.equal(ctrAt(null), 0); assert.equal(ctrAt(40), 0);
+  assert.deepEqual(shareOfVoice([{ volume: 100, position: 1, rivals: { 'r.example': 2 } }, { volume: 100, position: null, rivals: { 'r.example': 1 } }], 'echelon.example'),
+    [{ domain: 'r.example', client: false, share: 21.5 }, { domain: 'echelon.example', client: true, share: 14 }]);
+  assert.deepEqual(shareOfVoice([], 'echelon.example'), []);
+});
+
+test('Content Gap: keywords competitors rank for and the client doesn’t, merged; 3 a day; SEO edit', async () => {
+  assert.equal((await am('POST', `/api/clients/${echelon}/keywords/gap`, { domains: ['rival.example'] })).status, 403);
+  assert.match((await seo('POST', `/api/clients/${echelon}/keywords/gap`, {})).data.error, /Confirm competitors/);
+  psql(cfg, `INSERT INTO client_competitors (agency_id, client_id, name, domain, source, status) SELECT agency_id, id, 'Rival', 'rival.example', 'agency', 'confirmed' FROM clients WHERE id = '${echelon}';`);
+  const r = await seo('POST', `/api/clients/${echelon}/keywords/gap`, { domains: ['rival.example', 'https://www.other.example/', 'echelon.example', 'blog.echelon.example'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.domains, ['rival.example', 'other.example']);
+  assert.deepEqual(calls.filter(c => c.path.endsWith('domain_intersection/live')).map(c => [c.task.target1, c.task.target2, c.task.intersections]), [['rival.example', 'echelon.example', false], ['other.example', 'echelon.example', false]]);
+  assert.deepEqual(r.data.items.map((i: any) => [i.keyword, i.shared, i.best]), [['temp agency phoenix', 2, 3], ['forklift jobs', 1, 15], ['day labor phoenix', 1, 7]]);
+  assert.equal(r.data.cost, 0.0226);
+  const d = await seo('POST', `/api/clients/${echelon}/keywords/gap`, {});
+  assert.deepEqual(d.data.domains, ['rival.example'], 'confirmed competitors by default');
+  assert.equal((await seo('POST', `/api/clients/${echelon}/keywords/gap`, {})).status, 200);
+  assert.equal((await seo('POST', `/api/clients/${echelon}/keywords/gap`, {})).status, 429);
+  const o = (await am('GET', `/api/clients/${echelon}/keywords`)).data;
+  assert.equal(o.gap.result.items[0].keyword, 'temp agency phoenix'); assert.deepEqual(o.competitors, ['rival.example']);
+});
+
+test('rank checks keep competitors’ positions and AI Overviews; Share of Voice in the overview', async () => {
+  position = { 'ai test': 3 };
+  assert.equal((await seo('POST', `/api/clients/${echelon}/keywords/track`, { keywords: [{ keyword: 'ai test', volume: 1000 }] })).status, 200);
+  psql(cfg, `UPDATE tracked_keywords SET active = false WHERE client_id = '${echelon}' AND keyword <> 'ai test';`);
+  psql(cfg, `UPDATE client_competitors SET domain = 'other1.example' WHERE domain = 'rival.example';`);
+  const c = await seo('POST', `/api/clients/${echelon}/keywords/check`);
+  assert.equal(c.status, 200, JSON.stringify(c.data)); assert.equal(c.data.checked, 1);
+  const o = (await am('GET', `/api/clients/${echelon}/keywords`)).data;
+  const t = o.tracked.find((x: any) => x.keyword === 'ai test');
+  assert.deepEqual([t.rivals, t.aiOverview, t.aiCited], [{ 'other1.example': 1 }, true, true]);
+  assert.deepEqual(o.ai, { checked: 1, overviews: 1, cited: 1 });
+  assert.deepEqual(o.shareOfVoice, [{ domain: 'other1.example', client: false, share: 28 }, { domain: 'echelon.example', client: true, share: 11 }]);
 });

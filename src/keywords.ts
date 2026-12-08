@@ -34,6 +34,26 @@ export function findRank(items: any[], domain: string): { position: number | nul
   return { position: Number.isInteger(pos) && pos >= 1 && pos <= 100 ? pos : null, url: hit ? String(hit.url ?? '').slice(0, 2000) || null : null, features };
 }
 
+/** From the same results page: the competitors' positions (Share of Voice) and Google's AI Overview, and whether it cites the client. */
+export function serpExtras(items: any[], rivals: string[], domain: string): { rivals: Record<string, number | null>; aiOverview: boolean; aiCited: boolean } {
+  const own = bare(domain), out: Record<string, number | null> = {};
+  for (const r of rivals.slice(0, 5)) out[bare(r)] = findRank(items, r).position;
+  const ai = items.filter(i => i?.type === 'ai_overview');
+  const refs = ai.flatMap(a => [...(a.references ?? []), ...(a.items ?? []).flatMap((x: any) => x?.references ?? [])]);
+  return { rivals: out, aiOverview: ai.length > 0, aiCited: !!own && refs.some((r: any) => { const d = bare(r?.domain ?? r?.url ?? ''); return d === own || d.endsWith('.' + own); }) };
+}
+/** Estimated share of clicks: volume-weighted click-through by position (top 20), per domain, 0-100. */
+const CTR = [0, 0.28, 0.15, 0.11, 0.08, 0.07, 0.05, 0.04, 0.03, 0.025, 0.02];
+export const ctrAt = (p: number | null | undefined) => !p ? 0 : p <= 10 ? CTR[p] : p <= 20 ? 0.01 : 0;
+export function shareOfVoice(rows: { volume: number | null; position: number | null; rivals?: Record<string, number | null> | null }[], domain: string) {
+  const total = rows.reduce((a, r) => a + (r.volume ?? 0), 0);
+  if (!total) return [];
+  const doms = [bare(domain), ...new Set(rows.flatMap(r => Object.keys(r.rivals ?? {})))];
+  return doms.map((d, i) => ({ domain: d, client: i === 0,
+    share: Math.round(1000 * rows.reduce((a, r) => a + (r.volume ?? 0) * ctrAt(i === 0 ? r.position : r.rivals?.[d]), 0) / total) / 10 }))
+    .sort((a, b) => b.share - a.share);
+}
+
 export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?: typeof fetch }) {
   const f = o.fetchFn ?? fetch;
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
@@ -104,6 +124,37 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
     });
   }
 
+  /** Content Gap: keywords up to 3 competitors rank for (Google US, top 100) and the client doesn't. 3 a day. */
+  async function gap(m: Member, clientId: string, domainsIn: string[]) {
+    need(m, clientId, 'edit');
+    const c = client(clientId);
+    if (!c?.domain) throw new AuthError(400, 'Add the client’s website first');
+    const own = bare(c.domain);
+    let rivals = domainsIn.map(d => bare(String(d ?? '').trim())).filter(d => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) && d !== own && !d.endsWith('.' + own));
+    if (!rivals.length) rivals = q<string[]>(`SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed';`, { c: clientId }).map(bare);
+    rivals = [...new Set(rivals)].slice(0, 3);
+    if (!rivals.length) throw new AuthError(400, 'Confirm competitors in the Competitors tab, or enter up to 3 competitor domains');
+    if (pulls(clientId, 'content_gap', 24) >= 3) throw new AuthError(429, 'That’s 3 content gap pulls for this client today. Try again tomorrow.');
+    return paid(m.email, clientId, 'content_gap', async (cred, _d, spend) => {
+      const merged = new Map<string, { keyword: string; volume: number; difficulty: number | null; cpc: number | null; intent: string | null; rivals: Record<string, number> }>();
+      for (const r of rivals) {
+        const x = await dataForSeo(f, cred, 'POST', '/dataforseo_labs/google/domain_intersection/live', { target1: r, target2: own, location_code: 2840, language_code: 'en',
+          intersections: false, item_types: ['organic'], limit: 300, order_by: ['keyword_data.keyword_info.search_volume,desc'] });
+        spend(x.cost);
+        for (const i of x.result?.items ?? []) {
+          const k = cleanKeyword(i.keyword_data?.keyword), pos = round(i.first_domain_serp_element?.rank_group);
+          if (!k || !pos) continue;
+          const e = merged.get(k) ?? { keyword: k, volume: round(i.keyword_data?.keyword_info?.search_volume) ?? 0, difficulty: round(i.keyword_data?.keyword_properties?.keyword_difficulty),
+            cpc: round(i.keyword_data?.keyword_info?.cpc, 2), intent: String(i.keyword_data?.search_intent_info?.main_intent ?? '').replace(/[^a-z]/g, '') || null, rivals: {} };
+          e.rivals[r] = pos; merged.set(k, e);
+        }
+      }
+      const items = [...merged.values()].map(e => ({ ...e, shared: Object.keys(e.rivals).length, best: Math.min(...Object.values(e.rivals)) }))
+        .sort((a, b) => b.shared - a.shared || b.volume - a.volume).slice(0, 300);
+      return { domains: rivals, total: merged.size, items };
+    });
+  }
+
   /** Adds keywords to tracking (or resumes them); numbers come from the research table when given. */
   function track(m: Member, clientId: string, list: { keyword: unknown; volume?: unknown; difficulty?: unknown; cpc?: unknown }[], locationIn: string, deviceIn: string) {
     need(m, clientId, 'edit');
@@ -140,17 +191,20 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
     const todo = q<{ id: string; keyword: string; location: string; device: string }[]>(`SELECT coalesce(json_agg(json_build_object('id', t.id, 'keyword', t.keyword, 'location', t.location, 'device', t.device)), '[]')
       FROM tracked_keywords t WHERE t.client_id = :'c'::uuid AND t.active AND NOT EXISTS (SELECT 1 FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on = current_date);`, { c: clientId });
     if (!todo.length) return { checked: 0, cost: 0 };
+    const rivals = q<string[]>(`SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM (SELECT domain, created_at FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed' ORDER BY created_at LIMIT 5) x;`, { c: clientId });
     checking.add(clientId);
     try {
       return await paid(actor, clientId, 'rank_check', async (cred, domain, spend) => {
         if (!domain) throw new AuthError(400, 'Add the client’s website first');
         let checked = 0;
         for (let i = 0; i < todo.length; i += 5) await Promise.all(todo.slice(i, i + 5).map(async t => {
-          const r = await dataForSeo(f, cred, 'POST', '/serp/google/organic/live/regular', { keyword: t.keyword, location_name: t.location, language_code: 'en', device: t.device, depth: 100 });
+          const r = await dataForSeo(f, cred, 'POST', '/serp/google/organic/live/advanced', { keyword: t.keyword, location_name: t.location, language_code: 'en', device: t.device, depth: 100 });
           spend(r.cost);
-          const hit = findRank(r.result?.items ?? [], domain);
-          q(`INSERT INTO keyword_ranks (tracked_id, checked_on, position, url, features) VALUES (:'t'::uuid, current_date, nullif(:'p', '')::int, nullif(:'u', ''), :'f'::text[])
-             ON CONFLICT DO NOTHING; SELECT 'null'::json;`, { t: t.id, p: hit.position === null ? '' : String(hit.position), u: hit.url ?? '', f: `{${hit.features.join(',')}}` });
+          const items = r.result?.items ?? [], hit = findRank(items, domain), x = serpExtras(items, rivals, domain);
+          q(`INSERT INTO keyword_ranks (tracked_id, checked_on, position, url, features, rivals, ai_overview, ai_cited)
+             VALUES (:'t'::uuid, current_date, nullif(:'p', '')::int, nullif(:'u', ''), :'f'::text[], :'rv'::jsonb, :'ao'::boolean, :'ac'::boolean)
+             ON CONFLICT DO NOTHING; SELECT 'null'::json;`, { t: t.id, p: hit.position === null ? '' : String(hit.position), u: hit.url ?? '', f: `{${hit.features.join(',')}}`,
+             rv: JSON.stringify(x.rivals), ao: String(x.aiOverview), ac: String(x.aiCited) });
           checked++;
         }));
         return { checked };
@@ -175,20 +229,26 @@ export function createKeywords(o: { db: DbConfig; secrets: SecretStore; fetchFn?
       'connected', EXISTS (SELECT 1 FROM clients c JOIN agency_api_keys k ON k.agency_id = c.agency_id AND k.provider = 'dataforseo' WHERE c.id = :'c'::uuid),
       'research', (SELECT json_build_object('at', pulled_at, 'by', pulled_by, 'result', result) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'keyword_ideas' AND error IS NULL ORDER BY pulled_at DESC LIMIT 1),
       'ranking', (SELECT json_build_object('at', pulled_at, 'by', pulled_by, 'result', result) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'ranked_keywords' AND error IS NULL ORDER BY pulled_at DESC LIMIT 1),
-      'lastError', (SELECT json_build_object('at', pulled_at, 'kind', kind, 'error', error) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind IN ('keyword_ideas', 'ranked_keywords', 'rank_check') ORDER BY pulled_at DESC LIMIT 1),
-      'spentThisMonth', (SELECT coalesce(sum(cost_usd), 0) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind IN ('keyword_ideas', 'ranked_keywords', 'rank_check') AND pulled_at > date_trunc('month', now())),
+      'gap', (SELECT json_build_object('at', pulled_at, 'by', pulled_by, 'result', result) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'content_gap' AND error IS NULL ORDER BY pulled_at DESC LIMIT 1),
+      'domain', (SELECT domain FROM clients WHERE id = :'c'::uuid),
+      'competitors', (SELECT coalesce(json_agg(domain ORDER BY created_at), '[]') FROM client_competitors WHERE client_id = :'c'::uuid AND status = 'confirmed'),
+      'lastError', (SELECT json_build_object('at', pulled_at, 'kind', kind, 'error', error) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind IN ('keyword_ideas', 'ranked_keywords', 'rank_check', 'content_gap') ORDER BY pulled_at DESC LIMIT 1),
+      'spentThisMonth', (SELECT coalesce(sum(cost_usd), 0) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind IN ('keyword_ideas', 'ranked_keywords', 'rank_check', 'content_gap') AND pulled_at > date_trunc('month', now())),
       'tracked', (SELECT coalesce(json_agg(x ORDER BY x.active DESC, x.position NULLS LAST, x.keyword), '[]') FROM (
-        SELECT t.id, t.keyword, t.location, t.device, t.volume, t.difficulty, t.cpc, t.active, l.position, l.url, l.features, l.checked_on AS "checkedOn",
+        SELECT t.id, t.keyword, t.location, t.device, t.volume, t.difficulty, t.cpc, t.active, l.position, l.url, l.features, l.checked_on AS "checkedOn", l.rivals, l.ai_overview AS "aiOverview", l.ai_cited AS "aiCited",
           (SELECT r.position FROM keyword_ranks r WHERE r.tracked_id = t.id AND r.checked_on <= current_date - 7 ORDER BY r.checked_on DESC LIMIT 1) AS "weekAgo",
           (SELECT min(r.position) FROM keyword_ranks r WHERE r.tracked_id = t.id) AS best,
           (SELECT coalesce(json_agg(h.position ORDER BY h.checked_on), '[]') FROM (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id ORDER BY r.checked_on DESC LIMIT 30) h) AS history
         FROM tracked_keywords t LEFT JOIN LATERAL (SELECT * FROM keyword_ranks r WHERE r.tracked_id = t.id ORDER BY r.checked_on DESC LIMIT 1) l ON true
         WHERE t.client_id = :'c'::uuid) x));`, { c: clientId });
-    const live = (d.tracked as { active: boolean; position: number | null }[]).filter(t => t.active);
-    return { ...d, spentThisMonth: Number(d.spentThisMonth), summary: { tracked: live.length, top3: live.filter(t => t.position && t.position <= 3).length,
+    const live = (d.tracked as { active: boolean; position: number | null; volume: number | null; rivals: Record<string, number | null> | null; aiOverview: boolean | null; aiCited: boolean | null }[]).filter(t => t.active);
+    const checked = live.filter(t => t.aiOverview !== null && t.aiOverview !== undefined);
+    return { ...d, spentThisMonth: Number(d.spentThisMonth), shareOfVoice: d.domain ? shareOfVoice(live, d.domain) : [],
+      ai: { checked: checked.length, overviews: checked.filter(t => t.aiOverview).length, cited: checked.filter(t => t.aiCited).length },
+      summary: { tracked: live.length, top3: live.filter(t => t.position && t.position <= 3).length,
       top10: live.filter(t => t.position && t.position <= 10).length, top100: live.filter(t => t.position).length } };
   }
 
-  return { research, ranking, track, setActive, checkNow, runDue, overview };
+  return { research, ranking, gap, track, setActive, checkNow, runDue, overview };
 }
 export type Keywords = ReturnType<typeof createKeywords>;

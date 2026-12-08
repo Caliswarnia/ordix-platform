@@ -96,6 +96,7 @@
 //   POST /api/clients/:id/keywords/research   { seed, location } keyword ideas (DataForSEO; 40 a day)   seo: edit
 //   POST /api/clients/:id/keywords/ranking    what the site ranks for now (once a day)       seo: edit
 //   POST /api/clients/:id/keywords/track      { keywords: [{ keyword, volume, difficulty, cpc }], location, device }   seo: edit
+//   POST /api/clients/:id/keywords/gap        { domains? } Content Gap vs up to 3 competitors (3 a day)   seo: edit
 //   POST /api/clients/:id/keywords/check      check today's positions now                 seo: edit
 //   POST /api/keywords/:id/pause|resume                                                    seo: edit
 //   GET  /api/clients/:id/traffic         traffic estimates: the client, competitors, looked-up domains   competitors: view
@@ -453,6 +454,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           const b = await body(req);
           if (parts[4] === 'research') return o.keywords.research(m, clientId, str(b, 'seed', 120), str(b, 'location', 120));
           if (parts[4] === 'ranking') return o.keywords.ranking(m, clientId);
+          if (parts[4] === 'gap') return o.keywords.gap(m, clientId, (Array.isArray(b.domains) ? b.domains : []).slice(0, 3).map(String));
           if (parts[4] === 'check') return o.keywords.checkNow(m, clientId);
           if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
             str(b, 'location', 120), str(b, 'device'));
