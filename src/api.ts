@@ -104,6 +104,11 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/reports         reports made, schedules                         reports: view
+//   POST /api/clients/:id/reports         { sections, period, note, recipients } make a PDF now (and email it)   reports: edit
+//   POST /api/clients/:id/reports/schedules  { id?, name, sections, frequency, recipients, note, active }   reports: edit
+//   POST /api/reports/:id/send            { recipients, note } email a report                reports: edit
+//   GET  /api/reports/:id/pdf             the PDF (server.ts)                              reports: view
 //   GET  /api/clients/:id/search-console  Search Console insights: all queries and pages vs the prior 28 days, opportunities   seo: view
 //   GET  /api/clients/:id/alerts          the client's alerts (areas the person can see) and their own choices   any of seo/site/backlinks view
 //   POST /api/clients/:id/alerts/prefs    { kinds, email } which alerts this person gets                  (their own)
@@ -149,6 +154,7 @@ import type { LinkProfiles } from './linkprofile.ts';
 import type { Writing } from './writing.ts';
 import type { Local } from './local.ts';
 import type { Alerts } from './alerts.ts';
+import type { Reports } from './reports.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -172,7 +178,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -465,6 +471,14 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
             str(b, 'location', 120), str(b, 'device'));
         }
       }
+      if (parts[3] === 'reports') {
+        if (method === 'GET' && parts.length === 4) return o.reports.overview(m, clientId);
+        if (method === 'POST' && parts.length === 4) { const b = await body(req);
+          return o.reports.make(m, clientId, { sections: Array.isArray(b.sections) ? b.sections : [], period: str(b, 'period'), note: str(b, 'note', 2000), recipients: Array.isArray(b.recipients) ? b.recipients.slice(0, 20) : [] }); }
+        if (method === 'POST' && parts[4] === 'schedules' && parts.length === 5) { const b = await body(req);
+          return o.reports.saveSchedule(m, clientId, { id: UUID.test(str(b, 'id')) ? str(b, 'id') : undefined, name: str(b, 'name', 120), sections: Array.isArray(b.sections) ? b.sections : [],
+            frequency: str(b, 'frequency'), recipients: Array.isArray(b.recipients) ? b.recipients.slice(0, 20) : [], note: str(b, 'note', 2000), active: b.active !== false }); }
+      }
       if (parts[3] === 'alerts') {
         if (method === 'GET' && parts.length === 4) return o.alerts.overview(m, clientId);
         if (method === 'POST' && parts[4] === 'prefs' && parts.length === 5) { const b = await body(req); return o.alerts.savePrefs(m, clientId, Array.isArray(b.kinds) ? b.kinds.slice(0, 10) : [], b.email !== false); }
@@ -553,6 +567,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };
+    }
+    if (method === 'POST' && parts[1] === 'reports' && UUID.test(parts[2] ?? '') && parts[3] === 'send' && parts.length === 4) {
+      const b = await body(req); return o.reports.send(m, parts[2], Array.isArray(b.recipients) ? b.recipients.slice(0, 20) : [], str(b, 'note', 2000));
     }
     if (method === 'POST' && parts[1] === 'local-keywords' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'scan') return o.local.scanNow(m, parts[2]);

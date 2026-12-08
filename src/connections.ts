@@ -241,8 +241,9 @@ export function createConnections(o: ConnectionsConfig) {
   }
 
   /** The SEO tab: Search Console clicks by week, totals, top queries and pages, plus Analytics totals. */
-  async function seo(m: Member, clientId: string) {
-    allowed(m, clientId, 'seo');
+  async function seo(m: Member, clientId: string) { allowed(m, clientId, 'seo'); return seoData(clientId); }
+  /** The same without a signed-in person (scheduled reports; the caller checks access). */
+  async function seoData(clientId: string): Promise<Record<string, any>> {
     const sel = selected(clientId, ['search_console_site', 'ga4_property']);
     const site = sel.find(x => x.kind === 'search_console_site'), ga = sel.find(x => x.kind === 'ga4_property');
     if (!site && !ga) return { connected: false };
@@ -337,8 +338,8 @@ export function createConnections(o: ConnectionsConfig) {
   }
 
   /** The Paid media tab: Meta ad spend by week, totals and top campaigns for the selected ad account. */
-  async function ads(m: Member, clientId: string) {
-    allowed(m, clientId, 'ads');
+  async function ads(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return adsData(clientId); }
+  async function adsData(clientId: string): Promise<Record<string, any>> {
     const acct = selected(clientId, ['meta_ad_account'])[0];
     if (!acct) return { connected: false };
     try {
@@ -402,6 +403,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, searchInsights, ads, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, searchInsights, ads, adsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

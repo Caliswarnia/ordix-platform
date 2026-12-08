@@ -365,7 +365,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -398,6 +398,7 @@
     if (route.tab === 'writing') loadWriting();
     if (route.tab === 'local') loadLocal();
     if (route.tab === 'alerts') loadAlerts();
+    if (route.tab === 'reports') loadReports();
     if (route.tab === 'gsc') loadGsc();
   }
 
@@ -460,6 +461,60 @@
       $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
         root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
         api('POST', '/api/clients/' + clientId + '/alerts/prefs', { kinds: ks, email: $('al-e').checked }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); });
+    });
+  }
+
+  // Reports: white-label PDFs made now or on a schedule, emailed with the agency's name.
+  function loadReports() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/reports').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, ro = d.edit ? '' : ' disabled';
+      function boxes(pre, chosen) { return '<ul class="checks">' + d.sections.map(function (x) {
+        return '<li><label><input type="checkbox" data-' + pre + '="' + x.key + '"' + (!chosen || chosen.indexOf(x.key) >= 0 ? ' checked' : '') + ro + '> ' + esc(x.name) + '</label></li>'; }).join('') + '</ul>'; }
+      function picked(pre) { var a = []; root.querySelectorAll('[data-' + pre + ']:checked').forEach(function (c) { a.push(c.getAttribute('data-' + pre)); }); return a; }
+      function emails(v) { return v.split(/[\s,;]+/).filter(Boolean); }
+      var mailNote = d.mail ? '' : '<p class="small muted">Email isn’t set up on this server yet, so reports can be downloaded but not sent.</p>';
+      var html = '';
+      if (d.edit) html += '<div class="card"><div class="card-h"><h3>Make a report now</h3><span class="small muted">A PDF with ' + esc(S.agency.name) + '’s name and colour</span></div>' +
+        '<form id="rp-m" class="card-b" novalidate>' + boxes('rs', null) +
+        '<div class="form-grid"><div class="field"><label for="rp-per">Period</label><select id="rp-per"><option value="last_month">Last month</option><option value="last_30">Last 30 days</option><option value="last_7">Last 7 days</option></select></div>' +
+        '<div class="field"><label for="rp-to">Email to (optional)</label><input id="rp-to" placeholder="client@example.com, boss@example.com"' + (d.mail ? '' : ' disabled') + '></div>' +
+        '<div class="field full"><label for="rp-n">Note at the top (optional)</label><textarea id="rp-n" maxlength="2000" rows="3"></textarea></div></div>' + mailNote +
+        '<button class="btn btn-p">Make PDF</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Scheduled reports</h3><span class="small muted">Weekly ones go out Mondays; monthly ones on the 1st</span></div><div class="card-b">' +
+        (d.schedules.length ? '<table><thead><tr><th>Name</th><th>How often</th><th>To</th><th>Next</th><th></th></tr></thead><tbody>' + d.schedules.map(function (s) {
+          return '<tr><td>' + esc(s.name) + '</td><td>' + (s.frequency === 'weekly' ? 'Weekly' : 'Monthly') + '</td><td>' + esc(s.recipients.join(', ') || '—') + '</td><td>' + (s.active ? esc(when(s.nextRunAt)) : '<span class="pill p-warn">Off</span>') + '</td><td>' +
+            (d.edit ? '<button class="btn btn-s" data-rsw="' + s.id + '">' + (s.active ? 'Turn off' : 'Turn on') + '</button>' : '') + '</td></tr>'; }).join('') + '</tbody></table>' : '<p class="muted">No schedules yet.</p>') +
+        (d.edit ? '<form id="rp-s" novalidate><h4>New schedule</h4>' + boxes('ss', ['search', 'keywords', 'ai', 'site']) +
+          '<div class="form-grid"><div class="field"><label for="rs-n">Name</label><input id="rs-n" maxlength="120" placeholder="Monthly report"></div>' +
+          '<div class="field"><label for="rs-f">How often</label><select id="rs-f"><option value="monthly">Monthly</option><option value="weekly">Weekly</option></select></div>' +
+          '<div class="field full"><label for="rs-to">Email to</label><input id="rs-to" placeholder="client@example.com"></div>' +
+          '<div class="field full"><label for="rs-note">Note (optional)</label><textarea id="rs-note" maxlength="2000" rows="2"></textarea></div></div>' + mailNote +
+          '<button class="btn btn-s btn-p">Add schedule</button></form>' : '') + '</div></div>';
+      html += '<div class="card"><div class="card-h"><h3>Reports made</h3></div><div class="card-b">' + (d.reports.length ? '<table><thead><tr><th>Report</th><th>Made</th><th>Sent to</th><th></th></tr></thead><tbody>' + d.reports.map(function (x) {
+        return '<tr><td>' + esc(x.title) + '</td><td>' + esc(when(x.at)) + '</td><td>' + (x.sends.length ? x.sends.map(function (y) { return esc(y.to) + (y.status === 'sent' ? '' : ' <span class="pill p-bad">' + esc(y.status) + '</span>'); }).join(', ') : '—') + '</td><td class="row">' +
+          '<a class="btn btn-s" href="/api/reports/' + x.id + '/pdf">Download</a>' + (d.edit && d.mail ? '<button class="btn btn-s" data-rsend="' + x.id + '">Email</button>' : '') + '</td></tr>'; }).join('') + '</tbody></table>'
+        : '<p class="muted">No reports yet.</p>') + '</div></div>';
+      $('panel').innerHTML = html;
+      var mk = $('rp-m');
+      if (mk) mk.addEventListener('submit', function (e) { e.preventDefault(); var btn = mk.querySelector('button'); btn.disabled = true; btn.textContent = 'Making…';
+        api('POST', '/api/clients/' + clientId + '/reports', { sections: picked('rs'), period: $('rp-per').value, note: $('rp-n').value, recipients: d.mail ? emails($('rp-to').value) : [] }).then(function (x) {
+          if (x.status !== 200) { btn.disabled = false; btn.textContent = 'Make PDF'; toast(x.data.error); return; }
+          toast(x.data.sent ? 'Made and emailed to ' + x.data.sent : x.data.failed ? 'Made, but the email didn’t send' : 'Report made'); loadReports(); }); });
+      var sf = $('rp-s');
+      if (sf) sf.addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/reports/schedules', { name: $('rs-n').value, sections: picked('ss'), frequency: $('rs-f').value, recipients: emails($('rs-to').value), note: $('rs-note').value, active: true }).then(function (x) {
+          toast(x.status === 200 ? 'Schedule added' : x.data.error); if (x.status === 200) loadReports(); }); });
+      root.querySelectorAll('[data-rsw]').forEach(function (b) { b.addEventListener('click', function () {
+        var s = d.schedules.filter(function (y) { return y.id === b.dataset.rsw; })[0];
+        api('POST', '/api/clients/' + clientId + '/reports/schedules', { id: s.id, name: s.name, sections: s.sections, frequency: s.frequency, recipients: s.recipients, note: s.note, active: !s.active }).then(function (x) {
+          toast(x.status === 200 ? (s.active ? 'Turned off' : 'Turned on') : x.data.error); loadReports(); }); }); });
+      root.querySelectorAll('[data-rsend]').forEach(function (b) { b.addEventListener('click', function () {
+        var to = prompt('Email this report to (separate addresses with commas):'); if (!to) return;
+        api('POST', '/api/reports/' + b.dataset.rsend + '/send', { recipients: emails(to), note: '' }).then(function (x) {
+          toast(x.status === 200 ? (x.data.sent ? 'Sent to ' + x.data.sent : 'It didn’t send') : x.data.error); loadReports(); }); }); });
     });
   }
 

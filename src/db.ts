@@ -8,8 +8,13 @@ export interface DbConfig { host: string; port: number; user: string; database: 
 export function query<T = unknown>(cfg: DbConfig, sql: string, vars: Record<string, string> = {}): T {
   const args = ['-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1',
     '-h', cfg.host, '-p', String(cfg.port), '-U', cfg.user, '-d', cfg.database];
-  for (const [k, v] of Object.entries(vars)) args.push('-v', `${k}=${v}`);
-  const out = execFileSync('psql', args, { input: sql, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  // Large values go in the script with \set (command-line arguments are limited to 128 KB each on Linux).
+  let pre = '';
+  for (const [k, v] of Object.entries(vars)) {
+    if (v.length <= 32000) args.push('-v', `${k}=${v}`);
+    else pre += `\\set ${k} '${v.replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'\n`;
+  }
+  const out = execFileSync('psql', args, { input: pre + sql, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
   return (out ? JSON.parse(out) : null) as T;
 }
 

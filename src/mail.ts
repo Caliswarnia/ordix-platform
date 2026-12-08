@@ -3,7 +3,7 @@
 // in SES, e.g. alerts@ordixit.com). Without them, mail is off and callers skip sending.
 import { createHash, createHmac } from 'node:crypto';
 
-export interface Mail { to: string; subject: string; text: string; html: string; fromName?: string; replyTo?: string | null }
+export interface Mail { to: string; subject: string; text: string; html: string; fromName?: string; replyTo?: string | null; attachments?: { name: string; type: string; data: Buffer }[] }
 export type Mailer = { enabled: boolean; send(m: Mail): Promise<void> };
 export interface SesConfig { region: string; accessKeyId: string; secretAccessKey: string; from: string }
 
@@ -25,6 +25,22 @@ export function signV4(o: { method: string; host: string; path: string; body: st
 }
 
 const header = (s: string) => s.replace(/[\r\n"<>]/g, ' ').trim().slice(0, 80);
+const b64lines = (b: Buffer) => b.toString('base64').replace(/.{76}/g, '$&\r\n');
+const encWord = (s: string) => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString('base64')}?=`;
+/** A MIME message with text, HTML and attachments (for SES raw content). Exported for tests. */
+export function mime(from: string, m: Mail, boundary = `ordix-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`): string {
+  const alt = `${boundary}-alt`;
+  const lines = [`From: ${from}`, `To: ${m.to}`, ...(m.replyTo ? [`Reply-To: ${m.replyTo}`] : []), `Subject: ${encWord(m.subject.replace(/[\r\n]/g, ' ').slice(0, 200))}`, 'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`, '', `--${boundary}`, `Content-Type: multipart/alternative; boundary="${alt}"`, '',
+    `--${alt}`, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64lines(Buffer.from(m.text)),
+    `--${alt}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64lines(Buffer.from(m.html)), `--${alt}--`];
+  for (const a of m.attachments ?? []) {
+    const name = a.name.replace(/[^\w .()-]/g, '_').slice(0, 100);
+    lines.push(`--${boundary}`, `Content-Type: ${a.type}; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, 'Content-Transfer-Encoding: base64', '', b64lines(a.data));
+  }
+  lines.push(`--${boundary}--`, '');
+  return lines.join('\r\n');
+}
 
 export function createSesMailer(cfg: SesConfig | null, fetchFn: typeof fetch = fetch): Mailer {
   if (!cfg) return { enabled: false, async send() { throw new Error('Email isn’t set up'); } };
@@ -33,8 +49,10 @@ export function createSesMailer(cfg: SesConfig | null, fetchFn: typeof fetch = f
     enabled: true,
     async send(m) {
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m.to)) throw new Error('Bad address');
-      const body = JSON.stringify({
-        FromEmailAddress: m.fromName ? `"${header(m.fromName)}" <${cfg.from}>` : cfg.from,
+      const from = m.fromName ? `"${header(m.fromName)}" <${cfg.from}>` : cfg.from;
+      if (m.replyTo && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m.replyTo)) m = { ...m, replyTo: null };
+      const body = m.attachments?.length ? JSON.stringify({ Content: { Raw: { Data: Buffer.from(mime(from, m)).toString('base64') } } }) : JSON.stringify({
+        FromEmailAddress: from,
         Destination: { ToAddresses: [m.to] },
         ...(m.replyTo ? { ReplyToAddresses: [m.replyTo] } : {}),
         Content: { Simple: { Subject: { Data: m.subject.replace(/[\r\n]/g, ' ').slice(0, 200), Charset: 'UTF-8' },

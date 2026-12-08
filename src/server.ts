@@ -34,6 +34,7 @@ import { createLinkProfile } from './linkprofile.ts';
 import { createWriting } from './writing.ts';
 import { createLocal } from './local.ts';
 import { createAlerts } from './alerts.ts';
+import { createReports } from './reports.ts';
 import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import type { DbConfig } from './db.ts';
@@ -68,6 +69,8 @@ export interface AppOptions {
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
   socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)
+  reportsSchedule?: boolean;                              // hourly: scheduled PDF reports that are due (off in tests)
+  now?: () => Date;                                       // the clock for reports (tests)
   alertsSchedule?: boolean;                               // hourly alert checks and email digests (off in tests)
   mailer?: Mailer;                                        // outgoing email (Amazon SES); tests pass a fake
   localSchedule?: boolean;                                // weekly map-pack grid scans for local keywords (off in tests)
@@ -148,7 +151,12 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { alerts.run().catch(e => console.error(e)); };
     setTimeout(tick, 30 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts });
+  const reports = createReports({ db: o.db, mailer: o.mailer ?? createSesMailer(null), connections, siteScores: id => site.scores(id), now: o.now });
+  if (o.reportsSchedule) {
+    const tick = () => { reports.runDue().catch(e => console.error(e)); };
+    setTimeout(tick, 15 * 60_000).unref(); setInterval(tick, 3600_000).unref();
+  }
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 
@@ -199,6 +207,14 @@ export function createAppServer(o: AppOptions): Server {
         const p = video.project(auth.require(req), fx[1]);
         res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${p.fileName}"` });
         res.end(p.xml); return;
+      }
+      // A report's PDF (reports view).
+      const rp = path.match(/^\/api\/reports\/([0-9a-f-]{36})\/pdf$/);
+      if (rp && req.method === 'GET') {
+        const r = reports.download(auth.require(req), rp[1]);
+        res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+          'content-disposition': `attachment; filename="${r.title.replace(/[^A-Za-z0-9 _-]/g, '').trim().replace(/\s+/g, '-').slice(0, 80) || 'report'}.pdf"` });
+        res.end(r.pdf); return;
       }
       // A draft page from the AI studio, for the signed-in person (opens in a new tab; ?download=1 saves it).
       const pv = path.match(/^\/studio\/preview\/([0-9a-f-]{36})$/);
@@ -257,6 +273,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
   createAppServer({ db, secrets, stripe, billingSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, aiSchedule: process.env.AI_SCHEDULE !== '0',
-    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
+    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`Ordix at http://127.0.0.1:${port}`));
 }

@@ -158,8 +158,15 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
                   ORDER BY (status = 'proposed') DESC, (status = 'approved') DESC, array_position(ARRAY['high','medium','low'], severity), found_at DESC), '[]')
                 FROM (SELECT * FROM site_fixes WHERE client_id = :'c'::uuid AND (status IN ('proposed','approved') OR coalesce(done_at, decided_at) > now() - interval '30 days')) f));`, { c: clientId, fixable: PR_FIXABLE.join(',') });
     const domain = q<string | null>(`SELECT to_json(domain) FROM clients WHERE id = :'c'::uuid;`, { c: clientId });
-    // Score history: re-run the checks on each stored audit (page facts are kept, so this is cheap).
-    const history = d.audits.filter(a => a.finishedAt && !a.error).map(a => {
+    return { running: running.has(clientId), domain, edit: d.edit, approve: d.approve, latest: d.audits[0] ?? null, history: scores(clientId, d.audits), fixes: d.fixes };
+  }
+
+  /** Score history: re-run the checks on each stored audit (page facts are kept, so this is cheap). No access check. */
+  function scores(clientId: string, auditsIn?: { id: string; finishedAt: string | null; pages: number; error: string | null; site: SiteFacts }[]) {
+    const domain = q<string | null>(`SELECT to_json(domain) FROM clients WHERE id = :'c'::uuid;`, { c: clientId });
+    const audits = auditsIn ?? q<{ id: string; finishedAt: string | null; pages: number; error: string | null; site: SiteFacts }[]>(`SELECT coalesce(json_agg(json_build_object('id', id, 'finishedAt', finished_at,
+      'pages', pages, 'error', error, 'site', site) ORDER BY started_at DESC), '[]') FROM (SELECT * FROM site_crawls WHERE client_id = :'c'::uuid AND role = 'client' AND purpose = 'audit' ORDER BY started_at DESC LIMIT 12) x;`, { c: clientId });
+    return audits.filter(a => a.finishedAt && !a.error).map(a => {
       const pages = q<PageFacts[]>(`SELECT coalesce(json_agg(json_build_object('url', url, 'status', status, 'ms', ms, 'title', title, 'description', description, 'h1', h1, 'words', words,
         'schemaTypes', schema_types, 'internalLinks', internal_links, 'canonical', canonical, 'noindex', noindex, 'images', images, 'imagesNoAlt', images_no_alt)), '[]')
         FROM crawl_pages WHERE crawl_id = :'id'::uuid;`, { id: a.id });
@@ -167,7 +174,6 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
       return { at: a.finishedAt, score: score(issues), pages: a.pages,
                counts: { high: issues.filter(i => i.severity === 'high').length, medium: issues.filter(i => i.severity === 'medium').length, low: issues.filter(i => i.severity === 'low').length } };
     });
-    return { running: running.has(clientId), domain, edit: d.edit, approve: d.approve, latest: d.audits[0] ?? null, history, fixes: d.fixes };
   }
 
   /** Approve or reject (site approve), or mark an approved fix done (site edit). */
@@ -188,6 +194,6 @@ export function createSiteHealth(o: { db: DbConfig; crawl?: CrawlOptions }) {
     if (!changed) throw new AuthError(409, status === 'done' ? 'A fix has to be approved before it’s marked done' : 'That fix can’t move to that state');
   }
 
-  return { start, run, runDue, overview, decide };
+  return { start, run, runDue, overview, scores, decide };
 }
 export type SiteHealth = ReturnType<typeof createSiteHealth>;
