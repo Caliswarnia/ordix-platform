@@ -27,6 +27,7 @@ import { createSiteCms } from './sitecms.ts';
 import { createMarketData } from './marketdata.ts';
 import { createStudio, PAGE_HEADERS, type StudioAi } from './studio.ts';
 import { createVideo, type Runner } from './video.ts';
+import { createInfra } from './infra.ts';
 import type { DbConfig } from './db.ts';
 
 const STATIC: Record<string, [string, string]> = {
@@ -59,7 +60,7 @@ export interface AppOptions {
   mediaDir?: string;                                      // uploaded images (served at /media/<name>)
   socialSchedule?: boolean;                               // publish scheduled posts when due (off in tests)
   siteSchedule?: boolean;                                 // weekly site health audits (off in tests)
-  opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/AWS calls for the ops agent (tests pass a fake)
+  opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/GoDaddy/AWS calls for the ops agent and agency infrastructure (tests pass a fake)
   assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)
   githubFetch?: typeof fetch;                             // GitHub calls for site-fix pull requests (tests pass a fake)
   prSyncMs?: number;                                      // how often pull request status is re-read (tests: 0)
@@ -104,7 +105,8 @@ export function createAppServer(o: AppOptions): Server {
   const market = createMarketData({ db: o.db, secrets: o.secrets, backlinks, fetchFn: o.marketFetch });
   const studio = createStudio({ db: o.db, secrets: o.secrets, social, ai: o.studioAi, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const video = createVideo({ db: o.db, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', runner: o.videoRunner });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video });
+  const infra = createInfra({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]));
 

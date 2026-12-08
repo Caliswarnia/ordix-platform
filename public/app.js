@@ -336,6 +336,7 @@
       var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
     }
+    if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
     if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
     if (!tabs.some(function (t) { return t[0] === route.tab; })) route.tab = tabs.length ? tabs[0][0] : '';
     var bodies = {
@@ -351,7 +352,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -379,6 +380,7 @@
     if (route.tab === 'backlinks') loadBacklinks();
     if (route.tab === 'studio') loadStudio();
     if (route.tab === 'video') loadVideo();
+    if (route.tab === 'infra') loadInfra();
   }
 
   // Connected accounts tab
@@ -583,7 +585,7 @@
   // The assistant: a panel on every page that answers questions from the data this person can see.
   // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
   var ask = { open: false, msgs: [], busy: false, status: null };
-  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', reports: 'Reports', accounts: 'Connected accounts' };
+  var TAB_NAMES = { seo: 'SEO', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
       : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', ops: 'Ordix ops' }[route.page] || route.page };
@@ -1479,6 +1481,80 @@
       }); });
       if (d.videos.some(function (v) { return v.status === 'processing'; }))
         videoTimer = setTimeout(function () { if (route.tab === 'video' && route.client === clientId) loadVideo(); }, 4000);
+    });
+  }
+  // Infrastructure tab (agency owner only): the client's Cloudflare, GitHub, GoDaddy and AWS, with the same
+  // propose → approve with a code → (confirm) → run rules as Ordix Ops.
+  var INFRA_NAMES = { cloudflare: 'Cloudflare', github: 'GitHub', godaddy: 'GoDaddy', aws: 'AWS' };
+  var INFRA_HELP = {
+    cloudflare: 'Cloudflare › My Profile › API Tokens › Create token: Zone › DNS › Edit and Zone › Zone › Read for this client’s zone only, plus Account › Cloudflare Pages › Edit if you list Pages projects.',
+    github: 'GitHub › Settings › Developer settings › Fine-grained tokens: only the listed repositories, Contents read and write.',
+    godaddy: 'developer.godaddy.com/keys › Create a Production key. Paste {"key":"…","secret":"…"}. GoDaddy opens its DNS API only to some accounts (for example ones with many domains); if it refuses, move the DNS to Cloudflare.',
+    aws: 'An IAM user in the client’s own AWS account with only the Lightsail, S3 or SES permissions it needs. Paste {"id":"AKIA…","secret":"…"}. The health platform’s AWS account is always refused.'
+  };
+  function loadInfra() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/infra').then(function (r) {
+      var box = $('panel'); if (!box || route.client !== clientId || route.tab !== 'infra') return;
+      if (r.status !== 200) { box.innerHTML = '<div class="card"><div class="empty"><span>' + esc(r.data.error) + '</span></div></div>'; return; }
+      var d = r.data, s = d.scope || { cloudflareZones: [], pagesProjects: [], githubRepos: [], godaddyDomains: [], awsAccount: null, awsRegion: 'us-east-2', awsServices: [] };
+      var c = clients.find(function (x) { return x.id === clientId; }) || {};
+      var opt = function (v, l) { return '<option value="' + esc(v) + '">' + esc(l || v) + '</option>'; };
+      var flat = function (mm) { return Object.keys(mm).reduce(function (a, k) { return a.concat(mm[k].map(function (x) { return [k, x]; })); }, []); };
+      var open = d.actions.filter(function (a) { return a.status === 'proposed' || (a.status === 'approved' && a.destructive); });
+      var html = '<div class="card"><div class="card-h"><h3>Waiting for your approval</h3><span class="small muted">Only you (the agency owner) see this tab</span></div>' + (open.length ? open.map(function (a) {
+        var act = a.status === 'proposed'
+          ? '<form class="row" data-iappr="' + a.id + '"><input class="inline" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Authenticator code" aria-label="Authenticator code"><button class="btn btn-s btn-p">Approve' + (a.destructive ? '' : ' and run') + '</button><button type="button" class="btn btn-s" data-irej="' + a.id + '">Reject</button></form>'
+          : '<form class="row" data-iconf="' + a.id + '"><input class="inline grow" placeholder="Type ' + esc(a.target) + ' to confirm" aria-label="Type the target to confirm"><button class="btn btn-s btn-p">Confirm and run</button><button type="button" class="btn btn-s" data-irej="' + a.id + '">Reject</button></form>';
+        return '<div class="card-b"><b>' + esc(a.summary) + '</b> ' + (a.destructive ? '<span class="pill p-bad">needs a second confirmation</span>' : '') +
+          '<div class="small muted">' + esc(INFRA_NAMES[a.provider]) + ' ' + esc(a.action) + ' · proposed by ' + esc(a.proposedBy) + '</div><pre class="draft" data-idiff="' + a.id + '"></pre>' + act + '</div>';
+      }).join('') : '<div class="empty"><span>Nothing to approve.</span></div>') + '</div>';
+      html += '<div class="card"><div class="card-h"><h3>Look something up</h3></div><form id="inf-read" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="ir-w">What</label><select id="ir-w">' + flat(d.reads).map(function (x) { return opt(x[0] + '|' + x[1], INFRA_NAMES[x[0]] + ': ' + x[1]); }).join('') + '</select></div>' +
+        '<div class="field"><label for="ir-t">Target</label><input id="ir-t" placeholder="zone, Pages project, owner/repo or domain"></div>' +
+        '<div class="field"><label for="ir-p">Options (JSON)</label><input id="ir-p" placeholder=\'{"path":"index.html"}\'></div></div><button class="btn btn-s">Look up</button><pre class="draft" id="ir-out" hidden></pre></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Propose a change</h3><span class="small muted">You see the diff and approve it before anything happens</span></div><form id="inf-prop" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="ip-a">Action</label><select id="ip-a">' + flat(d.actionsAvailable).map(function (x) { return opt(x[0] + '|' + x[1], INFRA_NAMES[x[0]] + ': ' + x[1]); }).join('') + '</select></div>' +
+        '<div class="field"><label for="ip-t">Target</label><input id="ip-t" placeholder="zone, Pages project, owner/repo, domain or instance"></div>' +
+        '<div class="field full"><label for="ip-p">Details (JSON)</label><input id="ip-p" placeholder=\'{"type":"TXT","name":"@","content":"…"}\'></div></div><button class="btn btn-s">Propose</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Recent changes</h3></div>' + (d.actions.length ? '<div class="tw"><table><thead><tr><th>Change</th><th>Status</th><th>Result</th></tr></thead><tbody>' +
+        d.actions.map(function (a) { return '<tr><td>' + esc(a.summary) + '<div class="small muted">' + esc(a.proposedBy) + (a.approvedBy ? ' · approved by ' + esc(a.approvedBy) : '') + '</div></td>' +
+          '<td><span class="pill ' + ({ done: 'p-good', failed: 'p-bad', rejected: '', proposed: 'p-warn', approved: 'p-info' }[a.status] || '') + '">' + esc(a.status) + '</span></td><td class="small mono">' + esc(a.result ? JSON.stringify(a.result) : '') + '</td></tr>'; }).join('') +
+        '</tbody></table></div>' : '<div class="empty"><span>No changes yet.</span></div>') + '</div>';
+      html += '<div class="card"><div class="card-h"><h3>Allowed list</h3><span class="small muted">Ordix can only look at and change what’s listed here</span></div><form id="inf-scope" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="is-z">Cloudflare zones</label><input id="is-z" placeholder="' + esc(c.domain || 'example.com') + '"></div>' +
+        '<div class="field"><label for="is-pp">Cloudflare Pages projects</label><input id="is-pp"></div>' +
+        '<div class="field"><label for="is-g">GitHub repositories</label><input id="is-g" placeholder="owner/repo"></div>' +
+        '<div class="field"><label for="is-gd">GoDaddy domains</label><input id="is-gd" placeholder="' + esc(c.domain || 'example.com') + '"></div>' +
+        '<div class="field"><label for="is-aa">AWS account</label><input id="is-aa" placeholder="12 digits"></div>' +
+        '<div class="field"><label for="is-ar">AWS region</label><input id="is-ar"></div>' +
+        '<div class="field"><label for="is-as">AWS services</label><input id="is-as" placeholder="lightsail, s3, ses"></div></div><button class="btn btn-s">Save allowed list</button></form></div>';
+      html += '<div class="card"><div class="card-h"><h3>Credentials</h3><span class="small muted">Kept in the secret store; give each one only what the list needs</span></div><div class="card-b">' +
+        (d.credentials.length ? d.credentials.map(function (k) { return '<div class="row small"><b>' + esc(INFRA_NAMES[k.provider]) + '</b> ' + esc(k.note || '') + ' <span class="muted">added by ' + esc(k.addedBy) + '</span> <button class="btn btn-s" data-irev="' + k.id + '">Revoke</button></div>'; }).join('') : '<p class="small muted">None yet.</p>') +
+        '<form id="inf-cred" class="form-grid"><div class="field"><label for="ic-p">Service</label><select id="ic-p">' + opt('cloudflare', 'Cloudflare API token') + opt('github', 'GitHub fine-grained token') + opt('godaddy', 'GoDaddy API key (JSON)') + opt('aws', 'AWS access key (JSON)') + '</select></div>' +
+        '<div class="field"><label for="ic-s">Token or key</label><input id="ic-s" type="password" autocomplete="off"></div><div class="field"><label for="ic-n">What it can do</label><input id="ic-n" placeholder="DNS edit for example.com"></div>' +
+        '<div class="full"><p class="small muted" id="ic-h"></p><button class="btn btn-s">Save credential</button></div></form></div></div>';
+      box.innerHTML = html;
+      open.forEach(function (a) { var pre = box.querySelector('[data-idiff="' + a.id + '"]'); if (pre) pre.textContent = a.diff; });
+      $('is-z').value = s.cloudflareZones.join(', '); $('is-pp').value = s.pagesProjects.join(', '); $('is-g').value = s.githubRepos.join(', '); $('is-gd').value = s.godaddyDomains.join(', ');
+      $('is-aa').value = s.awsAccount || ''; $('is-ar').value = s.awsRegion || 'us-east-2'; $('is-as').value = s.awsServices.join(', ');
+      var help = function () { $('ic-h').textContent = INFRA_HELP[$('ic-p').value]; }; help(); $('ic-p').addEventListener('change', help);
+      var after = function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); if (x.data && x.data.status === 'failed') toast('Failed: ' + x.data.error); else if (x.data && x.data.status) toast(x.data.status === 'approved' ? 'Approved; confirm to run it' : 'Done'); loadInfra(); };
+      var json = function (v) { try { return v.trim() ? JSON.parse(v) : {}; } catch (e) { toast('Details must be JSON'); return null; } };
+      box.querySelectorAll('[data-iappr]').forEach(function (fm) { fm.addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/infra/actions/' + fm.dataset.iappr + '/approve', { code: fm.querySelector('input').value }).then(after); }); });
+      box.querySelectorAll('[data-iconf]').forEach(function (fm) { fm.addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/infra/actions/' + fm.dataset.iconf + '/confirm', { target: fm.querySelector('input').value }).then(after); }); });
+      box.querySelectorAll('[data-irej]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/infra/actions/' + b.dataset.irej + '/reject', {}).then(after); }); });
+      box.querySelectorAll('[data-irev]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/infra/credentials/' + b.dataset.irev + '/revoke', {}).then(after); }); });
+      $('inf-read').addEventListener('submit', function (e) { e.preventDefault(); var w = $('ir-w').value.split('|'), p = json($('ir-p').value); if (!p) return;
+        api('POST', '/api/clients/' + clientId + '/infra/read', { provider: w[0], what: w[1], target: $('ir-t').value, params: p }).then(function (x) {
+          $('ir-out').textContent = x.status === 200 ? (x.data && typeof x.data.text === 'string' ? x.data.text : JSON.stringify(x.data, null, 2)) : x.data.error; $('ir-out').hidden = false; }); });
+      $('inf-prop').addEventListener('submit', function (e) { e.preventDefault(); var a = $('ip-a').value.split('|'), p = json($('ip-p').value); if (!p) return;
+        api('POST', '/api/clients/' + clientId + '/infra/actions', { provider: a[0], action: a[1], target: $('ip-t').value, params: p }).then(function (x) { if (x.status === 200) toast('Proposed. Check the diff and approve it.'); after(x.status === 200 ? { status: 200, data: {} } : x); }); });
+      $('inf-scope').addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/infra/scope', { cloudflareZones: $('is-z').value, pagesProjects: $('is-pp').value, githubRepos: $('is-g').value, godaddyDomains: $('is-gd').value,
+          awsAccount: $('is-aa').value.trim(), awsRegion: $('is-ar').value.trim(), awsServices: $('is-as').value }).then(function (x) { if (x.status === 200) toast('Allowed list saved'); after(x.status === 200 ? { status: 200, data: {} } : x); }); });
+      $('inf-cred').addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/infra/credentials', { provider: $('ic-p').value, secret: $('ic-s').value, note: $('ic-n').value }).then(function (x) { if (x.status === 200) toast('Credential saved'); after(x.status === 200 ? { status: 200, data: {} } : x); }); });
     });
   }
   var CHANGE_KIND = { new_page: 'New page', rewrite: 'Rewrite', schema: 'Schema', link: 'Internal links', speed: 'Speed' };

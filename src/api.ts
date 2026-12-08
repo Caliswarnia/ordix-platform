@@ -83,6 +83,15 @@
 //   POST /api/videos/:id/edit             { start, end, shape, fit, size, mute } a new edited copy (FFmpeg)   social or ads: edit
 //   POST /api/videos/:id/remove           delete the files, keep the record               social or ads: edit
 //   GET  /api/videos/:id/fcpxml           Final Cut Pro / DaVinci Resolve project (server.ts)   social or ads: view
+//   GET  /api/clients/:id/infra           infrastructure: allowed list, credentials, actions   agency owner only (404 otherwise)
+//   POST /api/clients/:id/infra/scope     { cloudflareZones, pagesProjects, githubRepos, godaddyDomains, awsAccount, awsRegion, awsServices }   owner
+//   POST /api/clients/:id/infra/credentials   { provider, secret, note }                 owner
+//   POST /api/infra/credentials/:id/revoke                                                 owner
+//   POST /api/clients/:id/infra/read      { provider, what, target, params }  runs at once    owner
+//   POST /api/clients/:id/infra/actions   { provider, action, target, params } -> diff, waits for approval   owner
+//   POST /api/infra/actions/:id/approve   { code } authenticator code; non-destructive runs   owner
+//   POST /api/infra/actions/:id/confirm   { target } typed target; destructive runs        owner
+//   POST /api/infra/actions/:id/reject                                                     owner
 //   GET  /api/agency/oauth-app            whether the agency uses its own Google/Meta/X app   team: view
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -102,6 +111,7 @@ import type { SitePrs } from './sitepr.ts';
 import type { SiteCms } from './sitecms.ts';
 import type { Studio } from './studio.ts';
 import type { Video } from './video.ts';
+import type { Infra } from './infra.ts';
 import type { MarketData } from './marketdata.ts';
 
 type Member = SignedIn & { workspace: Workspace };
@@ -122,7 +132,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -368,6 +378,19 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         if (method === 'POST') { const b = await body(req); o.ai.addCompetitor(m, clientId, str(b, 'name', 120), str(b, 'domain', 200)); return { ok: true }; }
       }
       if (method === 'GET' && parts[3] === 'competitors' && parts[4] === 'analysis' && parts.length === 5) return o.competitors.overview(m, clientId);
+      if (parts[3] === 'infra') {
+        if (method === 'GET' && parts.length === 4) return o.infra.overview(m, clientId);
+        if (method === 'POST' && parts.length === 5) {
+          const b = await body(req, 5e5);
+          const list = (k: string) => (Array.isArray(b[k]) ? b[k] as unknown[] : String(b[k] ?? '').split(/[\s,]+/)).map(x => String(x).trim()).filter(Boolean).slice(0, 20);
+          const params = (b.params && typeof b.params === 'object' ? b.params : {}) as Record<string, unknown>;
+          if (parts[4] === 'scope') { o.infra.saveScope(m, clientId, { cloudflareZones: list('cloudflareZones'), pagesProjects: list('pagesProjects'), githubRepos: list('githubRepos'),
+            godaddyDomains: list('godaddyDomains'), awsAccount: str(b, 'awsAccount', 12), awsRegion: str(b, 'awsRegion', 30), awsServices: list('awsServices') }); return { ok: true }; }
+          if (parts[4] === 'credentials') { o.infra.addCredential(m, clientId, str(b, 'provider'), typeof b.secret === 'string' ? b.secret.trim().slice(0, 4000) : '', str(b, 'note', 200)); return { ok: true }; }
+          if (parts[4] === 'read') return o.infra.read(m, clientId, str(b, 'provider'), str(b, 'what'), str(b, 'target', 200), params);
+          if (parts[4] === 'actions') return o.infra.propose(m, clientId, str(b, 'provider'), str(b, 'action'), str(b, 'target', 200), params);
+        }
+      }
       if (method === 'GET' && parts[3] === 'videos' && parts.length === 4) return o.video.list(m, clientId);
       if (method === 'GET' && parts[3] === 'studio' && parts.length === 4) return o.studio.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts.length === 5) {
@@ -423,6 +446,15 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'backlinks' && UUID.test(parts[2] ?? '') && parts.length === 3) {
       const b = await body(req);
       return o.backlinks.update(m, parts[2], { status: str(b, 'status') || undefined, contact: str(b, 'contact', 200) || undefined, note: str(b, 'note', 500) || undefined, draft: b.draft === true });
+    }
+    if (method === 'POST' && parts[1] === 'infra' && UUID.test(parts[3] ?? '') && parts.length === 5) {
+      if (parts[2] === 'credentials' && parts[4] === 'revoke') { o.infra.revokeCredential(m, parts[3]); return { ok: true }; }
+      if (parts[2] === 'actions') {
+        const b = await body(req);
+        if (parts[4] === 'approve') return o.infra.approve(m, parts[3], str(b, 'code', 12));
+        if (parts[4] === 'confirm') return o.infra.confirm(m, parts[3], str(b, 'target', 200));
+        if (parts[4] === 'reject') { o.infra.reject(m, parts[3]); return { ok: true }; }
+      }
     }
     if (method === 'POST' && parts[1] === 'videos' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'edit') { const { id, status } = o.video.edit(m, parts[2], await body(req)); return { id, status }; }

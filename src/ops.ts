@@ -13,8 +13,8 @@ import type { SecretStore } from './secrets.ts';
 export type OpsFetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) =>
   Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 export type Provider = 'cloudflare' | 'github' | 'aws';
-interface Client { id: string; name: string; scope: string; cloudflareZones: string[]; pagesProjects: string[]; githubRepos: string[]; awsAccount: string | null; awsRegion: string; awsServices: string[] }
-interface Plan { summary: string; diff: string; destructive: boolean; params: Record<string, unknown> }
+export interface Client { id: string; name: string; scope: string; cloudflareZones: string[]; pagesProjects: string[]; githubRepos: string[]; awsAccount: string | null; awsRegion: string; awsServices: string[] }
+export interface Plan { summary: string; diff: string; destructive: boolean; params: Record<string, unknown> }
 
 /** What can be read without approval, and what can be proposed. */
 export const READS: Record<Provider, string[]> = {
@@ -72,7 +72,7 @@ export function signAws(o: { method: string; url: string; region: string; servic
 const MAIL_RECORD = (r: { type: string; name: string; content?: string }) =>
   r.type === 'MX' || /^(autodiscover|_dmarc|selector\d\._domainkey|enterpriseregistration|enterpriseenrollment)\./i.test(r.name) || /^"?v=spf1/i.test(r.content ?? '');
 
-function providers(f: OpsFetch, now: () => Date) {
+export function providers(f: OpsFetch, now: () => Date) {
   async function call(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, label: string) {
     const r = await f(url, init); const text = await r.text();
     let data: any; try { data = text ? JSON.parse(text) : {}; } catch { data = text; }
@@ -241,7 +241,68 @@ function providers(f: OpsFetch, now: () => Date) {
       },
     };
   };
-  return { cf, gh, aws };
+  // GoDaddy: a production API key and secret (sso-key). GoDaddy's PUT replaces every record of a type and name, so
+  // the plan computes the full new set and shows it as the diff.
+  const gd = (keyJson: string) => {
+    const k = JSON.parse(keyJson) as { key: string; secret: string };
+    const h = { authorization: `sso-key ${k.key}:${k.secret}`, accept: 'application/json', 'content-type': 'application/json' };
+    const api = (path: string, init: { method?: string; body?: string } = {}) => call(`https://api.godaddy.com/v1${path}`, { ...init, headers: h }, 'GoDaddy');
+    const host = (domain: string, name: unknown) => { const s = String(name ?? '').trim().toLowerCase().replace(/\.$/, '');
+      const n = s === '' || s === '@' || s === domain ? '@' : s.endsWith('.' + domain) ? s.slice(0, -domain.length - 1) : s;
+      if (!/^(@|\*|[a-z0-9_*]([a-z0-9_.-]{0,250}[a-z0-9_])?)$/.test(n)) throw new AuthError(400, 'Give a record name inside the domain, like @ or www');
+      return n; };
+    const list = async (domain: string) => ((await api(`/domains/${encodeURIComponent(domain)}/records`)) as any[])
+      .map(r => ({ type: r.type, name: r.name, data: r.data, ttl: r.ttl, ...(r.priority != null ? { priority: r.priority } : {}) }));
+    const show = (r: any) => `${r.type} ${r.name} → ${r.data}${r.priority != null ? ` (priority ${r.priority})` : ''} · ttl ${r.ttl}`;
+    const path = (domain: string, type: string, name: string) => `/domains/${encodeURIComponent(domain)}/records/${type}/${encodeURIComponent(name)}`;
+    return {
+      async read(what: string, target: string) {
+        if (what === 'godaddy.dns_list') return list(target);
+        if (what === 'godaddy.domain') { const d = await api(`/domains/${encodeURIComponent(target)}`);
+          return { domain: d.domain, status: d.status, expires: d.expires, renewAuto: d.renewAuto, locked: d.locked, nameServers: d.nameServers, privacy: d.privacy }; }
+        throw new AuthError(400, 'Unknown read');
+      },
+      async plan(action: string, target: string, p: Record<string, any>): Promise<Plan> {
+        if (action === 'godaddy.nameservers') {
+          const ns = (Array.isArray(p.nameServers) ? p.nameServers : String(p.nameServers ?? '').split(/[\s,]+/)).map((x: unknown) => String(x).trim().toLowerCase().replace(/\.$/, '')).filter(Boolean);
+          if (ns.length < 2 || ns.length > 13 || ns.some((x: string) => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x))) throw new AuthError(400, 'Give at least two name servers, like ada.ns.cloudflare.com');
+          const cur = (await this.read('godaddy.domain', target) as any).nameServers ?? [];
+          return { summary: `Point ${target} at new name servers (moves all of its DNS; needs a second confirmation)`, diff: cur.map((x: string) => '- ' + x).concat(ns.map((x: string) => '+ ' + x)).join('\n'),
+                   destructive: true, params: { nameServers: ns } };
+        }
+        if (action !== 'godaddy.dns_upsert' && action !== 'godaddy.dns_delete') throw new AuthError(400, 'Unknown action');
+        const type = String(p.type ?? '').toUpperCase(), name = host(target, p.name);
+        if (!/^(A|AAAA|CNAME|TXT|MX|CAA|SRV|NS)$/.test(type)) throw new AuthError(400, 'Record type must be A, AAAA, CNAME, TXT, MX, CAA, SRV or NS');
+        const existing = (await list(target)).filter(r => r.type === type && r.name.toLowerCase() === name);
+        let next: any[];
+        if (action === 'godaddy.dns_delete') {
+          const pick = p.content ? existing.filter(r => r.data === p.content) : existing;
+          if (!pick.length) throw new AuthError(404, `No ${type} record named ${name}`);
+          if (pick.length > 1) throw new AuthError(400, 'More than one record matches; give the content of the one to delete');
+          next = existing.filter(r => r !== pick[0]);
+        } else {
+          if (typeof p.content !== 'string' || !p.content.trim()) throw new AuthError(400, 'Give the record content');
+          const rec = { type, name, data: p.content.trim(), ttl: Math.max(600, Number(p.ttl ?? 3600) || 3600), ...(type === 'MX' ? { priority: Number(p.priority ?? 10) } : {}) };
+          const drop = p.replaceContent ? existing.filter(r => r.data === p.replaceContent) : type === 'TXT' || type === 'MX' || type === 'NS' ? existing.filter(r => r.data === rec.data) : existing;
+          if (p.replaceContent && !drop.length) throw new AuthError(404, 'No record has that replaceContent');
+          next = existing.filter(r => !drop.includes(r)).concat([rec]);
+        }
+        const mail = [...existing, ...next].some(r => MAIL_RECORD({ type: r.type, name: r.name === '@' ? target : `${r.name}.${target}`, content: r.data }));
+        const removed = existing.filter(r => !next.includes(r)), added = next.filter(r => !existing.includes(r));
+        const diff = removed.map(r => '- ' + show(r)).concat(added.map(r => '+ ' + show(r))).join('\n') || '(no change)';
+        if (diff === '(no change)') throw new AuthError(400, 'That record is already there');
+        return { summary: `${action === 'godaddy.dns_delete' ? 'Delete' : existing.length && removed.length ? 'Change' : 'Add'} ${type} ${name === '@' ? target : `${name}.${target}`}${mail ? ' (company email record: needs a second confirmation)' : ''}`,
+                 diff, destructive: mail || action === 'godaddy.dns_delete', params: { type, name, records: next.map(r => ({ data: r.data, ttl: r.ttl, ...(r.priority != null ? { priority: r.priority } : {}) })) } };
+      },
+      async run(action: string, target: string, p: Record<string, any>) {
+        if (action === 'godaddy.nameservers') { await api(`/domains/${encodeURIComponent(target)}`, { method: 'PATCH', body: JSON.stringify({ nameServers: p.nameServers }) }); return { nameServers: p.nameServers }; }
+        if (p.records.length) await api(path(target, p.type, p.name), { method: 'PUT', body: JSON.stringify(p.records) });
+        else await api(path(target, p.type, p.name), { method: 'DELETE' });
+        return { type: p.type, name: p.name, records: p.records.length };
+      },
+    };
+  };
+  return { cf, gh, aws, gd };
 }
 
 // ---------------------------------------------------------------------------
