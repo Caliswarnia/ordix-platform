@@ -103,6 +103,10 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/writing         topic research done for this client              seo: view
+//   POST /api/clients/:id/writing/research   { keyword, location } Google's top 10, questions, terms (reused 3 days; 30 a day)   seo: edit
+//   POST /api/clients/:id/writing/check   { keyword, location, title, description, text } score a draft (not stored)   seo: edit
+//   POST /api/clients/:id/writing/page    { url, keyword, location } check a live page on the client's site (not stored)   seo: edit
 //   GET  /api/billing                     plan, standing, subscription, price          agency owner only (404 otherwise)
 //   POST /api/billing/checkout            -> { url } Stripe Checkout for the subscription   owner
 //   POST /api/billing/portal              -> { url } Stripe's customer portal (card, invoices, cancel)   owner
@@ -132,6 +136,7 @@ import { LAPSED_MESSAGE, type Billing } from './billing.ts';
 import type { Keywords } from './keywords.ts';
 import type { Traffic } from './traffic.ts';
 import type { LinkProfiles } from './linkprofile.ts';
+import type { Writing } from './writing.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -155,7 +160,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -444,6 +449,16 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           if (parts[4] === 'check') return o.keywords.checkNow(m, clientId);
           if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
             str(b, 'location', 120), str(b, 'device'));
+        }
+      }
+      if (parts[3] === 'writing') {
+        if (method === 'GET' && parts.length === 4) return o.writing.overview(m, clientId);
+        if (method === 'POST' && parts.length === 5) {
+          const b = await body(req, 3e5);
+          if (parts[4] === 'research') return o.writing.research(m, clientId, str(b, 'keyword', 120), str(b, 'location', 120));
+          if (parts[4] === 'check') return o.writing.check(m, clientId, { keyword: str(b, 'keyword', 120), location: str(b, 'location', 120), title: str(b, 'title', 300),
+            description: str(b, 'description', 500), text: typeof b.text === 'string' ? b.text.slice(0, 200000) : '' });
+          if (parts[4] === 'page') return o.writing.checkPage(m, clientId, str(b, 'url', 2000), str(b, 'keyword', 120), str(b, 'location', 120));
         }
       }
       if (parts[3] === 'link-profile' && parts.length === 4) {

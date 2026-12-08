@@ -35,8 +35,8 @@ export function robotsAllows(txt: string): (path: string) => boolean {
   };
 }
 
-const decode = (s: string) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
-const strip = (s: string) => decode(s.replace(/<[^>]+>/g, ' '));
+export const decode = (s: string) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+export const strip = (s: string) => decode(s.replace(/<[^>]+>/g, ' '));
 
 /** Page facts from HTML (regex-based on purpose: no dependencies, and only a few fields are needed). */
 export function parsePage(html: string, url: string, status: number, ms: number): PageFacts & { links: string[] } {
@@ -147,4 +147,31 @@ export async function crawlSite(domain: string, o: CrawlOptions = {}): Promise<{
     } catch { /* unreachable page: skip */ }
   }
   return { pages, blocked, site };
+}
+
+/** One page of a site, for the on-page check: public host only, robots.txt obeyed, redirects only within the
+ *  site, HTML only, at most 2 MB. The HTML is used in memory and not kept. */
+export async function fetchPage(pageUrl: string, domain: string, o: CrawlOptions = {}): Promise<{ url: string; status: number; html: string }> {
+  const f = o.fetchFn ?? ((u, i) => fetch(u, { ...(i as RequestInit), redirect: 'manual' }) as unknown as ReturnType<FetchFn>);
+  let u: URL; try { u = new URL(pageUrl); } catch { throw new Error('Enter the page’s full address, like https://example.com/page'); }
+  const host = (h: string) => h.toLowerCase().replace(/^www\./, '');
+  if (!/^https?:$/.test(u.protocol) || (host(u.hostname) !== domain && !host(u.hostname).endsWith('.' + domain)) || u.port) throw new Error(`Only pages on ${domain} can be checked`);
+  if (!(await (o.checkHost ?? isPublicHost)(u.hostname))) throw new Error('This site isn’t on the public internet');
+  const headers = { 'user-agent': USER_AGENT, accept: 'text/html' };
+  try {
+    const rb = await f(`${u.protocol}//${u.host}/robots.txt`, { headers } as never) as unknown as Response;
+    if (rb.status === 200 && !robotsAllows(await rb.text())(u.pathname + u.search)) throw new Error('robots');
+  } catch (e) { if ((e as Error).message === 'robots') throw new Error('The site’s robots.txt asks bots not to read this page'); }
+  let r = await f(u.toString(), { headers } as never) as unknown as Response;
+  for (let hops = 0; hops < 3 && r.status >= 300 && r.status < 400; hops++) {
+    const loc = r.headers?.get?.('location'); if (!loc) break;
+    const next = new URL(loc, u);
+    if ((host(next.hostname) !== domain && !host(next.hostname).endsWith('.' + domain)) || !/^https?:$/.test(next.protocol)) throw new Error('The page redirects to another site');
+    u = next; r = await f(u.toString(), { headers } as never) as unknown as Response;
+  }
+  if (!r.ok) throw new Error(`The page answered ${r.status}`);
+  if (!/html/i.test(r.headers?.get?.('content-type') ?? 'text/html')) throw new Error('That address isn’t a web page');
+  const html = await r.text();
+  if (html.length > 2e6) throw new Error('That page is too large to check');
+  return { url: u.toString(), status: r.status, html };
 }

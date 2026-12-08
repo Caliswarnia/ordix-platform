@@ -335,7 +335,7 @@
       return can(a[0], 'view');
     });
     // Keywords (research and rank tracking) sits right after SEO.
-    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords']); }
+    if (can('seo', 'view')) { var kat = tabs.findIndex(function (t) { return t[0] === 'seo'; }); tabs.splice(kat + 1, 0, ['keywords', 'Keywords'], ['writing', 'Writing']); }
     // The AI studio sits after Social: pages need Site health access, posts need Social access.
     if (can('site', 'view') || can('social', 'view')) {
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
@@ -361,7 +361,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -391,6 +391,51 @@
     if (route.tab === 'video') loadVideo();
     if (route.tab === 'infra') loadInfra();
     if (route.tab === 'keywords') loadKeywords();
+    if (route.tab === 'writing') loadWriting();
+  }
+
+  // Writing help: topic research (Google's top 10), a writing assistant for drafts, and a check of live pages.
+  function writingResult(x) {
+    var cls = x.score >= 80 ? 'p-good' : x.score >= 50 ? 'p-warn' : 'p-bad';
+    return '<div class="card-b"><p><span class="pill ' + cls + '">Score ' + x.score + ' / 100</span> <span class="small muted">' + num(x.words) + ' words · readability ' + x.readability.flesch +
+      (x.research ? '' : ' · no topic research used (connect DataForSEO or research the keyword for related terms)') + '</span></p><ul class="checks">' + x.checks.map(function (c) {
+        return '<li><span class="pill ' + (c.ok ? 'p-good' : 'p-warn') + '">' + (c.ok ? 'Good' : 'Fix') + '</span> <b>' + esc(c.label) + '</b> <span class="small muted">' + esc(c.detail) + '</span></li>'; }).join('') + '</ul>' +
+      (x.terms.length ? '<p class="small"><b>Related terms</b> (used ones in green): ' + x.terms.map(function (t) { return '<span class="pill ' + (t.used ? 'p-good' : '') + '">' + esc(t.term) + '</span>'; }).join(' ') + '</p>' : '') + '</div>';
+  }
+  function loadWriting(show) {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/writing').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, b = d.briefs.find(function (x) { return x.keyword + '|' + x.location === show; }) || d.briefs[0];
+      var html = '<div class="card"><div class="card-h"><h3>Topic research</h3><span class="small muted">' + (d.connected ? 'Google top 10 via DataForSEO · $' + Number(d.spentThisMonth).toFixed(2) + ' this month' : 'Needs the agency\u2019s DataForSEO login (Competitors tab)') + '</span></div>' +
+        (d.edit && d.connected ? '<form id="wr-r" class="card-b row" novalidate><input id="wr-k" class="inline" placeholder="Keyword, e.g. temp staffing phoenix" aria-label="Keyword"><input id="wr-l" class="inline" value="United States" aria-label="Location"><button class="btn btn-p">Research</button></form>' : '') +
+        (d.briefs.length > 1 ? '<div class="card-b row small">' + d.briefs.map(function (x) { return '<button class="btn btn-s" data-wb="' + esc(x.keyword + '|' + x.location) + '"' + (x === b ? ' aria-pressed="true"' : '') + '>' + esc(x.keyword) + '</button>'; }).join('') + '</div>' : '');
+      if (b) html += '<div class="card-b"><p class="small muted">\u201C' + esc(b.keyword) + '\u201D · ' + esc(b.location) + ' · ' + esc(when(b.at)) + '</p>' +
+        (b.terms.length ? '<p class="small"><b>Terms the top results use:</b> ' + b.terms.map(function (t) { return '<span class="pill">' + esc(t) + '</span>'; }).join(' ') + '</p>' : '') +
+        (b.questions.length ? '<p class="small"><b>Questions people ask</b></p><ul class="small">' + b.questions.map(function (q) { return '<li>' + esc(q) + '</li>'; }).join('') + '</ul>' : '') +
+        (b.related.length ? '<p class="small"><b>Related searches:</b> ' + b.related.map(esc).join(' · ') + '</p>' : '') + '</div>' +
+        '<div class="tw"><table><thead><tr><th class="num">#</th><th>Top result</th></tr></thead><tbody>' + b.results.map(function (x) {
+          return '<tr><td class="num">' + x.rank + '</td><td><a href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title) + '</a><div class="small muted">' + esc(x.domain) + ' · ' + esc(x.description) + '</div></td></tr>'; }).join('') + '</tbody></table></div>';
+      html += '</div>';
+      if (d.edit) html += '<div class="card"><div class="card-h"><h3>Writing assistant</h3><span class="small muted">Drafts are checked, not saved</span></div><form id="wr-c" class="card-b" novalidate><div class="form-grid">' +
+        '<div class="field"><label for="wc-k">Keyword</label><input id="wc-k" value="' + esc(b ? b.keyword : '') + '"></div><div class="field"><label for="wc-l">Location</label><input id="wc-l" value="' + esc(b ? b.location : 'United States') + '"></div>' +
+        '<div class="field full"><label for="wc-t">Title</label><input id="wc-t" maxlength="300"></div><div class="field full"><label for="wc-d">Meta description</label><input id="wc-d" maxlength="500"></div>' +
+        '<div class="field full"><label for="wc-x">Text</label><textarea id="wc-x" rows="10" placeholder="Paste or write the page text"></textarea></div></div><button class="btn btn-p">Check</button></form><div id="wr-cres"></div></div>' +
+        '<div class="card"><div class="card-h"><h3>Check a live page</h3></div><form id="wr-p" class="card-b row" novalidate><input id="wp-u" class="grow" placeholder="https://' + esc((clients.find(function (c) { return c.id === clientId; }) || {}).domain || 'example.com') + '/page" aria-label="Page address">' +
+        '<input id="wp-k" class="inline" placeholder="Keyword" aria-label="Keyword" value="' + esc(b ? b.keyword : '') + '"><button class="btn btn-p">Check page</button></form><div id="wr-pres"></div></div>';
+      $('panel').innerHTML = html;
+      root.querySelectorAll('[data-wb]').forEach(function (x) { x.addEventListener('click', function () { loadWriting(x.dataset.wb); }); });
+      if ($('wr-r')) $('wr-r').addEventListener('submit', function (e) { e.preventDefault(); var btn = this.querySelector('button'); btn.disabled = true; btn.textContent = 'Working\u2026';
+        api('POST', '/api/clients/' + clientId + '/writing/research', { keyword: $('wr-k').value, location: $('wr-l').value }).then(function (x) { if (x.status !== 200) toast(x.data.error); loadWriting(x.status === 200 ? x.data.keyword + '|' + x.data.location : null); }); });
+      if ($('wr-c')) $('wr-c').addEventListener('submit', function (e) { e.preventDefault(); $('wr-cres').innerHTML = '<p class="card-b muted">Checking\u2026</p>';
+        api('POST', '/api/clients/' + clientId + '/writing/check', { keyword: $('wc-k').value, location: $('wc-l').value, title: $('wc-t').value, description: $('wc-d').value, text: $('wc-x').value })
+          .then(function (x) { $('wr-cres').innerHTML = x.status === 200 ? writingResult(x.data) : '<p class="card-b err">' + esc(x.data.error) + '</p>'; }); });
+      if ($('wr-p')) $('wr-p').addEventListener('submit', function (e) { e.preventDefault(); $('wr-pres').innerHTML = '<p class="card-b muted">Reading the page\u2026</p>';
+        api('POST', '/api/clients/' + clientId + '/writing/page', { url: $('wp-u').value, keyword: $('wp-k').value, location: b ? b.location : 'United States' })
+          .then(function (x) { $('wr-pres').innerHTML = x.status === 200 ? '<div class="card-b small muted">' + esc(x.data.url) + '<br><b>Title:</b> ' + esc(x.data.title || '(none)') + '<br><b>H1:</b> ' + esc(x.data.h1 || '(none)') + '</div>' + writingResult(x.data)
+            : '<p class="card-b err">' + esc(x.data.error) + '</p>'; }); });
+    });
   }
 
   // Keywords: research (ideas, questions), what the site ranks for now, and daily rank tracking (DataForSEO).
@@ -670,7 +715,7 @@
   // The assistant: a panel on every page that answers questions from the data this person can see.
   // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
   var ask = { open: false, msgs: [], busy: false, status: null };
-  var TAB_NAMES = { seo: 'SEO', keywords: 'Keywords', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
+  var TAB_NAMES = { seo: 'SEO', keywords: 'Keywords', writing: 'Writing', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
       : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', billing: 'Billing', ops: 'Ordix ops' }[route.page] || route.page };
