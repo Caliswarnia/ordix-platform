@@ -104,6 +104,8 @@
 //   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/clients/:id/link-profile    backlink analytics: the client and looked-up domains   backlinks: view
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
+//   GET  /api/clients/:id/alerts          the client's alerts (areas the person can see) and their own choices   any of seo/site/backlinks view
+//   POST /api/clients/:id/alerts/prefs    { kinds, email } which alerts this person gets                  (their own)
 //   GET  /api/clients/:id/local           business profile, listings, local keywords with their latest map grid   seo: view
 //   POST /api/clients/:id/local/profile   { name, address, phone, website } the official details   seo: edit
 //   POST /api/clients/:id/local/find      find the Google Business Profile (DataForSEO; 5 a day)   seo: edit
@@ -145,6 +147,7 @@ import type { Traffic } from './traffic.ts';
 import type { LinkProfiles } from './linkprofile.ts';
 import type { Writing } from './writing.ts';
 import type { Local } from './local.ts';
+import type { Alerts } from './alerts.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -153,7 +156,7 @@ const KINDS = ['directory', 'association', 'citation_source', 'competitor_link',
 // Allowed while billing has lapsed: billing itself, and stopping, taking down or disconnecting things.
 const MAY_STOP = [/^\/api\/billing\//, /^\/api\/team\/[^/]+\/active$/, /^\/api\/paid\/[^/]+\/(pause|reject)$/, /^\/api\/posts\/[^/]+\/(unschedule|reject)$/,
   /^\/api\/connections\/[^/]+\/disconnect$/, /^\/api\/clients\/[^/]+\/(repo|cms|studio\/ai)\/disconnect$/, /^\/api\/studio\/[^/]+\/unpublish$/,
-  /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/, /^\/api\/local-keywords\/[^/]+\/pause$/];
+  /^\/api\/videos\/[^/]+\/remove$/, /^\/api\/infra\/credentials\/[^/]+\/revoke$/, /^\/api\/infra\/actions\/[^/]+\/reject$/, /^\/api\/assistant\/chat$/, /^\/api\/keywords\/[^/]+\/pause$/, /^\/api\/local-keywords\/[^/]+\/pause$/, /^\/api\/clients\/[^/]+\/alerts\/prefs$/];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function dbMessage(e: unknown, fallback: string): string {
@@ -168,7 +171,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -459,6 +462,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
             str(b, 'location', 120), str(b, 'device'));
         }
+      }
+      if (parts[3] === 'alerts') {
+        if (method === 'GET' && parts.length === 4) return o.alerts.overview(m, clientId);
+        if (method === 'POST' && parts[4] === 'prefs' && parts.length === 5) { const b = await body(req); return o.alerts.savePrefs(m, clientId, Array.isArray(b.kinds) ? b.kinds.slice(0, 10) : [], b.email !== false); }
       }
       if (parts[3] === 'local') {
         if (method === 'GET' && parts.length === 4) return o.local.overview(m, clientId);

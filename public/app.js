@@ -131,6 +131,9 @@
         route = { page: 'billing' }; history.replaceState(null, '', '/');
         if (back.get('billing') === 'done') setTimeout(function () { toast('Thanks. Your subscription is being set up; this page updates in a moment.'); }, 200);
       }
+      if (back.get('tab') === 'alerts' && clients.some(function (x) { return x.id === back.get('client'); })) {
+        route = { page: 'client', client: back.get('client'), tab: 'alerts' }; history.replaceState(null, '', '/');
+      }
       if (back.get('connected') && back.get('client')) {
         route = { page: 'client', client: back.get('client'), tab: 'accounts' };
         history.replaceState(null, '', '/');
@@ -346,6 +349,7 @@
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
     }
     if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
+    if (can('seo', 'view') || can('site', 'view') || can('backlinks', 'view')) tabs.push(['alerts', 'Alerts']);
     if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
     if (!tabs.some(function (t) { return t[0] === route.tab; })) route.tab = tabs.length ? tabs[0][0] : '';
     var bodies = {
@@ -361,7 +365,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() +
-        (['seo', 'keywords', 'writing', 'local', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['seo', 'keywords', 'writing', 'local', 'alerts', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -393,6 +397,29 @@
     if (route.tab === 'keywords') loadKeywords();
     if (route.tab === 'writing') loadWriting();
     if (route.tab === 'local') loadLocal();
+    if (route.tab === 'alerts') loadAlerts();
+  }
+
+  // Alerts: changes Ordix found for this client, and which ones this person gets by email.
+  function loadAlerts() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/alerts').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc((r.data || {}).error) + '</b></div></div>'; return; }
+      var d = r.data, p = d.prefs || { kinds: [], email: true };
+      var LBL = { rank: 'Keyword rankings (moves of 3+ places, top 10 and top 3)', ai: 'AI Overview citations gained or lost', local: 'Map-pack rankings', site: 'New high-priority site health issues', links: 'New and lost backlinks (weekly, uses DataForSEO)' };
+      var html = '<div class="card"><div class="card-h"><h3>My alerts for this client</h3><span class="small muted">' + (d.mail ? 'Sent as one email digest each hour there’s something new' : 'Email isn’t set up on this server yet; alerts still show below') + '</span></div>' +
+        '<form id="al-p" class="card-b" novalidate><ul class="checks">' + d.kinds.map(function (k) {
+          return '<li><label><input type="checkbox" data-ak="' + k + '"' + (p.kinds.indexOf(k) >= 0 ? ' checked' : '') + '> ' + esc(LBL[k]) + '</label></li>'; }).join('') +
+        '</ul><p><label><input type="checkbox" id="al-e"' + (p.email ? ' checked' : '') + '> Email me</label></p><button class="btn btn-p">Save</button></form></div>';
+      html += d.alerts.length ? '<div class="card"><div class="card-h"><h3>Recent alerts</h3></div><div class="card-b"><ul class="checks">' + d.alerts.map(function (a) {
+        return '<li><span class="pill ' + (a.good === true ? 'p-good' : a.good === false ? 'p-bad' : 'p-info') + '">' + (a.good === true ? '▲' : a.good === false ? '▼' : '•') + '</span> ' + esc(a.title) + ' <span class="small muted">' + esc(when(a.at)) + '</span></li>'; }).join('') + '</ul></div></div>'
+        : '<div class="card"><div class="empty"><b>No alerts yet</b><span>Ordix checks rankings, map grids, site health and backlinks and lists changes here.</span></div></div>';
+      $('panel').innerHTML = html;
+      $('al-p').addEventListener('submit', function (e) { e.preventDefault(); var ks = [];
+        root.querySelectorAll('[data-ak]:checked').forEach(function (c) { ks.push(c.dataset.ak); });
+        api('POST', '/api/clients/' + clientId + '/alerts/prefs', { kinds: ks, email: $('al-e').checked }).then(function (x) { toast(x.status === 200 ? 'Saved' : x.data.error); }); });
+    });
   }
 
   // Local SEO: the official business details, the Google Business Profile, a listings check, and map-pack rank grids.
