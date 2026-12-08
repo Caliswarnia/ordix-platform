@@ -133,6 +133,9 @@ export function createAppServer(o: AppOptions): Server {
     // Scheduled posts: look every minute for posts that are due.
     const tick = () => { social.runDue().catch(e => console.error(e)); };
     setInterval(tick, 60_000).unref();
+    // How published posts are doing: read back hourly (each post every 3 hours at first, then daily, for 30 days).
+    const stats = () => { social.refreshStats().catch(e => console.error(e)); };
+    setTimeout(stats, 3 * 60_000).unref(); setInterval(stats, 3600_000).unref();
   }
   const site = createSiteHealth({ db: o.db, crawl: o.crawl, afterAudit: id => fixAi.afterAudit(id) });
   if (o.siteSchedule) {

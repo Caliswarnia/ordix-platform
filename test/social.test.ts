@@ -47,6 +47,8 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Echelon Staffing Solutions', access_token: 'page-token-222' }, { id: '333', name: 'Echelon Careers', access_token: 'page-token-333' }] });
   if (p === '222') return json(200, { instagram_business_account: { id: 'ig-777' } });
   if (p === '333') return json(200, {});
+  if (/^\d+_\d+$/.test(p) && /reactions/.test(q.get('fields') ?? '')) return q.get('access_token')?.startsWith('page-token-') ? json(200, { reactions: { summary: { total_count: 12 } }, comments: { summary: { total_count: 3 } }, shares: { count: 2 } }) : json(400, { error: { code: 190 } });
+  if (p === 'ig-media-1' && /like_count/.test(q.get('fields') ?? '')) return json(200, { like_count: 40, comments_count: 5 });
   if (p === 'ig-media-1') return json(200, { permalink: 'https://www.instagram.com/p/abc/' });
   return json(404, { error: { message: 'unknown' } });
 };
@@ -182,4 +184,18 @@ test('approve first: posts from someone without approve access wait; an approver
   await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
   assert.throws(() => psql(cfg, `DELETE FROM social_posts WHERE id = '${x.id}';`), 'posts are never deleted');
   assert.equal((await other('POST', `/api/posts/${x.id}/submit`, {})).status, 404);
+});
+
+test('likes, comments and shares of published posts are read back, then not again until due', async () => {
+  const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' }), meta, mediaDir, publicUrl: 'https://app.ordixit.com' });
+  const n = await social.refreshStats();
+  assert.ok(n >= 2, `checked ${n}`);
+  assert.equal(await social.refreshStats(), 0, 'not due again yet');
+  const list = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts;
+  const both = list.find((p: any) => p.results?.instagram?.id === 'ig-media-1');
+  assert.deepEqual([both.metrics.facebook.likes, both.metrics.facebook.comments, both.metrics.facebook.shares], [12, 3, 2]);
+  assert.deepEqual([both.metrics.instagram.likes, both.metrics.instagram.comments, both.metrics.instagram.shares], [40, 5, null]);
+  assert.equal((await other('GET', `/api/clients/${echelon}/posts`)).status, 403);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_metrics';`), 0, 'numbers aren’t audited');
 });

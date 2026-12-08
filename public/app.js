@@ -1909,6 +1909,12 @@
       html += calendar(d.posts) + '</div>';
       var waiting = d.posts.filter(function (p) { return ['draft', 'waiting_approval', 'scheduled', 'failed', 'rejected', 'partly_published'].indexOf(p.status) >= 0; });
       var recent = d.posts.filter(function (p) { return p.status === 'published'; }).slice(0, 10);
+      var month = d.posts.filter(function (p) { return p.published_at && Date.parse(p.published_at) > Date.now() - 30 * 864e5; });
+      var tot = { likes: 0, comments: 0, shares: 0 }, counted = false;
+      month.forEach(function (p) { Object.keys(p.metrics || {}).forEach(function (n) { var x = p.metrics[n]; counted = true; tot.likes += x.likes || 0; tot.comments += x.comments || 0; tot.shares += x.shares || 0; }); });
+      if (month.length) html += '<div class="tiles"><div class="card tile"><span class="k">Published, last 30 days</span><span class="v">' + month.length + '</span></div>' +
+        (counted ? '<div class="card tile"><span class="k">Likes</span><span class="v">' + num(tot.likes) + '</span></div><div class="card tile"><span class="k">Comments</span><span class="v">' + num(tot.comments) + '</span></div><div class="card tile"><span class="k">Shares</span><span class="v">' + num(tot.shares) + '</span></div>'
+          : '<div class="card tile"><span class="k">Likes and comments</span><span class="v small">Read back within a few hours of posting</span></div>') + '</div>';
       html += postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
@@ -1937,9 +1943,15 @@
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
+        var mt = Object.keys(p.metrics || {}).map(function (n) { var x = p.metrics[n], bits = [];
+          if (x.likes != null) bits.push(num(x.likes) + ' like' + (x.likes === 1 ? '' : 's'));
+          if (x.comments != null) bits.push(num(x.comments) + ' comment' + (x.comments === 1 ? '' : 's'));
+          if (x.shares != null) bits.push(num(x.shares) + ' share' + (x.shares === 1 ? '' : 's'));
+          if (x.views != null) bits.push(num(x.views) + ' views');
+          return bits.length ? '<span class="muted">' + esc(netName(n)) + ': ' + bits.join(' \u00b7 ') + '</span>' : ''; }).filter(Boolean).join('<br>');
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
-        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
+        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }

@@ -157,7 +157,9 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         'gained', (SELECT coalesce(sum((result ->> 'gained')::int), 0) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'link_watch' AND error IS NULL AND pulled_at::date BETWEEN :'s'::date AND :'e'::date),
         'lost', (SELECT coalesce(sum((result ->> 'lost')::int), 0) FROM market_data_pulls WHERE client_id = :'c'::uuid AND kind = 'link_watch' AND error IS NULL AND pulled_at::date BETWEEN :'s'::date AND :'e'::date),
         'won', (SELECT count(*) FROM backlink_opportunities WHERE client_id = :'c'::uuid AND status = 'won' AND updated_at::date BETWEEN :'s'::date AND :'e'::date));`, v);
-    if (has('social')) out.social = q(`SELECT coalesce(json_agg(json_build_object('at', published_at, 'networks', networks, 'message', left(message, 140)) ORDER BY published_at), '[]')
+    if (has('social')) out.social = q(`SELECT coalesce(json_agg(json_build_object('at', published_at, 'networks', networks, 'message', left(message, 140),
+        'likes', (SELECT sum(likes) FROM social_metrics m WHERE m.post_id = social_posts.id), 'comments', (SELECT sum(comments) FROM social_metrics m WHERE m.post_id = social_posts.id),
+        'shares', (SELECT sum(shares) FROM social_metrics m WHERE m.post_id = social_posts.id)) ORDER BY published_at), '[]')
       FROM social_posts WHERE client_id = :'c'::uuid AND status IN ('published','partly_published') AND published_at::date BETWEEN :'s'::date AND :'e'::date;`, v);
     if (has('alerts')) out.alerts = q(`SELECT coalesce(json_agg(json_build_object('kind', kind, 'title', title, 'good', good, 'at', created_at) ORDER BY created_at DESC), '[]')
       FROM (SELECT * FROM alerts WHERE client_id = :'c'::uuid AND created_at::date BETWEEN :'s'::date AND :'e'::date ORDER BY created_at DESC LIMIT 15) a;`, v);
@@ -234,9 +236,13 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         doc.table(['Campaign', 'Spend', 'Clicks', 'Leads'], (x.campaigns ?? []).map((c: any) => [c.name, fmt(c.spend, 2), fmt(c.clicks), fmt(c.leads)]));
       } else if (s === 'social') {
         if (!x?.length) { none('No posts were published in this period.'); continue; }
-        doc.kpis([{ label: 'Posts published', value: fmt(x.length) }, { label: 'On Facebook', value: fmt(x.filter((p: any) => p.networks.includes('facebook')).length) },
-          { label: 'On Instagram', value: fmt(x.filter((p: any) => p.networks.includes('instagram')).length) }]);
-        doc.table(['Post', 'Date'], x.slice(0, 15).map((p: any) => [p.message || '(image)', String(p.at).slice(0, 10)]), [CW * 0.8, CW * 0.2]);
+        const sum = (k: string) => x.reduce((a: number, p: any) => a + Number(p[k] ?? 0), 0);
+        const counted = x.some((p: any) => p.likes != null || p.comments != null);
+        doc.kpis([{ label: 'Posts published', value: fmt(x.length) }, ...(counted ? [{ label: 'Likes', value: fmt(sum('likes')) }, { label: 'Comments', value: fmt(sum('comments')) }, { label: 'Shares', value: fmt(sum('shares')) }]
+          : [{ label: 'On Facebook', value: fmt(x.filter((p: any) => p.networks.includes('facebook')).length) }, { label: 'On Instagram', value: fmt(x.filter((p: any) => p.networks.includes('instagram')).length) }])]);
+        const top = counted ? [...x].sort((a: any, b: any) => (Number(b.likes ?? 0) + Number(b.comments ?? 0) * 2 + Number(b.shares ?? 0) * 3) - (Number(a.likes ?? 0) + Number(a.comments ?? 0) * 2 + Number(a.shares ?? 0) * 3)) : x;
+        doc.table(counted ? ['Post', 'Date', 'Likes', 'Comments'] : ['Post', 'Date'], top.slice(0, 15).map((p: any) => [p.message || '(image)', String(p.at).slice(0, 10), ...(counted ? [fmt(Number(p.likes ?? 0)), fmt(Number(p.comments ?? 0))] : [])]),
+          counted ? [CW * 0.58, CW * 0.16, CW * 0.13, CW * 0.13] : [CW * 0.8, CW * 0.2]);
       } else if (s === 'alerts') {
         if (!x?.length) { none('Nothing notable changed in this period.'); continue; }
         doc.table(['What changed', 'Date'], x.map((a: any) => [`${a.good === true ? '▲ ' : a.good === false ? '▼ ' : ''}${a.title}`, String(a.at).slice(0, 10)]), [CW * 0.82, CW * 0.18]);

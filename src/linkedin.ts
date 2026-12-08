@@ -6,6 +6,7 @@
 //   pages: GET /rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED, names: GET /rest/organizations/{id}
 //   image: POST /rest/images?action=initializeUpload { initializeUploadRequest: { owner } }, then PUT the bytes to uploadUrl
 //   post: POST /rest/posts (201; the post URN comes back in the x-restli-id header)
+//   likes and comments: GET /rest/socialActions/{post URN} (r_organization_social)
 // Every /rest call sends Linkedin-Version (YYYYMM; LINKEDIN_API_VERSION, default below) and X-Restli-Protocol-Version 2.0.0.
 
 export class LinkedInError extends Error {
@@ -13,7 +14,7 @@ export class LinkedInError extends Error {
   constructor(status: number, message: string, reconnect = false) { super(message); this.status = status; this.reconnect = reconnect; }
 }
 export interface LinkedInApp { clientId: string; clientSecret: string; redirectUri: string }
-export const LINKEDIN_SCOPES = ['w_organization_social', 'rw_organization_admin'];
+export const LINKEDIN_SCOPES = ['w_organization_social', 'r_organization_social', 'rw_organization_admin'];
 export const LINKEDIN_VERSION = '202611';
 export const LINKEDIN_LIMIT = 3000;
 
@@ -84,6 +85,11 @@ export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN
       if (!/^https:\/\/[^/]*linkedin\.com\//.test(url) || !image.startsWith('urn:li:image:')) throw new LinkedInError(502, 'LinkedIn didn’t accept the image');
       await call('PUT', url, { token, bytes });
       return image;
+    },
+    /** Likes and comments on a post (needs r_organization_social; connections made before it was asked for lack it). */
+    async stats(token: string, urn: string) {
+      const { data } = await call('GET', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(urn)}`, { token });
+      return { likes: Number(data?.likesSummary?.totalLikes ?? 0), comments: Number(data?.commentsSummary?.aggregatedTotalComments ?? data?.commentsSummary?.totalFirstLevelComments ?? 0), shares: null, views: null };
     },
     async post(token: string, org: string, p: { text: string; image?: string; altText?: string }) {
       const { headers } = await call('POST', 'https://api.linkedin.com/rest/posts', { token, json: {

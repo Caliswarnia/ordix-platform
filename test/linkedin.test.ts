@@ -61,6 +61,8 @@ const fakeLi = (async (url: string | URL | Request, init?: RequestInit) => {
   if (u.pathname === '/rest/images' && u.searchParams.get('action') === 'initializeUpload')
     return json(200, { value: { uploadUrlExpiresAt: Date.now() + 3600e3, uploadUrl: 'https://www.linkedin.com/dms-uploads/abc123/uploadedImage/0', image: 'urn:li:image:C4E10AQF' } });
   if (u.pathname === '/dms-uploads/abc123/uploadedImage/0' && method === 'PUT') return new Response('', { status: 201 });
+  if (u.pathname.startsWith('/rest/socialActions/')) return decodeURIComponent(u.pathname.slice(20)).startsWith('urn:li:share:')
+    ? json(200, { likesSummary: { totalLikes: 9, likedByCurrentUser: false }, commentsSummary: { aggregatedTotalComments: 4, totalFirstLevelComments: 3 } }) : json(404, {});
   if (u.pathname === '/rest/posts' && method === 'POST') return new Response('', { status: 201, headers: { 'x-restli-id': `urn:li:share:${7000 + calls.length}` } });
   return json(404, {});
 }) as typeof fetch;
@@ -130,7 +132,7 @@ test('connecting LinkedIn: authorization code, the pages the person administers 
   const u = new URL(start.data.url);
   assert.equal(u.origin + u.pathname, 'https://www.linkedin.com/oauth/v2/authorization');
   assert.equal(u.searchParams.get('redirect_uri'), 'https://app.ordixit.com/oauth/linkedin/callback');
-  assert.deepEqual(u.searchParams.get('scope')!.split(' ').sort(), ['rw_organization_admin', 'w_organization_social']);
+  assert.deepEqual(u.searchParams.get('scope')!.split(' ').sort(), ['r_organization_social', 'rw_organization_admin', 'w_organization_social']);
   const nop = await connect('nopages');
   assert.equal(nop.status, 400); assert.match(nop.data.error, /isn’t an admin of any company page/);
   const fin = await connect('good');
@@ -171,6 +173,20 @@ test('posting to LinkedIn as the chosen page: escaped text with the link, an upl
   // Several networks at once: LinkedIn goes out even when another network isn't ready.
   const multi = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin', 'x'], message: 'Both' });
   assert.match((await owner('POST', `/api/posts/${multi.data.id}/submit`, {})).data.error, /Connect the client’s X account first/);
+});
+
+test('LinkedIn likes and comments are read back for published posts', async () => {
+  const { createSocial } = await import('../src/social.ts');
+  const { createConnections } = await import('../src/connections.ts');
+  const li = createLinkedIn(fakeLi);
+  const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, linkedIn: li, linkedInApp: APP, publicUrl: 'https://app.ordixit.com' });
+  const social = createSocial({ db: cfg, connections: conns, meta: {} as any, linkedIn: li, mediaDir, publicUrl: 'https://app.ordixit.com' });
+  calls.length = 0;
+  assert.ok(await social.refreshStats() >= 1);
+  const sa = calls.find(c => c.path.startsWith('/rest/socialActions/'))!;
+  assert.match(decodeURIComponent(sa.path), /^\/rest\/socialActions\/urn:li:share:\d+$/);
+  const p = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.results?.linkedin?.id);
+  assert.deepEqual([p.metrics.linkedin.likes, p.metrics.linkedin.comments, p.metrics.linkedin.shares], [9, 4, null]);
 });
 
 test('scheduled LinkedIn posts go out when due', async () => {

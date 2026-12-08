@@ -121,7 +121,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       SELECT json_build_object('ok', can_reach_client(:'c'::uuid) AND current_can('social', 'view'),
         'edit', current_can('social', 'edit'), 'approve', current_can('social', 'approve'),
         'mode', (SELECT live_actions FROM agencies WHERE id = current_agency_id()),
-        'posts', (SELECT coalesce(json_agg(to_json(p) ORDER BY coalesce(p.scheduled_at, p.published_at, p.created_at) DESC), '[]')
+        'posts', (SELECT coalesce(json_agg(to_jsonb(p) || jsonb_build_object('metrics', (SELECT coalesce(jsonb_object_agg(x.network, jsonb_build_object('likes', x.likes, 'comments', x.comments, 'shares', x.shares, 'views', x.views, 'at', x.checked_at)), '{}')
+                    FROM social_metrics x WHERE x.post_id = p.id AND x.error IS NULL)) ORDER BY coalesce(p.scheduled_at, p.published_at, p.created_at) DESC), '[]')
                   FROM social_posts p WHERE p.client_id = :'c'::uuid));`, { c: clientId });
     if (!d.ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
     const pages = q<{ id: string; label: string }[]>(`
@@ -359,6 +360,60 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return { rows: view, ok: rows.length, bad: 0, created: rows.length, scheduled, waiting };
   }
 
+
+  /** Reads back likes, comments, shares and views of posts published in the last 30 days: every 3 hours for the
+   *  first 2 days, then daily; up to 100 posts a run. A network failing is kept as that row's error. */
+  async function refreshStats(): Promise<number> {
+    const due = q<{ id: string; clientId: string; pageId: string; network: Network; ext: string }[]>(`
+      SELECT coalesce(json_agg(json_build_object('id', p.id, 'clientId', p.client_id, 'pageId', p.page_id, 'network', n.key, 'ext', n.value->>'id')), '[]') FROM (
+        SELECT p.* FROM social_posts p WHERE p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '30 days' AND agency_may_act(p.agency_id)
+          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin') AND n.value ? 'id'
+            AND NOT EXISTS (SELECT 1 FROM social_metrics m WHERE m.post_id = p.id AND m.network = n.key
+              AND m.checked_at > now() - CASE WHEN p.published_at > now() - interval '2 days' THEN interval '3 hours' ELSE interval '23 hours' END))
+          ORDER BY p.published_at DESC LIMIT 100) p, jsonb_each(p.results) n
+      WHERE n.key IN ('facebook','instagram','x','linkedin') AND n.value ? 'id';`);
+    const save = (d: { id: string; network: string }, v: { likes?: number | null; comments?: number | null; shares?: number | null; views?: number | null; error?: string }) =>
+      q(`INSERT INTO social_metrics (post_id, network, agency_id, client_id, likes, comments, shares, views, error)
+           SELECT p.id, :'n', p.agency_id, p.client_id, nullif(:'l', '')::int, nullif(:'c', '')::int, nullif(:'s', '')::int, nullif(:'v', '')::int, nullif(:'e', '') FROM social_posts p WHERE p.id = :'p'::uuid
+         ON CONFLICT (post_id, network) DO UPDATE SET likes = coalesce(EXCLUDED.likes, CASE WHEN EXCLUDED.error IS NULL THEN NULL ELSE social_metrics.likes END),
+           comments = coalesce(EXCLUDED.comments, CASE WHEN EXCLUDED.error IS NULL THEN NULL ELSE social_metrics.comments END),
+           shares = coalesce(EXCLUDED.shares, CASE WHEN EXCLUDED.error IS NULL THEN NULL ELSE social_metrics.shares END),
+           views = coalesce(EXCLUDED.views, CASE WHEN EXCLUDED.error IS NULL THEN NULL ELSE social_metrics.views END),
+           error = EXCLUDED.error, checked_at = now(); SELECT 'null'::json;`,
+        { p: d.id, n: d.network, l: v.likes == null ? '' : String(Math.round(v.likes)), c: v.comments == null ? '' : String(Math.round(v.comments)),
+          s: v.shares == null ? '' : String(Math.round(v.shares)), v: v.views == null ? '' : String(Math.round(v.views)), e: (v.error ?? '').slice(0, 300) });
+    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
+    const group = <K extends string>(list: typeof due, key: (d: (typeof due)[number]) => K) => { const g = new Map<K, typeof due>(); for (const d of list) { const k = key(d); g.set(k, [...(g.get(k) ?? []), d]); } return g; };
+    // Facebook and Instagram: one Page token per Page.
+    for (const [k, list] of group(due.filter(d => d.network === 'facebook' || d.network === 'instagram'), d => `${d.clientId}|${d.pageId}`)) {
+      try {
+        const [clientId, pageId] = k.split('|');
+        const conn = q<string | null>(`SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+          WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND pr.external_id = :'pg' AND c.status = 'connected' ORDER BY c.connected_at DESC LIMIT 1;`, { c: clientId, pg: pageId });
+        if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected');
+        const got = await o.meta.engagement(await o.connections.accessToken(conn), pageId, list.map(d => ({ network: d.network as 'facebook' | 'instagram', id: d.ext })));
+        for (const d of list) save(d, got[d.ext] ?? { error: 'No numbers came back' });
+      } catch (e) { fail(list, e); }
+    }
+    for (const [clientId, list] of group(due.filter(d => d.network === 'x'), d => d.clientId)) {
+      try {
+        const acct = xAccount(clientId);
+        if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected');
+        const got = await x.metrics(await o.connections.accessToken(acct.conn), list.map(d => d.ext));
+        for (const d of list) save(d, got[d.ext] ?? { error: 'X didn’t return this post (it may have been deleted)' });
+      } catch (e) { fail(list, e); }
+    }
+    for (const [clientId, list] of group(due.filter(d => d.network === 'linkedin'), d => d.clientId)) {
+      try {
+        const page = linkedInPage(clientId);
+        if (!page) throw new AuthError(409, 'The client’s LinkedIn page isn’t connected');
+        const token = await o.connections.accessToken(page.conn);
+        for (const d of list) { try { save(d, await li.stats(token, d.ext)); } catch (e) { if (e instanceof LinkedInError && e.status === 403) e.message = 'LinkedIn refused reading the numbers. Reconnect LinkedIn so it can allow it.'; fail([d], e); } }
+      } catch (e) { fail(list, e); }
+    }
+    return due.length;
+  }
+
   /** Saves an uploaded JPEG or PNG (a data: URL from the browser) and returns its public address. */
   function upload(m: Member, clientId: string, dataUrl: string, originalName: string): { url: string } {
     const mt = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
@@ -388,6 +443,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     try { return { body: readFileSync(join(o.mediaDir, name)), type }; } catch { return null; }
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats };
 }
 export type Social = ReturnType<typeof createSocial>;

@@ -51,6 +51,8 @@ const fakeX = (async (url: string | URL | Request, init?: RequestInit) => {
   if (!access.has(bearer)) return json(401, { title: 'Unauthorized', detail: 'Unauthorized', status: 401 });
   if (u.pathname === '/2/users/me') return json(200, { data: { id: '1500', username: 'EchelonJobs', name: 'Echelon Staffing' } });
   if (u.pathname === '/2/media/upload' && method === 'POST') return body?.media_category === 'tweet_image' && body?.media ? json(200, { data: { id: '9100', media_key: '3_9100' } }) : json(400, { detail: 'bad media' });
+  if (u.pathname === '/2/tweets' && method === 'GET') return u.searchParams.get('tweet.fields') === 'public_metrics'
+    ? json(200, { data: u.searchParams.get('ids')!.split(',').map(id => ({ id, text: 't', public_metrics: { like_count: 7, reply_count: 2, retweet_count: 3, quote_count: 1, impression_count: 950 } })) }) : json(400, {});
   if (u.pathname === '/2/tweets' && method === 'POST') return json(201, { data: { id: String(7000 + calls.length), text: body.text ?? '' } });
   return json(404, {});
 }) as typeof fetch;
@@ -173,6 +175,19 @@ test('refresh tokens rotate: each refresh stores the new one, so a restarted ser
   assert.equal(JSON.parse(secrets.get(connection().ref!)).refreshToken, 'refresh-3');
 });
 
+test('X likes, replies, reposts and views are read back for published posts', async () => {
+  const { createSocial } = await import('../src/social.ts');
+  const { createConnections } = await import('../src/connections.ts');
+  const x = createX(fakeX);
+  const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, x, xApp: APP, publicUrl: 'https://app.ordixit.com' });
+  const social = createSocial({ db: cfg, connections: conns, meta: {} as any, x, mediaDir, publicUrl: 'https://app.ordixit.com' });
+  calls.length = 0;
+  assert.equal(await social.refreshStats(), 3);
+  assert.equal(calls.filter(c => c.method === 'GET' && c.path === '/2/tweets').length, 1, 'one read for all of the client’s posts');
+  const p = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.results?.x?.id);
+  assert.deepEqual(p.metrics.x, { likes: 7, comments: 2, shares: 4, views: 950, at: p.metrics.x.at });
+});
+
 test('a revoked X grant marks the connection for reconnecting; disconnecting revokes the token', async () => {
   refreshValid = new Set();                              // the account owner revoked Ordix in X
   await startServer();
@@ -186,6 +201,6 @@ test('a revoked X grant marks the connection for reconnecting; disconnecting rev
   assert.equal((await owner('POST', `/api/connections/${id}/disconnect`, {})).status, 200);
   const rv = calls.find(c => c.path === '/2/oauth2/revoke');
   assert.equal(rv?.auth, BASIC);
-  assert.equal(rv?.body.token, 'refresh-3');
+  assert.equal(rv?.body.token, 'refresh-4', 'the newest refresh token (the stats read rotated it once more)');
   assert.equal(query<string>(cfg, `SELECT to_json(status) FROM connections WHERE id = '${id}';`), 'disconnected');
 });

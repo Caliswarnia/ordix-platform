@@ -79,6 +79,14 @@ export function createX(fetchFn: typeof fetch = fetch) {
       if (!id) throw new XError(502, 'X didn’t accept the image');
       return String(id);
     },
+    /** Likes, replies, reposts (with quotes) and views of up to 100 posts. Each read uses the app's X credits. */
+    async metrics(token: string, ids: string[]) {
+      const d = await call('GET', `https://api.x.com/2/tweets?ids=${ids.slice(0, 100).map(encodeURIComponent).join(',')}&tweet.fields=public_metrics`, { token });
+      const out: Record<string, { likes: number; comments: number; shares: number; views: number | null }> = {};
+      for (const t of d?.data ?? []) { const m = t.public_metrics ?? {};
+        out[String(t.id)] = { likes: m.like_count ?? 0, comments: m.reply_count ?? 0, shares: (m.retweet_count ?? 0) + (m.quote_count ?? 0), views: m.impression_count ?? null }; }
+      return out;
+    },
     async post(token: string, username: string, p: { text: string; mediaIds?: string[] }) {
       const d = await call('POST', 'https://api.x.com/2/tweets', { token, json: { ...(p.text ? { text: p.text } : {}), ...(p.mediaIds?.length ? { media: { media_ids: p.mediaIds } } : {}) } });
       if (!d?.data?.id) throw new XError(502, 'X didn’t confirm the post');

@@ -139,6 +139,23 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
         }
       }
     },
+    /** Likes (reactions), comments and shares of posts Ordix published to the Page and its Instagram account. */
+    async engagement(token: string, pageId: string, items: { network: 'facebook' | 'instagram'; id: string }[]) {
+      const pt = await pageToken(token, pageId);
+      const out: Record<string, { likes: number | null; comments: number | null; shares: number | null; error?: string }> = {};
+      for (const it of items) {
+        try {
+          if (it.network === 'facebook') {
+            const d = await get(it.id, pt, { fields: 'reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares' });
+            out[it.id] = { likes: d.reactions?.summary?.total_count ?? 0, comments: d.comments?.summary?.total_count ?? 0, shares: d.shares?.count ?? 0 };
+          } else {
+            const d = await get(it.id, pt, { fields: 'like_count,comments_count' });
+            out[it.id] = { likes: d.like_count ?? null, comments: d.comments_count ?? null, shares: null };
+          }
+        } catch (e) { if (!(e instanceof MetaError)) throw e; out[it.id] = { likes: null, comments: null, shares: null, error: e.message }; }
+      }
+      return out;
+    },
     /** A Page's followers and recent posts with reactions, comments and shares. The Page token is
      *  fetched for this request only and never stored. */
     async pageReport(token: string, pageId: string) {
