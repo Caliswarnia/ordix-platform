@@ -173,3 +173,34 @@ test('approve-first agencies need SEO approve to publish; Google refusing is exp
   assert.equal(r.status, 502); assert.match(r.data.error, /approved Ordix for the Business Profile APIs/);
   refuse = false;
 });
+
+test('Social tab: posts go to the Business Profile too, now or scheduled, recorded like Local tab posts', async () => {
+  refuse = false;
+  const ov = (await owner('GET', `/api/clients/${smiles}/posts`)).data;
+  assert.equal(ov.gbpLocation, 'Desert Smiles (1 Main St, Phoenix)'); assert.equal(ov.gbpLimit, 1500);
+  const long = await owner('POST', `/api/clients/${smiles}/posts`, { networks: ['google'], message: 'x'.repeat(1600) });
+  assert.match((await owner('POST', `/api/posts/${long.data.id}/submit`, {})).data.error, /up to 1,500 characters; this one is 1600/);
+  const img = await owner('POST', `/api/clients/${smiles}/posts`, { networks: ['google'], message: '', image_url: 'https://cdn.example/a.png' });
+  assert.match((await owner('POST', `/api/posts/${img.data.id}/submit`, {})).data.error, /need text/);
+  psql(cfg, `ALTER TABLE gbp_posts DISABLE TRIGGER USER; DELETE FROM gbp_posts; ALTER TABLE gbp_posts ENABLE TRIGGER USER;`);
+  calls.length = 0;
+  const d = await owner('POST', `/api/clients/${smiles}/posts`, { networks: ['google'], message: 'Free whitening consults this week', link_url: 'https://smiles.example/book', image_url: 'https://cdn.example/smile.jpg' });
+  const r = await owner('POST', `/api/posts/${d.data.id}/submit`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.equal(r.data.post.results.google.url, 'https://local.google.com/new');
+  const sent = calls.find(c => c.method === 'POST' && c.url.endsWith(`${LOC}/localPosts`))!;
+  assert.deepEqual(sent.body, { languageCode: 'en-US', topicType: 'STANDARD', summary: 'Free whitening consults this week',
+    callToAction: { actionType: 'LEARN_MORE', url: 'https://smiles.example/book' }, media: [{ mediaFormat: 'PHOTO', sourceUrl: 'https://cdn.example/smile.jpg' }] });
+  assert.deepEqual(query(cfg, `SELECT json_build_object('by', posted_by, 'cta', cta_type, 'url', cta_url) FROM gbp_posts ORDER BY posted_at DESC LIMIT 1;`),
+    { by: 'owner@ordix.example', cta: 'LEARN_MORE', url: 'https://smiles.example/book' });
+  // Google refusing shows on the post; the 10 a day limit is shared with the Local tab.
+  refuse = true;
+  const f = await owner('POST', `/api/clients/${smiles}/posts`, { networks: ['google'], message: 'Refused' });
+  const rf = await owner('POST', `/api/posts/${f.data.id}/submit`, {});
+  assert.equal(rf.data.post.status, 'failed'); assert.match(rf.data.post.results.google.error, /owner or manager of this Business Profile/);
+  refuse = false;
+  psql(cfg, `INSERT INTO gbp_posts (agency_id, client_id, location, google_name, summary, posted_by) SELECT agency_id, id, '${LOC}', 'n', 's', 't' FROM clients, generate_series(1, 9) WHERE id = '${smiles}';`);
+  const lim = await owner('POST', `/api/clients/${smiles}/posts`, { networks: ['google'], message: 'Eleventh' });
+  assert.match((await owner('POST', `/api/posts/${lim.data.id}/submit`, {})).data.post.results.google.error, /10 Business Profile posts/);
+});

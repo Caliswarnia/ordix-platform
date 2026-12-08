@@ -129,7 +129,7 @@ export function createGoogle(o: { fetchFn?: FetchFn } = {}) {
     async gbpPosts(token: string, location: string) {
       return ((await call(`${GBP}/${location}/localPosts?pageSize=20`, token)).localPosts ?? []) as any[];
     },
-    async gbpCreatePost(token: string, location: string, post: { summary: string; callToAction?: { actionType: string; url?: string } }) {
+    async gbpCreatePost(token: string, location: string, post: { summary: string; callToAction?: { actionType: string; url?: string }; media?: { mediaFormat: 'PHOTO'; sourceUrl: string }[] }) {
       return call(`${GBP}/${location}/localPosts`, token, { method: 'POST', body: { languageCode: 'en-US', topicType: 'STANDARD', ...post } }) as Promise<{ name: string; searchUrl?: string; state?: string }>;
     },
     async gbpDeletePost(token: string, name: string) {

@@ -227,8 +227,8 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
     const brief = b.brief.trim();
     if (brief.length < 10) throw new AuthError(400, 'Describe what you want in a sentence or two');
     if (b.linkUrl && !/^https:\/\/\S+$/.test(b.linkUrl)) throw new AuthError(400, 'Links must start with https://');
-    const networks = [...new Set(b.networks.filter(n => ['facebook', 'instagram', 'x', 'linkedin'].includes(n)))];
-    if (kind === 'social_post' && !networks.length) throw new AuthError(400, 'Choose Facebook, Instagram, X, LinkedIn or a mix');
+    const networks = [...new Set(b.networks.filter(n => ['facebook', 'instagram', 'x', 'linkedin', 'google'].includes(n)))];
+    if (kind === 'social_post' && !networks.length) throw new AuthError(400, 'Choose where to post');
     const who = aiFor(clientId);
     limit(clientId);
     const about = facts(m, clientId);
@@ -251,7 +251,7 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
     }
 
     const xNote = networks.includes('x') ? ' Each post must fit on X: at most 240 characters, not counting the link.' : '';
-    const r = await who_write(who, `You are a social media copywriter for small businesses. Write posts for ${networks.join(', ')}.
+    const r = await who_write(who, `You are a social media copywriter for small businesses. Write posts for ${networks.map(n => n === 'google' ? 'Google Business Profile' : n === 'x' ? 'X' : n).join(', ')}.
 Reply with only JSON in this shape: {"posts":[{"text":"..."},{"text":"..."},{"text":"..."}]} with three different options.${xNote}
 Don't put the link in the text (it's added separately). Hashtags: at most three, only if useful. Never invent facts (prices, phone numbers, reviews, statistics, awards); use a [placeholder] instead.`,
       `${about}\n\nLink for the post: ${b.linkUrl || '(none)'}\n\nBrief:\n${brief}`);

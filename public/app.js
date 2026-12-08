@@ -1937,8 +1937,8 @@
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
-          return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(n) + '</a>' : x.error ? '<span class="err small">' + esc(n) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
-        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + '</td><td>' + esc(p.networks.join(', ')) + '</td>' +
+          return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
+        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
@@ -1948,7 +1948,7 @@
     if ($('cal-next')) $('cal-next').addEventListener('click', function () { nav(1); });
     var open = function (p) { composer = { clientId: clientId, p: p }; renderComposer(d); };
     if ($('ps-new')) $('ps-new').addEventListener('click', function () {
-      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage) ? ['facebook'] : d.xAccount ? ['x'] : ['linkedin'], message: '', link_url: '', image_url: '', scheduled_at: '' });
+      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage && !d.gbpLocation) ? ['facebook'] : d.xAccount ? ['x'] : d.linkedInPage ? ['linkedin'] : ['google'], message: '', link_url: '', image_url: '', scheduled_at: '' });
     });
     $('posts').querySelectorAll('[data-post]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.post; });
@@ -1965,17 +1965,19 @@
       });
     }); });
   }
+  function netName(n) { return { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile' }[n] || n; }
   function renderComposer(d) {
     var p = composer.p, has = function (n) { return p.networks.indexOf(n) >= 0; };
     $('posts').innerHTML = '<div class="card"><div class="card-h"><h3>' + (p.id ? 'Edit post' : 'New post') + '</h3><button class="btn btn-s" id="pc-close">Close</button></div>' +
       '<form id="pc" class="card-b" novalidate>' +
       (d.pages.length ? '<div class="field"><label for="pc-page">Post as</label><select id="pc-page"><option value="">Choose a Page</option>' + d.pages.map(function (x) {
         return '<option value="' + esc(x.id) + '"' + (x.id === p.page_id ? ' selected' : '') + '>' + esc(x.label) + '</option>'; }).join('') + '</select></div>'
-        : d.xAccount || d.linkedInPage ? '' : '<p class="err">Connect the client’s Meta, X or LinkedIn account in Connected accounts first.</p>') +
+        : d.xAccount || d.linkedInPage || d.gbpLocation ? '' : '<p class="err">Connect the client’s Meta, X, LinkedIn or Google account in Connected accounts first.</p>') +
       '<fieldset class="field nets"><legend class="small"><b>Where</b></legend><label class="row small"><input type="checkbox" id="pc-fb"' + (has('facebook') ? ' checked' : '') + '> Facebook Page</label>' +
       '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label>' +
       '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label>' +
-      '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label></fieldset>' +
+      '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in Ordix)' : ' (connect it in Connected accounts)') + '</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label></fieldset>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
@@ -2008,13 +2010,13 @@
     });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
-      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin'].filter(Boolean);
+      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google'].filter(Boolean);
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim();
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }
     function save() {
       collect();
-      if (!p.networks.length) { $('pc-err').textContent = 'Choose Facebook, Instagram, X, LinkedIn or a mix'; return Promise.resolve(null); }
+      if (!p.networks.length) { $('pc-err').textContent = 'Choose where to post'; return Promise.resolve(null); }
       return api('POST', '/api/clients/' + composer.clientId + '/posts', p).then(function (r) {
         if (r.status !== 200) { $('pc-err').textContent = r.data.error; return null; }
         p.id = r.data.id; return r.data;
@@ -2317,7 +2319,7 @@
           '<div class="field"><label for="sg-k">What</label><select id="sg-k">' + kinds.map(function (k) { return '<option value="' + k[0] + '">' + k[1] + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label for="sg-l">Link (call to action)</label><input id="sg-l" placeholder="https://"></div>' +
           '<div class="field full"><label for="sg-b">Brief</label><textarea id="sg-b" rows="4" placeholder="Who it’s for, the offer, the tone, anything it must say"></textarea></div>' +
-          '<div class="field full" id="sg-nets"><label>Networks</label><label class="small"><input type="checkbox" value="facebook" checked> Facebook</label> <label class="small"><input type="checkbox" value="instagram"> Instagram</label> <label class="small"><input type="checkbox" value="x"> X</label> <label class="small"><input type="checkbox" value="linkedin"> LinkedIn</label></div>' +
+          '<div class="field full" id="sg-nets"><label>Networks</label><label class="small"><input type="checkbox" value="facebook" checked> Facebook</label> <label class="small"><input type="checkbox" value="instagram"> Instagram</label> <label class="small"><input type="checkbox" value="x"> X</label> <label class="small"><input type="checkbox" value="linkedin"> LinkedIn</label> <label class="small"><input type="checkbox" value="google"> Google Business Profile</label></div>' +
           '<div class="full"><p class="small muted">The AI doesn’t invent prices, phone numbers or reviews: it leaves [placeholders] to fill in. Read every draft before using it.</p><p class="err" id="sg-err"></p><button class="btn btn-p" type="submit">Write it</button></div></form></div></div>';
       }
       var pages = d.drafts.filter(function (x) { return x.kind !== 'social_post'; }), posts = d.drafts.filter(function (x) { return x.kind === 'social_post'; });
@@ -2339,7 +2341,7 @@
         html += '<div class="card"><div class="card-h"><h3>Social drafts</h3></div>';
         html += posts.length ? posts.map(function (p) {
           var imgOk = d.postsEdit && d.ai && d.ai.provider !== 'anthropic';
-          return '<div class="card-b"><div class="small muted">' + esc((p.networks || []).join(', ')) + ' · ' + esc(when(p.createdAt)) + ' · ' + esc(p.createdBy) + '</div>' +
+          return '<div class="card-b"><div class="small muted">' + esc((p.networks || []).map(netName).join(', ')) + ' · ' + esc(when(p.createdAt)) + ' · ' + esc(p.createdBy) + '</div>' +
             '<div class="field"><textarea rows="4" id="sp-' + esc(p.id) + '"' + (d.postsEdit ? '' : ' readonly') + '>' + esc(p.content) + '</textarea></div>' +
             ((p.networks || []).indexOf('x') >= 0 ? '<div class="small muted" id="spn-' + esc(p.id) + '"></div>' : '') +
             (p.imageUrl ? '<img class="thumb" src="' + esc(p.imageUrl) + '" alt="AI image for this post">' : '') +

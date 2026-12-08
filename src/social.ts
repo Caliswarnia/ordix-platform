@@ -1,4 +1,5 @@
-// Social posting: drafts for a client's Facebook Page, linked Instagram account, X account and LinkedIn company page, published now or
+// Social posting: drafts for a client's Facebook Page, linked Instagram account, X account, LinkedIn company page and
+// Google Business Profile (the location chosen in Connected accounts; recorded in gbp_posts like the Local tab's posts), published now or
 // on a schedule (Ordix publishes due posts itself), with the agency's live-actions setting deciding whether a post
 // needs approval first. Images can be uploaded; they're served at /media/<random name> so Meta can fetch them
 // (X and LinkedIn get the image uploaded to them directly). X posts are limited to 280 characters (a link counts as 23).
@@ -13,11 +14,15 @@ import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta } from './meta.ts';
 import { XError, createX, xLength, type X } from './x.ts';
 import { LinkedInError, createLinkedIn, type LinkedIn } from './linkedin.ts';
+import { GoogleError, type Google } from './google.ts';
+import { gbpError } from './gbp.ts';
 import type { Connections } from './connections.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Network = 'facebook' | 'instagram' | 'x' | 'linkedin';
-const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin'];
+type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google';
+const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin', 'google'];
+export const GBP_LIMIT = 1500;
+const GBP_PER_DAY = 10;
 export const X_LIMIT = 280;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
@@ -31,7 +36,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   if (/instagram_needs_image/.test(msg)) return 'Instagram posts need an image';
   if (/something_to_post/.test(msg)) return 'Write something or add an image';
   if (/link_url_check|image_url_check/.test(msg)) return 'Links and images must start with https://';
-  if (/networks_check/.test(msg)) return 'Choose Facebook, Instagram, X, LinkedIn or a mix';
+  if (/networks_check/.test(msg)) return 'Choose where to post';
   if (/message_check/.test(msg)) return 'Posts can be up to 2,200 characters';
   if (/row-level security|permission denied/.test(msg)) return 'Your role doesn’t allow this';
   if (/violates (check|not-null|foreign key|unique)/.test(msg)) return fallback;
@@ -43,10 +48,12 @@ const MEDIA_TYPES: Record<string, { ext: string; magic: number[] }> = {
 };
 export const MEDIA_NAME = /^[0-9a-f]{32}\.(jpg|png)$/;
 
-export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; mediaDir: string; publicUrl: string; now?: () => Date }) {
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; mediaDir: string; publicUrl: string; now?: () => Date }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
   const li = o.linkedIn ?? createLinkedIn();
+  /** The client's chosen Business Profile location on an open Google connection. */
+  const gbpLocation = (clientId: string) => o.connections.selected(clientId, ['gbp_location']).find(l => l.status === 'connected') ?? null;
   /** The client's chosen LinkedIn company page (the selected one, else the only one) on an open connection. */
   const linkedInPage = (clientId: string) => q<{ conn: string; org: string; label: string } | null>(`
     SELECT json_build_object('conn', c.id, 'org', p.external_id, 'label', p.label) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
@@ -85,14 +92,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       FROM connection_properties p JOIN connections c ON c.id = p.connection_id
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
-    const lp = linkedInPage(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null };
+    const lp = linkedInPage(clientId), gl = gbpLocation(clientId);
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
     const s = (k: string, max = 2200) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
     const nets = (Array.isArray(b.networks) ? b.networks : ['facebook']).map(String).filter(n => (NETWORKS as string[]).includes(n));
-    if (!nets.length) throw new AuthError(400, 'Choose Facebook, Instagram, X, LinkedIn or a mix');
+    if (!nets.length) throw new AuthError(400, 'Choose where to post');
     const at = s('scheduled_at', 40);
     if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
     const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), link: s('link_url', 500), img: s('image_url', 500),
@@ -125,6 +132,11 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (n > X_LIMIT) throw new AuthError(400, `X posts can be up to ${X_LIMIT} characters (a link counts as 23); this one is ${n}`);
       if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For X, upload the image in Ordix');
     }
+    if (p.networks.includes('google')) {
+      if (!gbpLocation(p.client_id)) throw new AuthError(400, 'Choose the client’s Business Profile location first (Connected accounts, Google)');
+      if (!p.message) throw new AuthError(400, 'Google Business Profile posts need text');
+      if (p.message.length > GBP_LIMIT) throw new AuthError(400, `Google Business Profile posts can be up to ${GBP_LIMIT.toLocaleString('en-US')} characters; this one is ${p.message.length}`);
+    }
     if (p.networks.includes('linkedin')) {
       if (!linkedInPage(p.client_id)) throw new AuthError(400, 'Connect the client’s LinkedIn page first (Connected accounts)');
       if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For LinkedIn, upload the image in Ordix');
@@ -143,7 +155,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   async function publish(actor: string, p: Post): Promise<Post> {
     sys(actor, p.id, `status = 'publishing'`);
     const results: Post['results'] = {};
-    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError;
+    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError;
     const metaNets = p.networks.filter(n => n === 'facebook' || n === 'instagram');
     if (metaNets.length) {
       const conn = q<string | null>(`
@@ -192,6 +204,27 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         results.linkedin = await li.post(token, page.org, { text: xText(p), image });
       } catch (e) {
         results.linkedin = { error: known(e) ? (e as Error).message : 'Publishing to LinkedIn failed. Try again.' };
+      }
+    }
+    if (p.networks.includes('google')) {
+      try {
+        if (!o.google) throw new AuthError(503, 'Google Business Profile posting isn’t set up');
+        const loc = gbpLocation(p.client_id);
+        if (!loc) throw new AuthError(409, 'The client’s Google connection or Business Profile location isn’t ready. Reconnect Google in Connected accounts.');
+        const today = q<number>(`SELECT to_json(count(*)) FROM gbp_posts WHERE client_id = :'c'::uuid AND posted_at > now() - interval '1 day';`, { c: p.client_id });
+        if (today >= GBP_PER_DAY) throw new AuthError(429, `That’s ${GBP_PER_DAY} Business Profile posts for this client today`);
+        const cta = /^https:\/\//.test(p.link_url) ? { callToAction: { actionType: 'LEARN_MORE', url: p.link_url } } : {};
+        const media = p.image_url ? { media: [{ mediaFormat: 'PHOTO' as const, sourceUrl: p.image_url }] } : {};
+        let made: { name: string; searchUrl?: string };
+        try { made = await o.google.gbpCreatePost(await o.connections.accessToken(loc.conn), loc.ext, { summary: p.message, ...cta, ...media }); }
+        catch (e) { throw gbpError(e); }
+        q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+          INSERT INTO gbp_posts (agency_id, client_id, location, google_name, summary, cta_type, cta_url, search_url, posted_by)
+            SELECT agency_id, id, :'l', :'n', :'s', nullif(:'ct', ''), nullif(:'cu', ''), nullif(:'su', ''), :'by' FROM clients WHERE id = :'c'::uuid; SELECT 'null'::json; COMMIT;`,
+          { by: actor, c: p.client_id, l: loc.ext, n: String(made.name ?? ''), s: p.message, ct: 'callToAction' in cta ? 'LEARN_MORE' : '', cu: 'callToAction' in cta ? p.link_url : '', su: made.searchUrl ?? '' });
+        results.google = { id: String(made.name ?? ''), ...(made.searchUrl ? { url: made.searchUrl } : {}) };
+      } catch (e) {
+        results.google = { error: known(e) ? (e as Error).message : 'Publishing to Google Business Profile failed. Try again.' };
       }
     }
     const ok = p.networks.filter(n => results[n]?.id).length;
