@@ -98,6 +98,9 @@
 //   POST /api/clients/:id/keywords/track      { keywords: [{ keyword, volume, difficulty, cpc }], location, device }   seo: edit
 //   POST /api/clients/:id/keywords/check      check today's positions now                 seo: edit
 //   POST /api/keywords/:id/pause|resume                                                    seo: edit
+//   GET  /api/clients/:id/traffic         traffic estimates: the client, competitors, looked-up domains   competitors: view
+//   POST /api/clients/:id/traffic/compare the client and confirmed competitors (DataForSEO)   competitors: edit
+//   POST /api/clients/:id/traffic/lookup  { domain } any domain (reused 20 hours; 30 a day)   competitors: edit
 //   GET  /api/billing                     plan, standing, subscription, price          agency owner only (404 otherwise)
 //   POST /api/billing/checkout            -> { url } Stripe Checkout for the subscription   owner
 //   POST /api/billing/portal              -> { url } Stripe's customer portal (card, invoices, cancel)   owner
@@ -125,6 +128,7 @@ import type { Infra } from './infra.ts';
 import type { MarketData } from './marketdata.ts';
 import { LAPSED_MESSAGE, type Billing } from './billing.ts';
 import type { Keywords } from './keywords.ts';
+import type { Traffic } from './traffic.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const LEVELS = ['none', 'view', 'edit', 'approve'];
@@ -148,7 +152,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic }) {
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -438,6 +442,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           if (parts[4] === 'track') return o.keywords.track(m, clientId, (Array.isArray(b.keywords) ? b.keywords : []).map(k => (k && typeof k === 'object' ? k : { keyword: k }) as { keyword: unknown }),
             str(b, 'location', 120), str(b, 'device'));
         }
+      }
+      if (parts[3] === 'traffic') {
+        if (method === 'GET' && parts.length === 4) return o.traffic.overview(m, clientId);
+        if (method === 'POST' && parts[4] === 'compare' && parts.length === 5) return o.traffic.compare(m, clientId);
+        if (method === 'POST' && parts[4] === 'lookup' && parts.length === 5) { const b = await body(req); return o.traffic.lookup(m, clientId, str(b, 'domain', 253)); }
       }
       if (method === 'GET' && parts[3] === 'market' && parts.length === 4) return o.market.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'market' && parts.length === 5) {

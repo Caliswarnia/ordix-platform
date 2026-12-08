@@ -1279,13 +1279,47 @@
       })) : '<div class="card"><div class="empty"><b>No competitors yet</b><span>Add them below, use “Find competitors” under Market data, or run AI search checks to get suggestions.</span></div></div>';
       if (edit) html += '<div class="card"><div class="card-h"><h3>Add a competitor</h3></div><form id="ccf" class="card-b" novalidate><div class="form-grid">' +
         '<div class="field"><label for="cc-n">Company</label><input id="cc-n"></div><div class="field"><label for="cc-d">Website</label><input id="cc-d" placeholder="example.com"></div></div><button class="btn btn-p">Add</button></form></div>';
-      html += '<div id="cmp-market"></div><div id="cmp-analysis"></div>';
+      html += '<div id="cmp-market"></div><div id="cmp-traffic"></div><div id="cmp-analysis"></div>';
       $('panel').innerHTML = html;
       loadMarket(clientId);
+      loadTraffic(clientId);
       loadAnalysis(clientId, list.some(function (c) { return c.status === 'confirmed'; }));
       var after = function (r) { if (r.status !== 200) return toast(r.data.error || 'That didn’t work'); loadCompetitors(); };
       root.querySelectorAll('[data-cc]').forEach(function (b) { b.addEventListener('click', function () { api('POST', '/api/competitors/' + b.dataset.cc, { status: b.dataset.st }).then(after); }); });
       if ($('ccf')) $('ccf').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/competitors', { name: $('cc-n').value, domain: $('cc-d').value }).then(after); });
+    });
+  }
+  // Traffic estimates (DataForSEO): the client vs confirmed competitors, or any domain; history and top pages.
+  function loadTraffic(clientId) {
+    api('GET', '/api/clients/' + clientId + '/traffic').then(function (r) {
+      var box = $('cmp-traffic'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data;
+      if (!d.connected) { box.innerHTML = ''; return; }
+      var role = { client: '<span class="pill p-info">client</span>', competitor: '<span class="pill">competitor</span>', other: '' };
+      var bars = function (h) {
+        if (!h.length) return '';
+        var mx = Math.max.apply(null, h.map(function (x) { return x.organic; }).concat([1]));
+        return '<svg class="spark wide" viewBox="0 0 ' + h.length * 10 + ' 30" role="img" aria-label="Organic visits by month">' + h.map(function (x, j) {
+          var ht = Math.max(1, Math.round(x.organic / mx * 30)); return '<rect x="' + j * 10 + '" y="' + (30 - ht) + '" width="7" height="' + ht + '"><title>' + esc(x.month) + ': ' + num(x.organic) + '</title></rect>'; }).join('') + '</svg>';
+      };
+      var html = '<div class="card"><div class="card-h"><h3>Traffic estimates</h3><span class="small muted">Google, US · $' + d.spentThisMonth.toFixed(2) + ' this month</span></div><div class="card-b">' +
+        '<p class="small muted">Estimated from rankings and search volumes (not real visits), refreshed at most once a day per site.</p>' +
+        (d.edit ? '<div class="row"><button class="btn btn-s" id="tr-cmp">' + (d.rivals.length ? 'Compare with competitors' : 'Estimate the client\u2019s traffic') + '</button>' +
+          '<form id="tr-f" class="row" novalidate><input id="tr-d" class="inline" placeholder="any-site.com" aria-label="Domain to look up"><button class="btn btn-s">Look up</button></form></div>' : '') + '</div>';
+      if (d.sites.length) {
+        html += '<div class="tw"><table><thead><tr><th>Site</th><th class="num">Organic visits / mo</th><th class="num">Keywords</th><th class="num">Top 10</th><th class="num">Traffic value</th><th class="num">Paid visits</th><th>12 months</th></tr></thead><tbody>' +
+          d.sites.sort(function (a, b) { return (a.role === 'client' ? -1 : 0) - (b.role === 'client' ? -1 : 0) || b.organic.traffic - a.organic.traffic; }).map(function (s) {
+            return '<tr><td>' + esc(s.domain) + ' ' + (role[s.role] || '') + '</td><td class="num">' + num(s.organic.traffic) + '</td><td class="num">' + num(s.organic.keywords) + '</td><td class="num">' + num(s.organic.top10) +
+              '</td><td class="num">$' + num(s.organic.value) + '</td><td class="num">' + num(s.paid.traffic) + '</td><td>' + bars(s.history) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+        html += '<div class="card-b">' + d.sites.map(function (s) {
+          return '<details class="small"><summary><b>' + esc(s.domain) + '</b> · top pages · ' + esc(when(s.at)) + '</summary>' + (s.pages.length ? '<div class="tw"><table><thead><tr><th>Page</th><th class="num">Est. visits</th><th class="num">Keywords</th></tr></thead><tbody>' +
+            s.pages.map(function (p) { return '<tr><td><a href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">' + esc(p.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 70)) + '</a></td><td class="num">' + num(p.traffic) + '</td><td class="num">' + num(p.keywords) + '</td></tr>'; }).join('') +
+            '</tbody></table></div>' : '<p class="muted">No pages with estimated traffic.</p>') + '</details>'; }).join('') + '</div>';
+      }
+      box.innerHTML = html + '</div>';
+      var after = function (x) { if (x.status !== 200) toast(x.data.error || 'That didn\u2019t work'); loadTraffic(clientId); };
+      if ($('tr-cmp')) $('tr-cmp').addEventListener('click', function () { this.disabled = true; this.textContent = 'Working\u2026'; api('POST', '/api/clients/' + clientId + '/traffic/compare', {}).then(after); });
+      if ($('tr-f')) $('tr-f').addEventListener('submit', function (e) { e.preventDefault(); api('POST', '/api/clients/' + clientId + '/traffic/lookup', { domain: $('tr-d').value }).then(after); });
     });
   }
   // Market data (DataForSEO, the agency's own account): discovered competitors, their Google Ads keywords and the
