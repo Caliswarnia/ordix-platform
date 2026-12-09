@@ -257,3 +257,8 @@ details.cluster table { margin-top: 8px; }
 .prev-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
 .prev { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; align-content: start; }
 .prev-bad { border-color: #c0392b; }
+/* Image library in the post editor */
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 8px; max-height: 320px; overflow-y: auto; }
+.lib-item { display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: none; cursor: pointer; text-align: left; }
+.lib-item:hover, .lib-item:focus-visible { border-color: var(--accent, #2563eb); }
+.lib-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }

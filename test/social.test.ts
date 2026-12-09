@@ -125,6 +125,11 @@ test('images upload as JPEG or PNG only and are served publicly at a random addr
   assert.equal((await fetch(`${base}/media/..%2Fs.json`)).status, 404);
   assert.match((await buyer('POST', `/api/clients/${echelon}/media`, { data: 'data:image/png;base64,' + Buffer.from('<svg/>').toString('base64') })).data.error, /isn.t a JPEG or PNG/);
   assert.equal((await other('POST', `/api/clients/${echelon}/media`, { data: PNG })).status, 403, 'not for another agency’s client');
+  await buyer('POST', `/api/clients/${echelon}/posts`, { networks: ['facebook'], page_id: '222', message: 'Uses it', image_url: up.data.url });
+  const lib = await buyer('GET', `/api/clients/${echelon}/media`);
+  assert.equal(lib.status, 200, JSON.stringify(lib.data));
+  assert.deepEqual(lib.data.images.map((i: { url: string; name: string; used: number }) => [i.url, i.name, i.used]), [[up.data.url, 'hiring.png', 1]], 'the library lists it, with the posts using it');
+  assert.equal((await other('GET', `/api/clients/${echelon}/media`)).status, 403, 'another agency can’t list it');
 });
 
 test('publishing now goes to Facebook and Instagram as the Page; Instagram is retried while the image is processed', async () => {

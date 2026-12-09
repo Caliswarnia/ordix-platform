@@ -541,6 +541,19 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return { url: `${o.publicUrl.replace(/\/$/, '')}/media/${name}` };
   }
 
+  /** The client's uploaded and AI-made images, newest first (up to 120), with how many posts use each. */
+  function library(m: Member, clientId: string) {
+    if (!as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND (current_can('social', 'view') OR current_can('ads', 'view')));`, { c: clientId }))
+      throw new AuthError(403, 'Your role doesn’t include social for this client');
+    const base = `${o.publicUrl.replace(/\/$/, '')}/media/`;
+    const rows = as<{ file: string; name: string; bytes: number; at: string; by: string }[]>(m, `
+      SELECT coalesce(json_agg(json_build_object('file', file_name, 'name', original_name, 'bytes', bytes, 'at', uploaded_at, 'by', uploaded_by) ORDER BY uploaded_at DESC), '[]')
+      FROM (SELECT * FROM media_files WHERE client_id = :'c'::uuid ORDER BY uploaded_at DESC LIMIT 120) f;`, { c: clientId });
+    const used = q<Record<string, number>>(`SELECT coalesce(json_object_agg(image_url, n), '{}') FROM (SELECT image_url, count(*) AS n FROM social_posts
+      WHERE client_id = :'c'::uuid AND image_url LIKE :'b' || '%' GROUP BY image_url) x;`, { c: clientId, b: base }) ?? {};
+    return { images: rows.map(r => ({ url: base + r.file, name: r.name, bytes: r.bytes, at: r.at, by: r.by, used: Number(used[base + r.file] ?? 0) })) };
+  }
+
   /** The file behind /media/<name>, if Ordix has it on record. */
   function media(name: string): { body: Buffer; type: string } | null {
     if (!MEDIA_NAME.test(name)) return null;
@@ -695,6 +708,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '' });
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, library, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking };
 }
 export type Social = ReturnType<typeof createSocial>;

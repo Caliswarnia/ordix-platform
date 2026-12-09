@@ -2248,8 +2248,8 @@
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
-        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden></div>' +
-        '<img id="pc-thumb" class="thumb" alt="" hidden></div>' +
+        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button></div>' +
+        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-lib"></div></div>' +
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
       '<div id="pc-prev" class="pc-prev"></div>' +
       '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
@@ -2269,6 +2269,22 @@
     wireAssist(composer.clientId, label);
 
     $('pc-close').addEventListener('click', function () { composer = null; loadPosts(); });
+    // Image library: the client's earlier uploads and AI images; picking one fills the image field.
+    $('pc-lib-b').addEventListener('click', function () {
+      var box = $('pc-lib');
+      if (box.innerHTML) { box.innerHTML = ''; return; }
+      box.innerHTML = '<p class="small muted">Loading images…</p>';
+      api('GET', '/api/clients/' + composer.clientId + '/media').then(function (r) {
+        if (r.status !== 200) { box.innerHTML = '<p class="err small">' + esc(r.data.error || 'That didn’t work') + '</p>'; return; }
+        if (!r.data.images.length) { box.innerHTML = '<p class="small muted">No images yet. Upload one, or make one in AI studio.</p>'; return; }
+        box.innerHTML = '<div class="lib-grid">' + r.data.images.map(function (i, n) {
+          return '<button type="button" class="lib-item" data-lib="' + n + '" title="' + esc((i.name || 'image') + ' · ' + when(i.at) + (i.used ? ' · used in ' + i.used + ' post' + (i.used === 1 ? '' : 's') : '')) + '"><img src="' + esc(i.url) + '" alt="' + esc(i.name || 'Image') + '" loading="lazy">' +
+            (i.used ? '<span class="small muted">Used ' + i.used + '×</span>' : '<span class="small muted">Not used yet</span>') + '</button>'; }).join('') + '</div>';
+        box.querySelectorAll('[data-lib]').forEach(function (b) { b.addEventListener('click', function () {
+          $('pc-img').value = r.data.images[+b.dataset.lib].url; box.innerHTML = ''; thumb(); label();
+        }); });
+      });
+    });
     $('pc-file').addEventListener('change', function () {
       var f = this.files[0]; if (!f) return;
       if (f.size > 8 * 1024 * 1024) { $('pc-err').textContent = 'Images can be up to 8 MB'; return; }

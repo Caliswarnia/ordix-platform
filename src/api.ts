@@ -58,6 +58,7 @@
 //   POST /api/posts/:id/duplicate         a new draft with the same content                social: edit
 //   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
 //   POST /api/clients/:id/snippets       { name, body }                                     social: edit
+//   GET  /api/clients/:id/media          image library (uploads and AI images), use counts    social or ads: view
 //   POST /api/snippets/:id/remove         archive a snippet                                  social: edit
 //   POST /api/clients/:id/link-tracking  { enabled, campaign } UTM tags on post links         social: edit
 //   GET  /api/clients/:id/feeds          blog feeds whose new items become drafts           social: view
@@ -526,6 +527,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         const b = await body(req);
         return o.social.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);
       }
+      if (method === 'GET' && parts[3] === 'media' && parts.length === 4) return o.social.library(m, clientId);
       if (method === 'POST' && parts[3] === 'media' && parts.length === 4) {
         const b = await body(req, 12e6);
         return o.social.upload(m, clientId, typeof b.data === 'string' ? b.data : '', str(b, 'name'));
