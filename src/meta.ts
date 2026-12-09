@@ -116,7 +116,7 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string }) {
       const pt = await pageToken(token, pageId);
       const d = p.image
-        ? await post(`${pageId}/photos`, pt, { url: p.image, caption: [p.message, p.link].filter(Boolean).join('\n\n') })
+        ? await post(`${pageId}/photos`, pt, { url: p.image, caption: [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n') })
         : await post(`${pageId}/feed`, pt, { message: p.message, ...(p.link ? { link: p.link } : {}) });
       const id = String(d.post_id ?? d.id);
       return { id, url: `https://www.facebook.com/${id}` };

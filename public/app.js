@@ -1916,12 +1916,36 @@
       if (month.length) html += '<div class="tiles"><div class="card tile"><span class="k">Published, last 30 days</span><span class="v">' + month.length + '</span></div>' +
         (counted ? '<div class="card tile"><span class="k">Likes</span><span class="v">' + num(tot.likes) + '</span></div><div class="card tile"><span class="k">Comments</span><span class="v">' + num(tot.comments) + '</span></div><div class="card tile"><span class="k">Shares</span><span class="v">' + num(tot.shares) + '</span></div>'
           : '<div class="card tile"><span class="k">Likes and comments</span><span class="v small">Read back within a few hours of posting</span></div>') + '</div>';
-      html += '<div id="pq"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
       loadQueue(clientId, d.edit);
       loadFeeds(clientId, d);
+      renderLinkTracking(clientId, d);
+    });
+  }
+  // Link tracking: UTM tags added to post links as they're published (the server does the tagging; this card turns it on).
+  var UTM = { facebook: ['facebook', 'social'], instagram: ['instagram', 'social'], x: ['x', 'social'], linkedin: ['linkedin', 'social'], google: ['google', 'organic'] };
+  function tagLink(url, n, campaign) {
+    var u; try { u = new URL(url); } catch (e) { return url; }
+    if (!/^https?:$/.test(u.protocol) || Array.from(u.searchParams.keys()).some(function (k) { return /^utm_/i.test(k); })) return url;
+    u.searchParams.append('utm_source', UTM[n][0]); u.searchParams.append('utm_medium', UTM[n][1]); u.searchParams.append('utm_campaign', campaign);
+    return u.toString();
+  }
+  function renderLinkTracking(clientId, d) {
+    var box = $('plt'), lt = d.linkTracking; if (!box || !lt) return;
+    box.innerHTML = '<div class="card"><div class="card-h"><h3>Link tracking</h3></div><div class="card-b">' +
+      '<p class="small muted">Adds UTM tags to post links as they go out (source: the network, medium: social, campaign: below), so visits show as social traffic in GA4 and Web analytics. Links that already have UTM tags are left as they are.</p>' +
+      (d.edit ? '<form id="plt-f" class="row" novalidate><label class="row small"><input type="checkbox" id="plt-on"' + (lt.enabled ? ' checked' : '') + '> Tag links</label>' +
+        '<input id="plt-c" aria-label="Campaign name" value="' + esc(lt.campaign) + '" maxlength="60"><button class="btn btn-s" type="submit">Save</button></form><p class="err" id="plt-err"></p>'
+        : '<p class="small">' + (lt.enabled ? 'On, campaign <b>' + esc(lt.campaign) + '</b>' : 'Off') + '</p>') + '</div></div>';
+    if ($('plt-f')) $('plt-f').addEventListener('submit', function (e) {
+      e.preventDefault();
+      api('POST', '/api/clients/' + clientId + '/link-tracking', { enabled: $('plt-on').checked, campaign: $('plt-c').value.trim() }).then(function (x) {
+        if (x.status !== 200) { $('plt-err').textContent = x.data.error || 'That didn’t work'; return; }
+        d.linkTracking = x.data; toast(x.data.enabled ? 'Links will be tagged (campaign ' + x.data.campaign + ')' : 'Link tracking off'); renderLinkTracking(clientId, d);
+      });
     });
   }
   function calendar(list) {
@@ -2165,12 +2189,15 @@
     var withLink = link && msg.indexOf(link) < 0 ? (msg ? msg + '\n\n' : '') + link : msg;
     var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
     if (!nets.length || (!msg && !img)) { box.innerHTML = ''; return; }
+    var lt = d.linkTracking && d.linkTracking.enabled ? d.linkTracking : null;
     box.innerHTML = '<h4 class="small">Preview</h4><div class="prev-grid">' + nets.map(function (n) {
-      var text = n === 'facebook' && !img ? msg : withLink, notes = [];
+      var tagged = lt && link ? tagLink(link, n, lt.campaign) : link, tag = function (t) { return tagged !== link ? t.split(link).join(tagged) : t; };
+      var text = tag(n === 'facebook' && !img ? msg : withLink), notes = [];
       if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
       if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img) notes.push('Needs an image.'); }
       if (n === 'x') { var c = Array.from(text.replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; notes.push(c + ' / ' + d.xLimit + ' characters' + (c > d.xLimit ? ' (too long)' : '')); }
-      if (n === 'google') { text = msg; if (msg.length > d.gbpLimit) notes.push('Over ' + num(d.gbpLimit) + ' characters (too long).'); if (link) notes.push('The link becomes a Learn more button.'); }
+      if (n === 'google') { text = tag(msg); if (msg.length > d.gbpLimit) notes.push('Over ' + num(d.gbpLimit) + ' characters (too long).'); if (link) notes.push('The link becomes a Learn more button.'); }
+      if (tagged !== link) notes.push('Link tagged for tracking' + (n === 'facebook' && !img ? ': ' + tagged : '') + '.');
       if (fc && (n === 'facebook' || n === 'instagram' || n === 'linkedin')) notes.push('First comment: ' + fc.slice(0, 80) + (fc.length > 80 ? '…' : ''));
       var bad = /too long|Needs an image/.test(notes.join(' '));
       return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">[image]</span>' : '') +

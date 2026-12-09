@@ -87,6 +87,18 @@ const NET_ALIAS: Record<string, Network> = { facebook: 'facebook', fb: 'facebook
   linkedin: 'linkedin', google: 'google', gbp: 'google', 'google business profile': 'google', 'business profile': 'google' };
 export const BULK_MAX = 100;
 
+const UTM: Record<Network, [string, string]> = { facebook: ['facebook', 'social'], instagram: ['instagram', 'social'], x: ['x', 'social'], linkedin: ['linkedin', 'social'], google: ['google', 'organic'] };
+/** The link with UTM tags for a network (source, medium, campaign). Links that already carry any utm_ tag, and anything
+ * that isn't an http(s) address, come back unchanged. */
+export function tagLink(url: string, network: Network, campaign: string): string {
+  let u: URL;
+  try { u = new URL(url); } catch { return url; }
+  if (!/^https?:$/.test(u.protocol) || [...u.searchParams.keys()].some(k => /^utm_/i.test(k))) return url;
+  const [source, medium] = UTM[network];
+  u.searchParams.append('utm_source', source); u.searchParams.append('utm_medium', medium); u.searchParams.append('utm_campaign', campaign);
+  return u.toString();
+}
+
 export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; mediaDir: string; publicUrl: string; now?: () => Date }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
@@ -133,7 +145,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
     const lp = linkedInPage(clientId), gl = gbpLocation(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT };
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, linkTracking: linkTracking(clientId) };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
@@ -195,6 +207,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   async function publish(actor: string, p: Post): Promise<Post> {
     sys(actor, p.id, `status = 'publishing'`);
     const results: Post['results'] = {};
+    const lt = linkTracking(p.client_id);
+    /** The post as sent to one network: with link tracking on, its link (also where it appears in the text) gets UTM tags. */
+    const forNet = (n: Network): Post => {
+      if (!lt.enabled || !p.link_url) return p;
+      const link = tagLink(p.link_url, n, lt.campaign);
+      return link === p.link_url ? p : { ...p, link_url: link, message: p.message.split(p.link_url).join(link) };
+    };
     const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError;
     const metaNets = p.networks.filter(n => n === 'facebook' || n === 'instagram');
     if (metaNets.length) {
@@ -207,9 +226,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const token = await o.connections.accessToken(conn);
         for (const n of metaNets) {
           try {
+            const pn = forNet(n);
             results[n] = n === 'facebook'
-              ? await o.meta.publishToPage(token, p.page_id, { message: p.message, link: p.link_url || undefined, image: p.image_url || undefined })
-              : await o.meta.publishToInstagram(token, p.page_id, { caption: [p.message, p.link_url].filter(Boolean).join('\n\n'), image: p.image_url });
+              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined })
+              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url });
             if (p.first_comment?.trim() && results[n]?.id) {
               try { results[n]!.firstCommentId = (await o.meta.commentOnPost(token, p.page_id, n as 'facebook' | 'instagram', results[n]!.id!, p.first_comment.trim())).id; }
               catch (e) { if (!known(e)) throw e; results[n]!.firstCommentError = (e as Error).message; }
@@ -232,7 +252,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const img = p.image_url ? localMedia(p.image_url) : null;
         if (p.image_url && !img) throw new AuthError(400, 'For X, upload the image in ' + BRAND);
         const mediaIds = img ? [await x.uploadImage(token, img)] : [];
-        results.x = await x.post(token, acct.username, { text: xText(p), mediaIds });
+        results.x = await x.post(token, acct.username, { text: xText(forNet('x')), mediaIds });
       } catch (e) {
         results.x = { error: known(e) ? (e as Error).message : 'Publishing to X failed. Try again.' };
       }
@@ -245,7 +265,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const img = p.image_url ? localMedia(p.image_url) : null;
         if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
         const image = img ? await li.uploadImage(token, page.org, img) : undefined;
-        results.linkedin = await li.post(token, page.org, { text: xText(p), image });
+        results.linkedin = await li.post(token, page.org, { text: xText(forNet('linkedin')), image });
         if (p.first_comment?.trim() && results.linkedin.id) {
           try { results.linkedin.firstCommentId = (await li.comment(token, page.org, results.linkedin.id, p.first_comment.trim())).id; }
           catch (e) { if (!known(e)) throw e; results.linkedin.firstCommentError = (e as Error).message; }
@@ -261,15 +281,16 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!loc) throw new AuthError(409, 'The client’s Google connection or Business Profile location isn’t ready. Reconnect Google in Connected accounts.');
         const today = q<number>(`SELECT to_json(count(*)) FROM gbp_posts WHERE client_id = :'c'::uuid AND posted_at > now() - interval '1 day';`, { c: p.client_id });
         if (today >= GBP_PER_DAY) throw new AuthError(429, `That’s ${GBP_PER_DAY} Business Profile posts for this client today`);
-        const cta = /^https:\/\//.test(p.link_url) ? { callToAction: { actionType: 'LEARN_MORE', url: p.link_url } } : {};
+        const gp = forNet('google');
+        const cta = /^https:\/\//.test(gp.link_url) ? { callToAction: { actionType: 'LEARN_MORE', url: gp.link_url } } : {};
         const media = p.image_url ? { media: [{ mediaFormat: 'PHOTO' as const, sourceUrl: p.image_url }] } : {};
         let made: { name: string; searchUrl?: string };
-        try { made = await o.google.gbpCreatePost(await o.connections.accessToken(loc.conn), loc.ext, { summary: p.message, ...cta, ...media }); }
+        try { made = await o.google.gbpCreatePost(await o.connections.accessToken(loc.conn), loc.ext, { summary: gp.message, ...cta, ...media }); }
         catch (e) { throw gbpError(e); }
         q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
           INSERT INTO gbp_posts (agency_id, client_id, location, google_name, summary, cta_type, cta_url, search_url, posted_by)
             SELECT agency_id, id, :'l', :'n', :'s', nullif(:'ct', ''), nullif(:'cu', ''), nullif(:'su', ''), :'by' FROM clients WHERE id = :'c'::uuid; SELECT 'null'::json; COMMIT;`,
-          { by: actor, c: p.client_id, l: loc.ext, n: String(made.name ?? ''), s: p.message, ct: 'callToAction' in cta ? 'LEARN_MORE' : '', cu: 'callToAction' in cta ? p.link_url : '', su: made.searchUrl ?? '' });
+          { by: actor, c: p.client_id, l: loc.ext, n: String(made.name ?? ''), s: gp.message, ct: 'callToAction' in cta ? 'LEARN_MORE' : '', cu: 'callToAction' in cta ? gp.link_url : '', su: made.searchUrl ?? '' });
         results.google = { id: String(made.name ?? ''), ...(made.searchUrl ? { url: made.searchUrl } : {}) };
       } catch (e) {
         results.google = { error: known(e) ? (e as Error).message : 'Publishing to Google Business Profile failed. Try again.' };
@@ -622,6 +643,23 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return { ...s, at };
   }
 
+  // ---------- link tracking (UTM tags on post links) ----------
+  function linkTracking(clientId: string): { enabled: boolean; campaign: string } {
+    return q<{ enabled: boolean; campaign: string } | null>(`SELECT json_build_object('enabled', enabled, 'campaign', campaign) FROM social_link_tracking WHERE client_id = :'c'::uuid;`, { c: clientId })
+      ?? { enabled: false, campaign: 'social' };
+  }
+  /** Turns link tracking on or off for a client and sets its campaign name (letters, digits, dot, dash, underscore). */
+  function setLinkTracking(m: Member, clientId: string, enabledIn: unknown, campaignIn: unknown) {
+    if (!as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit'));`, { c: clientId })) throw new AuthError(403, 'Your role doesn’t allow posting');
+    const campaign = String(campaignIn ?? '').trim().replace(/\s+/g, '_') || 'social';
+    if (!/^[A-Za-z0-9._-]{1,60}$/.test(campaign)) throw new AuthError(400, 'The campaign name can use letters, numbers, dots, dashes and underscores (up to 60)');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO social_link_tracking (client_id, agency_id, enabled, campaign, updated_by) SELECT id, agency_id, :'on'::boolean, :'camp', :'actor' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled, campaign = EXCLUDED.campaign, updated_by = EXCLUDED.updated_by, updated_at = now(); COMMIT;`,
+      { actor: m.email, c: clientId, on: enabledIn === true ? 'true' : 'false', camp: campaign });
+    return linkTracking(clientId);
+  }
+
   // ---------- saved snippets and duplicating ----------
   const canSocial = (m: Member, clientId: string, level: 'view' | 'edit') =>
     as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', :'l'));`, { c: clientId, l: level });
@@ -657,6 +695,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '' });
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking };
 }
 export type Social = ReturnType<typeof createSocial>;

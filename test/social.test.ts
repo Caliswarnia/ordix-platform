@@ -14,7 +14,7 @@ import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createMeta } from '../src/meta.ts';
 import { createGoogle, type FetchFn } from '../src/google.ts';
-import { createSocial } from '../src/social.ts';
+import { createSocial, tagLink } from '../src/social.ts';
 import { createConnections } from '../src/connections.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
@@ -160,6 +160,27 @@ test('first comment: posted as the Page right after publishing; a comment that f
   assert.deepEqual([c.get('message'), c.get('access_token')], ['#jobs #phoenix', 'page-token-222']);
   const copy = await buyer('POST', `/api/posts/${d.id}/duplicate`, {});
   assert.equal(copy.data.post.first_comment, '#jobs #phoenix', 'duplicates keep it');
+});
+
+test('link tracking: post links get UTM tags per network when the client turns it on; tagged links are left alone', async () => {
+  assert.equal(tagLink('https://a.example/jobs?x=1#top', 'facebook', 'spring'), 'https://a.example/jobs?x=1&utm_source=facebook&utm_medium=social&utm_campaign=spring#top');
+  assert.equal(tagLink('https://a.example/?utm_source=mail', 'x', 'social'), 'https://a.example/?utm_source=mail');
+  assert.equal(tagLink('https://a.example/', 'google', 'social'), 'https://a.example/?utm_source=google&utm_medium=organic&utm_campaign=social');
+  assert.equal(tagLink('not a link', 'x', 'social'), 'not a link');
+  assert.deepEqual((await buyer('GET', `/api/clients/${echelon}/posts`)).data.linkTracking, { enabled: false, campaign: 'social' });
+  assert.match((await buyer('POST', `/api/clients/${echelon}/link-tracking`, { enabled: true, campaign: 'spring<b>' })).data.error, /letters, numbers/);
+  assert.deepEqual((await buyer('POST', `/api/clients/${echelon}/link-tracking`, { enabled: true, campaign: 'spring hiring' })).data, { enabled: true, campaign: 'spring_hiring' });
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], message: 'Apply: https://echelonstaffingsolutions.com/jobs',
+    link_url: 'https://echelonstaffingsolutions.com/jobs', image_url: 'https://app.ordixit.com/media/a.jpg' })).data;
+  const before1 = posts.length;
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.equal(r.data.post.link_url, 'https://echelonstaffingsolutions.com/jobs', 'the stored link stays as written');
+  const sent = posts.slice(before1);
+  assert.equal(sent.find(x => x.path === '222/photos')!.body.get('caption'), 'Apply: https://echelonstaffingsolutions.com/jobs?utm_source=facebook&utm_medium=social&utm_campaign=spring_hiring');
+  assert.match(sent.find(x => x.path === 'ig-777/media')!.body.get('caption')!, /jobs\?utm_source=instagram&utm_medium=social&utm_campaign=spring_hiring/);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_link_tracking';`), 1);
+  await buyer('POST', `/api/clients/${echelon}/link-tracking`, { enabled: false, campaign: 'social' });
 });
 
 test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {

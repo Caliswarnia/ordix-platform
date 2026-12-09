@@ -59,6 +59,7 @@
 //   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
 //   POST /api/clients/:id/snippets       { name, body }                                     social: edit
 //   POST /api/snippets/:id/remove         archive a snippet                                  social: edit
+//   POST /api/clients/:id/link-tracking  { enabled, campaign } UTM tags on post links         social: edit
 //   GET  /api/clients/:id/feeds          blog feeds whose new items become drafts           social: view
 //   POST /api/clients/:id/feeds          { url, networks, page_id }                         social: edit
 //   POST /api/feeds/:id/remove|check      turn off, or check now                            social: edit
@@ -466,6 +467,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.feeds(m, clientId);
       if (method === 'POST' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.addFeed(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'snippets' && parts.length === 4) { const b = await body(req); return o.social.saveSnippet(m, clientId, b.name, b.body); }
+      if (method === 'POST' && parts[3] === 'link-tracking' && parts.length === 4) { const b = await body(req); return o.social.setLinkTracking(m, clientId, b.enabled, b.campaign); }
       if (method === 'POST' && parts[3] === 'posting-queue' && parts.length === 4) { const b = await body(req); return o.social.setQueue(m, clientId, b.tz, b.slots); }
       if (method === 'GET' && parts[3] === 'site' && parts.length === 4) {
         o.site.overview(m, clientId);                                     // checks access before anything reaches GitHub
