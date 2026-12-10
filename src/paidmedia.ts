@@ -11,7 +11,9 @@ import { MetaError, OBJECTIVES, type Meta } from './meta.ts';
 import type { Connections } from './connections.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Action = 'launch' | 'resume' | 'budget';
+export type Action = 'launch' | 'resume' | 'budget';
+export type Guardrails = { dailyCap: number | null; monthlyCap: number | null; maxIncreasePct: number; alertPct: number; updatedBy: string; updatedAt: string };
+export const DAYS_A_MONTH = 30.4;
 export interface Campaign {
   id: string; client_id: string; channel: 'meta' | 'google'; name: string; objective: string; special_category: string;
   countries: string[]; cities: string; age_min: number; age_max: number; daily_budget: number; start_date: string | null; end_date: string | null;
@@ -149,6 +151,8 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
   }
 
   async function run(actor: string, c: Campaign, action: Action, budget?: number): Promise<Campaign> {
+    const stop = blocked(c, action, budget);           // checked again when an approval runs it: others may have changed since
+    if (stop) throw new AuthError(409, stop);
     if (action === 'launch') return runLaunch(actor, c);
     const acct = o.connections.selected(c.client_id, ['meta_ad_account'])[0];
     if (!acct || acct.ext !== c.ad_account) throw new AuthError(409, 'The ad account this campaign runs in is no longer connected');
@@ -156,6 +160,35 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (action === 'resume') { await o.meta.setStatus(token, c.ext_campaign!, true); return sys(actor, c.id, `status = 'active', pending = NULL`); }
     await o.meta.setDailyBudget(token, c.ext_adset!, budget!);
     return sys(actor, c.id, `daily_budget = :'b'::numeric, status = :'s', pending = NULL`, { b: String(budget), s: c.pending?.prev ?? c.status });
+  }
+
+  /** The client's spend guardrails (059), or null when none are set. */
+  function guardrails(clientId: string): Guardrails | null {
+    return q<Guardrails | null>(`SELECT to_json(x) FROM (SELECT daily_cap::float AS "dailyCap", monthly_cap::float AS "monthlyCap", max_increase_pct AS "maxIncreasePct",
+      alert_pct AS "alertPct", updated_by AS "updatedBy", updated_at AS "updatedAt" FROM spend_guardrails WHERE client_id = :'c'::uuid) x;`, { c: clientId });
+  }
+  /** The total daily budget of the client's running campaigns (active or waiting for approval), leaving one out. */
+  function committed(clientId: string, except = '00000000-0000-0000-0000-000000000000'): number {
+    return q<number>(`SELECT to_json(coalesce(sum(daily_budget), 0)::float) FROM paid_campaigns WHERE client_id = :'c'::uuid AND id <> :'x'::uuid
+      AND (status IN ('active', 'launching') OR (status = 'waiting_approval' AND pending->>'prev' = 'active'));`, { c: clientId, x: except });
+  }
+  /** Why the guardrails stop this change, or null when it fits. Lowering a budget and pausing always fit. */
+  function blocked(c: Campaign, action: Action, budget?: number): string | null {
+    const g = guardrails(c.client_id);
+    if (!g) return null;
+    const next = action === 'budget' ? budget! : Number(c.daily_budget);
+    if (action === 'budget') {
+      const cur = Number(c.daily_budget);
+      if (next <= cur) return null;
+      const most = Math.floor(cur * (1 + g.maxIncreasePct / 100) * 100) / 100;
+      if (next > most) return `The guardrails allow raising a daily budget by ${g.maxIncreasePct}% in one change (up to ${most.toFixed(2)} from ${cur.toFixed(2)})`;
+    }
+    const total = committed(c.client_id, c.id) + next;
+    if (g.dailyCap != null && total > g.dailyCap + 1e-9)
+      return `That would put this client’s running daily budgets at ${total.toFixed(2)}, over the daily cap of ${g.dailyCap.toFixed(2)}`;
+    if (g.monthlyCap != null && total * DAYS_A_MONTH > g.monthlyCap + 1e-9)
+      return `That would put this client’s monthly run rate at ${(total * DAYS_A_MONTH).toFixed(2)}, over the monthly cap of ${g.monthlyCap.toFixed(2)}`;
+    return null;
   }
 
   /** Launch, resume or change the budget: runs now, or waits for approval when the agency asks for that. */
@@ -166,6 +199,8 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (!from[action].includes(camp.status)) throw new AuthError(409, `This campaign is ${camp.status.replace('_', ' ')}`);
     if (action === 'budget' && !(Number.isFinite(budget) && budget! >= 1 && budget! <= 100000)) throw new AuthError(400, 'Set a daily budget between 1 and 100,000');
     if (action === 'launch') readyToLaunch(camp);
+    const stop = blocked(camp, action, budget);
+    if (stop) throw new AuthError(409, stop);
     if (mode === 'approve_first' && !approve) {
       const pending = JSON.stringify({ action, prev: camp.status, ...(action === 'budget' ? { budget } : {}) });
       return { campaign: sys(m.email, id, `status = 'waiting_approval', pending = :'p'::jsonb`, { p: pending }), waiting: true };
@@ -198,6 +233,6 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     catch (e) { throw new AuthError(403, dbMessage(e, 'Only the agency owner can change this')); }
   }
 
-  return { overview, saveDraft, live, decide, pause, setMode };
+  return { overview, saveDraft, live, decide, pause, setMode, guardrails, committed, blocked, context };
 }
 export type PaidMedia = ReturnType<typeof createPaidMedia>;

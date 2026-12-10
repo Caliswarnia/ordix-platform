@@ -11,6 +11,7 @@ import type { AiSearch } from './aisearch.ts';
 import type { Competitors } from './competitors.ts';
 import type { Backlinks } from './backlinks.ts';
 import type { PaidMedia } from './paidmedia.ts';
+import type { MediaBuying, Proposal } from './mediabuying.ts';
 import type { Social } from './social.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import { BRAND } from './brand.ts';
@@ -23,7 +24,7 @@ const SYSTEM = `You are the ${BRAND} assistant, built into a marketing platform 
 
 Answer the person's questions using the tools, which return live data from their workspace. Only the data the person is allowed to see comes back; when a tool says they can't access something, tell them plainly. Never guess numbers: if the data isn't there (for example an account isn't connected), say what's missing and where in ${BRAND} to fix it.
 
-You can only read. You can't change campaigns, posts, sites or settings. When someone asks you to do something, explain the steps in ${BRAND} (which client, which tab, which button) instead.
+You can read, and for paid media you can propose. You can't change campaigns, posts, sites or settings yourself. When someone asks for a paid media change (pause, resume, a budget, keywords to buy), queue it with propose_media_change: it lands in the client's Media buying tab, where a person applies it, and the spend guardrails still apply. Tell them that. For anything else, explain the steps in ${BRAND} (which client, which tab, which button).
 
 Write short, plain answers for busy marketers: lead with the answer, then the few numbers or items that support it. Use simple lists when they help. Name clients, pages and campaigns as they appear in ${BRAND}.`;
 
@@ -38,6 +39,14 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   clientTool('connected_accounts', 'A client’s connected Google and Meta accounts, their status and which properties feed the dashboards.'),
   clientTool('seo_report', 'Search Console clicks and impressions by week, top queries and pages, and Google Analytics totals for a client.'),
   clientTool('paid_media', 'Meta ad spend and results for the last 28 days, plus campaigns built in ' + BRAND + ' with their status and budgets.'),
+  clientTool('media_buying', 'Spend guardrails, pacing against the caps, the AI media buyer’s open proposals and the paid keyword analysis (estimated clicks and cost) for a client.'),
+  { name: 'propose_media_change', strict: true,
+    description: 'Queue a paid media proposal for a person to apply in the Media buying tab. Nothing changes on the ad platform until they do. Use campaign ids from paid_media or media_buying.',
+    input_schema: { type: 'object', additionalProperties: false, required: ['client_id', 'kind', 'campaign_id', 'budget', 'keywords', 'title', 'rationale', 'impact'], properties: {
+      client_id: id, kind: { type: 'string', enum: ['pause', 'resume', 'budget', 'keywords', 'note'] },
+      campaign_id: { type: 'string', description: 'For pause, resume and budget; empty otherwise' }, budget: { type: 'number', description: 'New daily budget for budget; 0 otherwise' },
+      keywords: { type: 'array', items: { type: 'string' }, description: 'For keywords: 1 to 50; empty otherwise' },
+      title: { type: 'string' }, rationale: { type: 'string' }, impact: { type: 'string' } } } },
   clientTool('social', 'The client’s Facebook Page followers and recent post engagement, plus posts drafted, scheduled or published from ' + BRAND + '.'),
   clientTool('site_health', 'The client’s site health score and trend, the latest audit, and the fix queue.'),
   clientTool('ai_search', 'AI search visibility: buyer questions, whether ChatGPT, Perplexity and Gemini name or cite the client, and competitor gaps.'),
@@ -46,7 +55,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
 ];
 
 export function createAssistant(o: { db: DbConfig; secrets: SecretStore; connections: Connections; ai: AiSearch; competitors: Competitors;
-  backlinks: Backlinks; paid: PaidMedia; social: Social; site: SiteHealth; fetchFn?: typeof fetch }) {
+  backlinks: Backlinks; paid: PaidMedia; media: MediaBuying; social: Social; site: SiteHealth; fetchFn?: typeof fetch }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const recent = new Map<string, number[]>();     // person -> question times, for a simple rate limit
@@ -85,6 +94,8 @@ export function createAssistant(o: { db: DbConfig; secrets: SecretStore; connect
       }
       case 'seo_report': return o.connections.seo(m, c);
       case 'paid_media': return { results: await o.connections.ads(m, c), builder: o.paid.overview(m, c) };
+      case 'media_buying': return o.media.overview(m, c);
+      case 'propose_media_change': { const p = o.media.propose(m, c, input as unknown as Proposal, 'assistant'); return { queued: true, id: p.id, note: 'A person applies it in the client’s Media buying tab.' }; }
       case 'social': return { page: await o.connections.social(m, c), posts: o.social.overview(m, c) };
       case 'site_health': return o.site.overview(m, c);
       case 'ai_search': return o.ai.overview(m, c);

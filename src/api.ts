@@ -27,6 +27,10 @@
 //   POST /api/paid/:id/budget             { dailyBudget }                                ads: edit
 //   POST /api/paid/:id/pause              always at once                                 ads: edit
 //   POST /api/paid/:id/approve|reject     the waiting live action                        ads: approve
+//   GET  /api/clients/:id/media-buying    guardrails, pacing, AI media buyer proposals, paid keyword analysis   ads: view
+//   POST /api/clients/:id/guardrails      { dailyCap, monthlyCap, maxIncreasePct, alertPct }   ads: approve (or owner)
+//   POST /api/clients/:id/media-agent     run the AI media buyer (proposals only; 10 a day)   ads: edit
+//   POST /api/proposals/:id/apply|dismiss apply through the paid media builder, or dismiss   ads: edit
 //   POST /api/agency/live-actions         { mode: immediate | approve_first }            owner
 //   GET  /api/assistant                   whether the assistant has a key; whether you're the owner
 //   POST /api/assistant/key               { key } the agency's Anthropic API key           owner
@@ -203,6 +207,7 @@ import type { Competitors } from './competitors.ts';
 import type { Backlinks, Kind } from './backlinks.ts';
 import type { Ops } from './ops.ts';
 import type { PaidMedia } from './paidmedia.ts';
+import type { MediaBuying } from './mediabuying.ts';
 import type { Social } from './social.ts';
 import type { Feeds } from './feeds.ts';
 import type { SiteHealth } from './sitehealth.ts';
@@ -258,7 +263,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds }) {
   const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
@@ -416,6 +421,11 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'approve' || parts[3] === 'reject') return { post: await o.social.decide(m, id, parts[3] === 'approve') };
       throw new AuthError(404, 'Not found');
     }
+    if (parts[1] === 'proposals' && UUID.test(parts[2] ?? '') && parts.length === 4 && method === 'POST') {
+      if (parts[3] === 'apply') return o.media.apply(m, parts[2]);
+      if (parts[3] === 'dismiss') return o.media.dismiss(m, parts[2]);
+      throw new AuthError(404, 'Not found');
+    }
     if (parts[1] === 'paid' && UUID.test(parts[2] ?? '') && parts.length === 4 && method === 'POST') {
       const b = await body(req), id = parts[2];
       if (parts[3] === 'launch' || parts[3] === 'resume') return o.paid.live(m, id, parts[3]);
@@ -534,6 +544,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         const b = await body(req, 12e6);
         return o.social.upload(m, clientId, typeof b.data === 'string' ? b.data : '', str(b, 'name'));
       }
+      if (method === 'GET' && parts[3] === 'media-buying' && parts.length === 4) return o.media.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'guardrails' && parts.length === 4) return { guardrails: o.media.setGuardrails(m, clientId, await body(req)) };
+      if (method === 'POST' && parts[3] === 'media-agent' && parts.length === 4) return o.media.runAgent(m, clientId);
       if (method === 'POST' && parts[3] === 'paid' && parts.length === 4) {
         const b = await body(req);
         return o.paid.saveDraft(m, clientId, UUID.test(str(b, 'id')) ? str(b, 'id') : null, b);

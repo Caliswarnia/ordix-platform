@@ -20,6 +20,7 @@ import { createMeta, type Meta } from './meta.ts';
 import { createX, type X } from './x.ts';
 import { createLinkedIn, type LinkedIn } from './linkedin.ts';
 import { createPaidMedia } from './paidmedia.ts';
+import { createMediaBuying } from './mediabuying.ts';
 import { createSocial } from './social.ts';
 import { createSiteHealth } from './sitehealth.ts';
 import { createAssistant } from './assistant.ts';
@@ -136,6 +137,7 @@ export function createAppServer(o: AppOptions): Server {
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl, autoAnalyze: o.autoAnalyze });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
+  const media = createMediaBuying({ db: o.db, secrets: o.secrets, connections, paid, fetchFn: o.assistantFetch });
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   if (o.socialSchedule) {
@@ -156,7 +158,7 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 5 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const backlinks = createBacklinks({ db: o.db });
-  const assistant = createAssistant({ db: o.db, secrets: o.secrets, connections, ai, competitors, backlinks, paid, social, site, fetchFn: o.assistantFetch });
+  const assistant = createAssistant({ db: o.db, secrets: o.secrets, connections, ai, competitors, backlinks, paid, media, social, site, fetchFn: o.assistantFetch });
   const sitePrs = createSitePrs({ db: o.db, secrets: o.secrets, fetchFn: o.githubFetch, syncEveryMs: o.prSyncMs });
   const siteCms = createSiteCms({ db: o.db, secrets: o.secrets, mayPublish: sitePrs.mayMerge, fetchFn: o.cmsFetch });
   const market = createMarketData({ db: o.db, secrets: o.secrets, backlinks, fetchFn: o.marketFetch });
@@ -219,7 +221,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
 

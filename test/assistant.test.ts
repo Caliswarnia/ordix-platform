@@ -100,7 +100,7 @@ test('answers by calling tools as the person, with Claude Opus 5.5, read-only to
   assert.equal(first.body.output_config.effort, 'medium');
   assert.ok(!('tool_choice' in first.body) || first.body.tool_choice.type === 'auto');
   assert.deepEqual(first.body.tools.map((t: { name: string }) => t.name).sort(),
-    ['ai_search', 'backlinks', 'competitors', 'connected_accounts', 'list_clients', 'paid_media', 'seo_report', 'site_health', 'social']);
+    ['ai_search', 'backlinks', 'competitors', 'connected_accounts', 'list_clients', 'media_buying', 'paid_media', 'propose_media_change', 'seo_report', 'site_health', 'social']);
   assert.match(first.body.messages[0].content, /looking at client "Echelon Staffing Solutions".*Site health tab/);
   const listed = JSON.parse(requests[1].body.messages.at(-1).content[0].content);
   assert.deepEqual(listed.map((c: { name: string }) => c.name), ['Echelon Staffing Solutions'], 'only this agency’s clients');

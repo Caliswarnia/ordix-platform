@@ -348,6 +348,8 @@
       var at = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(at < 0 ? tabs.length : at, 0, ['studio', 'AI studio']);
     }
+    // Media buying (spend guardrails, the AI media buyer, paid keyword analysis and the campaigns) sits right after Social.
+    if (can('ads', 'view')) { var mat = tabs.findIndex(function (t) { return t[0] === 'social'; }); tabs.splice(mat < 0 ? tabs.length : mat + 1, 0, ['media', 'Media buying']); }
     if (can('social', 'view') || can('ads', 'view')) {
       var vat = tabs.findIndex(function (t) { return t[0] === 'reports' || t[0] === 'accounts'; });
       tabs.splice(vat < 0 ? tabs.length : vat, 0, ['video', 'Video']);
@@ -371,7 +373,7 @@
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
       (tabs.length ? '<div class="tabs-pin"><div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
         subTabs() + '</div>' +
-        (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'adresearch', 'batch', 'portfolios', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
+        (['media', 'seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'adresearch', 'batch', 'portfolios', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
@@ -395,6 +397,7 @@
     root.querySelectorAll('[data-sub]').forEach(function (b) { b.addEventListener('click', function () { route.sub = b.dataset.sub; render(); }); });
     var paid = route.sub === 'paid' && can('ads', 'view');
     if (route.tab === 'accounts') loadAccounts();
+    if (route.tab === 'media') { loadMedia(); loadPaid(); }
     if (route.tab === 'site') loadSite();
     if (route.tab === 'seo') { if (paid) loadGoogleAds(); else loadSeo(); }
     if (route.tab === 'social') { if (paid) { loadAds(); loadPaid(); } else { loadSocial(); if (can('social', 'view')) loadPosts(); } }
@@ -1368,6 +1371,89 @@
   function money(n, cur) {
     try { return new Intl.NumberFormat([], { style: 'currency', currency: cur || 'USD', maximumFractionDigits: 0 }).format(n); } catch (e) { return '$' + num(n); }
   }
+  /** Media buying: spend guardrails and pacing, the AI media buyer's proposals, and the paid keyword analysis. */
+  var MP_STATUS = { proposed: ['Proposed', 'p-info'], applied: ['Applied', 'p-good'], waiting_approval: ['Sent for approval', 'p-warn'], dismissed: ['Dismissed', ''], expired: ['Expired', ''], failed: ['Failed', 'p-bad'] };
+  var MP_KIND = { pause: 'Pause', resume: 'Resume', budget: 'Budget', keywords: 'Keywords', note: 'Note' };
+  function loadMedia() {
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/media-buying').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      var d = r.data || {};
+      if (r.status !== 200) { $('panel').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
+      var g = d.guardrails, p = d.pacing, cur = p.currency || 'USD';
+      var two = function (n) { try { return new Intl.NumberFormat([], { style: 'currency', currency: cur }).format(n); } catch (e) { return '$' + Number(n).toFixed(2); } };
+      var use = function (v) { return v == null ? '' : '<span class="pill ' + (g && v >= g.alertPct ? 'p-warn' : 'p-good') + '">' + v + '% of cap</span>'; };
+      var html = (d.alert ? '<div class="card"><div class="card-b"><b>Spend is near this client’s cap.</b> <span class="muted small">At or above the ' + g.alertPct + '% alert level. Launches and raises that would go over a cap are refused.</span></div></div>' : '') +
+        '<div class="tiles">' +
+        '<div class="card tile"><span class="k">Running daily budgets</span><span class="v">' + two(p.dailyBudgets) + '</span><span class="small muted">' + (g && g.dailyCap ? 'Daily cap ' + two(g.dailyCap) + ' ' + use(p.dailyCapUse) : 'No daily cap') + '</span></div>' +
+        '<div class="card tile"><span class="k">Monthly run rate</span><span class="v">' + two(p.monthlyRunRate) + '</span><span class="small muted">' + (g && g.monthlyCap ? 'Monthly cap ' + two(g.monthlyCap) + ' ' + use(p.monthlyCapUse) : 'No monthly cap') + '</span></div>' +
+        '<div class="card tile"><span class="k">Meta spend, last 28 days</span><span class="v">' + (p.spend28 == null ? '—' : two(p.spend28)) + '</span><span class="small muted">' + (p.spend28 == null ? 'Connect a Meta ad account to see spend' : (g && g.monthlyCap ? use(p.spend28CapUse) : 'Actual spend from Meta')) + '</span></div></div>';
+
+      // Guardrails
+      html += '<div class="card"><div class="card-h"><h3>Spend guardrails</h3><span class="small muted">' + (g ? 'Set by ' + esc(g.updatedBy) + ' · ' + esc(new Date(g.updatedAt).toLocaleDateString()) : 'None set: only each campaign’s own budget limits apply') + '</span></div><div class="card-b">' +
+        '<p class="muted small">Hard limits checked before any launch, resume or budget raise reaches the ad platform, and again when an approval runs it. Nobody can go over them, approvers included. Lowering a budget and pausing are always allowed.</p>' +
+        (d.setGuardrails ? '<div class="form-grid">' +
+          '<div class="field"><label for="mg-d">Daily cap (all running campaigns)</label><input id="mg-d" type="number" min="1" step="1" placeholder="No cap" value="' + (g && g.dailyCap != null ? g.dailyCap : '') + '"></div>' +
+          '<div class="field"><label for="mg-m">Monthly cap (run rate, daily × 30.4)</label><input id="mg-m" type="number" min="1" step="1" placeholder="No cap" value="' + (g && g.monthlyCap != null ? g.monthlyCap : '') + '"></div>' +
+          '<div class="field"><label for="mg-i">Most one change can raise a budget (%)</label><input id="mg-i" type="number" min="1" max="1000" step="1" value="' + (g ? g.maxIncreasePct : 50) + '"></div>' +
+          '<div class="field"><label for="mg-a">Warn at (% of a cap)</label><input id="mg-a" type="number" min="10" max="100" step="1" value="' + (g ? g.alertPct : 80) + '"></div>' +
+          '<div class="full row"><button class="btn btn-p" id="mg-save">Save guardrails</button><span class="err" id="mg-err"></span></div></div>'
+          : (g ? '<p>Daily cap ' + (g.dailyCap != null ? two(g.dailyCap) : 'none') + ' · monthly cap ' + (g.monthlyCap != null ? two(g.monthlyCap) : 'none') + ' · one change can raise a budget by up to ' + g.maxIncreasePct + '%</p>' : '') +
+            '<p class="muted small">Someone with Paid media approve access sets these.</p>') + '</div></div>';
+
+      // AI media buyer
+      var open = d.proposals.filter(function (x) { return x.status === 'proposed' || x.status === 'failed'; });
+      html += '<div class="card"><div class="card-h"><h3>AI media buyer</h3><div class="row">' +
+        (d.edit && d.aiReady ? '<button class="btn btn-s btn-p" id="mb-run">Review this account</button>' : '') + '</div></div><div class="card-b">' +
+        '<p class="muted small">Claude reviews the campaigns, results, guardrails and keyword numbers and proposes actions with its reasons. Nothing changes until someone applies a proposal, and applying goes through the same approvals and guardrails as doing it by hand. Proposals expire after 72 hours. You can also ask for changes in the Ask panel.</p>' +
+        (!d.aiReady ? '<p class="small">The media buyer uses the agency’s Anthropic key. The agency owner adds it in the Ask panel.</p>' : '') +
+        (d.runs.length ? '<p><b>Latest review</b> <span class="small muted">' + esc(d.runs[0].runBy) + ' · ' + esc(new Date(d.runs[0].at).toLocaleString()) + '</span><br>' + esc(d.runs[0].summary) + '</p>' : '') +
+        '<span class="err" id="mb-err"></span></div>';
+      if (!d.proposals.length) html += '<div class="empty"><b>No proposals yet</b><span>Run a review to get the media buyer’s suggestions.</span></div>';
+      else html += '<div class="tw"><table><thead><tr><th>Proposal</th><th>Why</th><th>Status</th><th></th></tr></thead><tbody>' + d.proposals.map(function (x) {
+        var s = MP_STATUS[x.status] || [x.status, ''];
+        var detail = x.kind === 'budget' ? two(x.currentBudget) + ' → ' + two(x.budget) + ' a day' : x.kind === 'keywords' ? x.keywords.map(esc).join(', ') : x.campaign ? esc(x.campaign) : '';
+        var acts = d.edit && (x.status === 'proposed' || x.status === 'failed') ? (x.kind !== 'note' ? '<button class="btn btn-s btn-p" data-mp="apply" data-id="' + x.id + '">Apply</button>' : '') + '<button class="btn btn-s" data-mp="dismiss" data-id="' + x.id + '">Dismiss</button>' : '';
+        return '<tr><td><span class="pill">' + MP_KIND[x.kind] + '</span> <b>' + esc(x.title) + '</b><div class="small muted">' + detail + '</div><div class="small muted">' + (x.source === 'assistant' ? 'From Ask' : 'From the media buyer') + ' · ' + esc(x.createdBy) + '</div></td>' +
+          '<td class="small">' + esc(x.rationale) + (x.impact ? '<div class="muted">Expected: ' + esc(x.impact) + '</div>' : '') + '</td>' +
+          '<td><span class="pill ' + s[1] + '">' + s[0] + '</span>' + (x.error ? '<div class="small err">' + esc(x.error) + '</div>' : '') + (x.decidedBy && x.status !== 'expired' ? '<div class="small muted">' + esc(x.decidedBy) + '</div>' : '') + '</td><td><div class="row">' + acts + '</div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+      html += '</div>';
+
+      // Paid keyword analysis
+      var k = d.keywords, verdict = { 'paid opportunity': 'p-good', 'support organic': 'p-info', 'ranks organically': '', 'no data': '' };
+      html += '<div class="card"><div class="card-h"><h3>Paid keyword analysis</h3><span class="small muted">From the client’s tracked keywords</span></div><div class="card-b"><p class="muted small">Estimates assume ' + Math.round(k.ctr * 100) + '% of a keyword’s monthly searches click a top ad, at its average cost per click. Keywords where the client already ranks in the top 3 organically are lower priority for paid.' +
+        (k.plan.keywords.length ? ' <b>' + (k.plan.budget ? 'Within the ' + two(k.plan.budget) + ' monthly cap' : 'Without a monthly cap') + ', ' + k.plan.keywords.length + ' keywords fit: about ' + num(k.plan.clicks) + ' clicks for ' + two(k.plan.cost) + ' a month.</b>' : '') + '</p></div>';
+      if (!k.keywords.length) html += '<div class="empty"><b>No tracked keywords</b><span>Track keywords in the Keywords tab (with searches and cost per click) to analyze them for paid search.</span></div>';
+      else html += '<div class="tw"><table><thead><tr><th>Keyword</th><th>Searches / mo</th><th>Cost per click</th><th>Est. clicks / mo</th><th>Est. cost / mo</th><th>Organic rank</th><th></th></tr></thead><tbody>' + k.keywords.map(function (x) {
+        return '<tr><td>' + esc(x.keyword) + (k.plan.keywords.indexOf(x.keyword) >= 0 ? ' <span class="pill p-good">In plan</span>' : '') + '</td><td>' + (x.volume == null ? '—' : num(x.volume)) + '</td><td>' + (x.cpc == null ? '—' : two(x.cpc)) + '</td><td>' + num(x.clicks) + '</td><td>' + (x.cost == null ? '—' : two(x.cost)) + '</td><td>' + (x.position == null ? '—' : '#' + x.position) + '</td><td><span class="pill ' + verdict[x.verdict] + '">' + esc(x.verdict) + '</span></td></tr>';
+      }).join('') + '</tbody></table></div>';
+      html += '</div>';
+      $('panel').innerHTML = html;
+
+      if ($('mg-save')) $('mg-save').addEventListener('click', function () {
+        api('POST', '/api/clients/' + clientId + '/guardrails', { dailyCap: $('mg-d').value, monthlyCap: $('mg-m').value, maxIncreasePct: Number($('mg-i').value), alertPct: Number($('mg-a').value) }).then(function (x) {
+          if (x.status !== 200) { $('mg-err').textContent = x.data.error; return; }
+          toast('Guardrails saved'); loadMedia();
+        });
+      });
+      if ($('mb-run')) $('mb-run').addEventListener('click', function () {
+        var b = this; b.disabled = true; b.textContent = 'Reviewing…';
+        api('POST', '/api/clients/' + clientId + '/media-agent', {}).then(function (x) {
+          if (x.status !== 200) { b.disabled = false; b.textContent = 'Review this account'; $('mb-err').textContent = x.data.error; return; }
+          toast(x.data.proposals + ' proposal' + (x.data.proposals === 1 ? '' : 's') + (x.data.dropped.length ? ' (' + x.data.dropped.length + ' left out: outside the guardrails or not possible)' : ''));
+          loadMedia();
+        });
+      });
+      $('panel').querySelectorAll('[data-mp]').forEach(function (b) { b.addEventListener('click', function () {
+        b.disabled = true;
+        api('POST', '/api/proposals/' + b.dataset.id + '/' + b.dataset.mp, {}).then(function (x) {
+          toast(x.status === 200 ? (x.data.message || 'Dismissed') : x.data.error);
+          loadMedia(); loadPaid();
+        });
+      }); });
+    });
+  }
   function loadAds() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/ads').then(function (r) {
@@ -1400,7 +1486,7 @@
   // The assistant: a panel on every page that answers questions from the data this person can see.
   // It lives outside #root so it survives re-renders; the conversation stays until the page reloads.
   var ask = { open: false, msgs: [], busy: false, status: null };
-  var TAB_NAMES = { seo: 'SEO', keywords: 'Keywords', writing: 'Writing', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
+  var TAB_NAMES = { media: 'Media buying', seo: 'SEO', keywords: 'Keywords', writing: 'Writing', ai: 'AI search', competitors: 'Competitors', backlinks: 'Backlinks', site: 'Site health', social: 'Social', studio: 'AI studio', video: 'Video', infra: 'Infrastructure', reports: 'Reports', accounts: 'Connected accounts' };
   function askContext() {
     return route.page === 'client' && route.client ? { clientId: route.client, page: (TAB_NAMES[route.tab] || route.tab) + (route.sub === 'paid' ? ' (paid)' : '') }
       : { page: { overview: 'Dashboard', clients: 'Clients', team: 'Team and access', branding: 'Branding', activity: 'Activity log', billing: 'Billing', ops: BRAND + ' ops' }[route.page] || route.page };
