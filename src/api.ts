@@ -59,6 +59,7 @@
 //   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
 //   POST /api/clients/:id/snippets       { name, body }                                     social: edit
 //   GET  /api/clients/:id/media          image library (uploads and AI images), use counts    social or ads: view
+//   POST /api/posts/:id/labels           { labels } on any post (labels stay in Ordix)            social: edit
 //   POST /api/snippets/:id/remove         archive a snippet                                  social: edit
 //   POST /api/clients/:id/link-tracking  { enabled, campaign } UTM tags on post links         social: edit
 //   GET  /api/clients/:id/feeds          blog feeds whose new items become drafts           social: view
@@ -411,6 +412,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'unschedule') return { post: o.social.unschedule(m, id) };
       if (parts[3] === 'queue') return o.social.addToQueue(m, id);
       if (parts[3] === 'duplicate') return { post: o.social.duplicate(m, id) };
+      if (parts[3] === 'labels') { const b = await body(req); return { post: o.social.setLabels(m, id, b.labels) }; }
       if (parts[3] === 'approve' || parts[3] === 'reject') return { post: await o.social.decide(m, id, parts[3] === 'approve') };
       throw new AuthError(404, 'Not found');
     }

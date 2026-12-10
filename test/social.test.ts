@@ -14,7 +14,7 @@ import { createAgency } from '../src/access.ts';
 import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createMeta } from '../src/meta.ts';
 import { createGoogle, type FetchFn } from '../src/google.ts';
-import { createSocial, tagLink } from '../src/social.ts';
+import { createSocial, tagLink, cleanLabels } from '../src/social.ts';
 import { createConnections } from '../src/connections.ts';
 import { query } from '../src/db.ts';
 import { freshDb, psql } from './helpers.ts';
@@ -186,6 +186,23 @@ test('link tracking: post links get UTM tags per network when the client turns i
   assert.match(sent.find(x => x.path === 'ig-777/media')!.body.get('caption')!, /jobs\?utm_source=instagram&utm_medium=social&utm_campaign=spring_hiring/);
   assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_link_tracking';`), 1);
   await buyer('POST', `/api/clients/${echelon}/link-tracking`, { enabled: false, campaign: 'social' });
+});
+
+test('labels: up to 5 per post, kept on drafts and duplicates, and changeable after publishing', async () => {
+  assert.deepEqual(cleanLabels('Hiring, spring push,hiring ,  '), ['Hiring', 'spring push']);
+  assert.throws(() => cleanLabels(['a', 'b', 'c', 'd', 'e', 'f']), /Up to 5/);
+  assert.throws(() => cleanLabels(['<b>']), /30 letters/);
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Labelled', labels: ['Hiring', 'hiring', 'Phoenix'] })).data;
+  assert.deepEqual(d.labels, ['Hiring', 'Phoenix']);
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  const l = await buyer('POST', `/api/posts/${d.id}/labels`, { labels: 'Open house' });
+  assert.equal(l.status, 200, JSON.stringify(l.data));
+  assert.deepEqual(l.data.post.labels, ['Open house']);
+  assert.equal(l.data.post.status, 'published');
+  assert.equal((await other('POST', `/api/posts/${d.id}/labels`, { labels: 'x' })).status, 404, 'not another agency’s post');
+  assert.deepEqual((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.labels, ['Open house']);
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_posts' AND entity_id = '${d.id}' AND actor = 'max@ordix.example' AND after->>'labels' LIKE '%Open house%';`) >= 1);
 });
 
 test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {

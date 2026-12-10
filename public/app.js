@@ -1906,6 +1906,14 @@
       var html = '<div class="card"><div class="card-h"><h3>Posts</h3><div class="row"><span class="small muted">' +
         (d.mode === 'approve_first' ? (d.approve ? 'Your posts go out directly' : 'Posts need approval before they go out') : 'Posts go out directly') + '</span>' +
         (d.edit ? '<button class="btn btn-s" id="ps-bulk">Bulk schedule</button><button class="btn btn-s btn-p" id="ps-new">New post</button>' : '') + '</div></div>';
+      var allLabels = [];
+      d.posts.forEach(function (p) { (p.labels || []).forEach(function (l) { if (allLabels.indexOf(l) < 0) allLabels.push(l); }); });
+      allLabels.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
+      if (allLabels.indexOf(labelFilter) < 0) labelFilter = '';
+      var everyPost = d.posts;
+      if (labelFilter) d = Object.assign({}, d, { posts: d.posts.filter(function (p) { return (p.labels || []).indexOf(labelFilter) >= 0; }) });
+      if (allLabels.length) html += '<div class="card-b row snips"><span class="small muted">Label:</span><button type="button" class="btn btn-s' + (labelFilter ? '' : ' btn-p') + '" data-lf="">All</button>' +
+        allLabels.map(function (l) { return '<button type="button" class="btn btn-s' + (l === labelFilter ? ' btn-p' : '') + '" data-lf="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>';
       if (!d.pages.length && !d.xAccount) html += '<div class="card-b"><p class="muted small">Connect the client’s Meta account (a Facebook Page admin) or X account in Connected accounts to post. Instagram posts go to the professional account linked to the Page.</p></div>';
       html += calendar(d.posts) + '</div>';
       var waiting = d.posts.filter(function (p) { return ['draft', 'waiting_approval', 'scheduled', 'failed', 'rejected', 'partly_published'].indexOf(p.status) >= 0; });
@@ -1916,6 +1924,18 @@
       if (month.length) html += '<div class="tiles"><div class="card tile"><span class="k">Published, last 30 days</span><span class="v">' + month.length + '</span></div>' +
         (counted ? '<div class="card tile"><span class="k">Likes</span><span class="v">' + num(tot.likes) + '</span></div><div class="card tile"><span class="k">Comments</span><span class="v">' + num(tot.comments) + '</span></div><div class="card tile"><span class="k">Shares</span><span class="v">' + num(tot.shares) + '</span></div>'
           : '<div class="card tile"><span class="k">Likes and comments</span><span class="v small">Read back within a few hours of posting</span></div>') + '</div>';
+      // Numbers per label over the last 30 days (all posts, whatever label is picked above).
+      var byLabel = {};
+      everyPost.filter(function (p) { return p.published_at && Date.parse(p.published_at) > Date.now() - 30 * 864e5; }).forEach(function (p) {
+        (p.labels || []).forEach(function (l) {
+          var e = byLabel[l] = byLabel[l] || { posts: 0, likes: 0, comments: 0, shares: 0 }; e.posts++;
+          Object.keys(p.metrics || {}).forEach(function (n) { var x = p.metrics[n]; e.likes += x.likes || 0; e.comments += x.comments || 0; e.shares += x.shares || 0; });
+        });
+      });
+      var labelRows = Object.keys(byLabel).sort(function (a, b) { return byLabel[b].posts - byLabel[a].posts; });
+      if (labelRows.length) html += '<div class="card"><div class="card-h"><h3>Labels, last 30 days</h3></div><div class="tw"><table><thead><tr><th>Label</th><th>Posts</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Per post</th></tr></thead><tbody>' +
+        labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
+        '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
       html += '<div id="pq"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
@@ -2058,7 +2078,7 @@
       list.map(function (p) {
         var st = POST_STATUS[p.status] || [p.status, ''], acts = '';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
-        if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button>';
+        if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button><button class="btn btn-s" data-pl="' + p.id + '">Labels</button>';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
@@ -2070,10 +2090,12 @@
           return bits.length ? '<span class="muted">' + esc(netName(n)) + ': ' + bits.join(' \u00b7 ') + '</span>' : ''; }).filter(Boolean).join('<br>');
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
-        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
+        var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ');
+        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
+  var labelFilter = '';
   var scAll = false;
   function loadComments(clientId) {
     api('GET', '/api/clients/' + clientId + '/social-comments').then(function (r) {
@@ -2104,7 +2126,7 @@
   function renderBulk(d, clientId, result, csv) {
     var tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     var html = '<div class="card"><div class="card-h"><h3>Bulk schedule</h3><button class="btn btn-s" id="bk-close">Close</button></div><form id="bk" class="card-b" novalidate>' +
-      '<p class="small muted">Paste or open a CSV with a header row: <b>date</b>, <b>time</b>, <b>text</b>, and optionally <b>networks</b> (facebook, instagram, x, linkedin, google; separate several with ;), <b>link</b>, <b>image</b> (https address) and <b>page</b> (the Facebook Page name). Times are in ' + esc(tz) + '. Up to 100 posts; each is scheduled like one made by hand' + (d.mode === 'approve_first' && !d.approve ? ' and sent for approval' : '') + '.</p>' +
+      '<p class="small muted">Paste or open a CSV with a header row: <b>date</b>, <b>time</b>, <b>text</b>, and optionally <b>networks</b> (facebook, instagram, x, linkedin, google; separate several with ;), <b>link</b>, <b>image</b> (https address), <b>page</b> (the Facebook Page name), <b>first comment</b> and <b>labels</b> (separate several with commas, in quotes). Times are in ' + esc(tz) + '. Up to 100 posts; each is scheduled like one made by hand' + (d.mode === 'approve_first' && !d.approve ? ' and sent for approval' : '') + '.</p>' +
       '<div class="field"><label for="bk-csv">CSV</label><textarea id="bk-csv" rows="8" placeholder="' + esc(BULK_SAMPLE) + '">' + esc(csv || '') + '</textarea></div>' +
       '<div class="row"><label class="btn btn-s" for="bk-file">Open a CSV file</label><input id="bk-file" type="file" accept=".csv,text/csv" hidden><button class="btn btn-p">Check</button>' +
       (result && !result.bad && !result.created ? '<button type="button" class="btn btn-p" id="bk-go">Schedule ' + result.ok + ' post' + (result.ok === 1 ? '' : 's') + '</button>' : '') + '</div><p class="err" id="bk-err"></p></form></div>';
@@ -2143,6 +2165,13 @@
       var p = d.posts.find(function (x) { return x.id === b.dataset.post; });
       if (p && d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) open(Object.assign({}, p));
       else if (p) toast((POST_STATUS[p.status] || [p.status])[0] + ': ' + (p.message || 'image post').slice(0, 80));
+    }); });
+    $('posts').querySelectorAll('[data-lf]').forEach(function (b) { b.addEventListener('click', function () { labelFilter = b.dataset.lf; loadPosts(); }); });
+    $('posts').querySelectorAll('[data-pl]').forEach(function (b) { b.addEventListener('click', function () {
+      var p = d.posts.find(function (x) { return x.id === b.dataset.pl; }); if (!p) return;
+      var v = prompt('Labels for this post, separated by commas (up to 5; they stay in ' + BRAND + ')', (p.labels || []).join(', '));
+      if (v === null) return;
+      api('POST', '/api/posts/' + p.id + '/labels', { labels: v }).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); toast('Labels saved'); loadPosts(); });
     }); });
     $('posts').querySelectorAll('[data-ps]').forEach(function (b) { b.addEventListener('click', function () {
       var act = b.dataset.ps; b.disabled = true;
@@ -2246,6 +2275,7 @@
       '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label></fieldset>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
+      '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
         '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button></div>' +
@@ -2301,7 +2331,7 @@
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
       p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google'].filter(Boolean);
-      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value;
+      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value;
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }
     function save() {

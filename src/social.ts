@@ -27,9 +27,21 @@ const GBP_PER_DAY = 10;
 export const X_LIMIT = 280;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
-  first_comment: string;
+  first_comment: string; labels?: string[];
   scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string; firstCommentId?: string; firstCommentError?: string }>>;
   created_by: string; created_at: string; published_at: string | null;
+}
+/** Up to 5 labels (a list, or text split on commas), each up to 30 letters, numbers, spaces, &, ', ., - or _; repeats
+ * (any case) are dropped. */
+export function cleanLabels(v: unknown): string[] {
+  const list = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : []).map(x => String(x).trim().replace(/\s+/g, ' ')).filter(Boolean);
+  const out = new Map<string, string>();
+  for (const l of list) {
+    if (!/^[\p{L}\p{N} &'._-]{1,30}$/u.test(l)) throw new AuthError(400, 'Each label can be up to 30 letters, numbers or spaces (and & \' . - _)');
+    if (!out.has(l.toLowerCase())) out.set(l.toLowerCase(), l);
+  }
+  if (out.size > 5) throw new AuthError(400, 'Up to 5 labels a post');
+  return [...out.values()];
 }
 const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
@@ -155,8 +167,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const at = s('scheduled_at', 40);
     if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
     const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), fc: s('first_comment'), link: s('link_url', 500), img: s('image_url', 500),
-                at: at ? new Date(at).toISOString() : '' };
-    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz`;
+                at: at ? new Date(at).toISOString() : '', labels: JSON.stringify(cleanLabels(b.labels)) };
+    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz,
+      labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb))`;
     try {
       if (id) {
         const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, id, c: clientId });
@@ -355,7 +368,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const head = table[0].map(h => h.trim().toLowerCase());
     const col = (...names: string[]) => head.findIndex(h => names.includes(h));
     const c = { date: col('date', 'day'), time: col('time'), nets: col('networks', 'network', 'where'), text: col('text', 'message', 'post', 'caption'),
-      link: col('link', 'url', 'link_url'), image: col('image', 'image_url', 'photo'), page: col('page', 'facebook page'), fc: col('first comment', 'first_comment', 'comment') };
+      link: col('link', 'url', 'link_url'), image: col('image', 'image_url', 'photo'), page: col('page', 'facebook page'), fc: col('first comment', 'first_comment', 'comment'), labels: col('labels', 'label', 'tags') };
     if (c.date < 0 || c.time < 0 || c.text < 0) throw new AuthError(400, 'The header row needs date, time and text columns (networks, link, image and page are optional)');
     const body = table.slice(1);
     if (body.length > BULK_MAX) throw new AuthError(400, `Up to ${BULK_MAX} posts at a time; this has ${body.length}`);
@@ -369,6 +382,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       const post = { client_id: clientId, networks: nets.filter(Boolean) as Network[], message: text.slice(0, 2200), first_comment: cell(r, c.fc).slice(0, 2200), link_url: cell(r, c.link), image_url: cell(r, c.image), page_id: page?.id ?? '' } as Post;
       let error = '';
       try {
+        post.labels = cleanLabels(cell(r, c.labels));
         if (!at) throw new AuthError(400, 'Use a date like 2026-12-15 and a time like 09:30 or 9:30 AM');
         if (at.getTime() < now().getTime() + 5 * 60_000) throw new AuthError(400, 'That time has passed (or is less than 5 minutes away)');
         if (nets.includes(undefined as unknown as Network)) throw new AuthError(400, 'Networks can be facebook, instagram, x, linkedin or google');
@@ -384,7 +398,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (bad || !go) return { rows: view, ok: rows.length - bad, bad, created: 0, scheduled: 0, waiting: 0 };
     let scheduled = 0, waiting = 0;
     for (const r of rows) {
-      const d = saveDraft(m, clientId, null, { networks: r.post.networks, message: r.post.message, first_comment: r.post.first_comment, link_url: r.post.link_url, image_url: r.post.image_url, page_id: r.post.page_id, scheduled_at: r.at });
+      const d = saveDraft(m, clientId, null, { networks: r.post.networks, message: r.post.message, first_comment: r.post.first_comment, link_url: r.post.link_url, image_url: r.post.image_url, page_id: r.post.page_id, scheduled_at: r.at, labels: r.post.labels ?? [] });
       const s = await submit(m, d.id);
       if (s.waiting) waiting++; else scheduled++;
     }
@@ -705,9 +719,18 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function duplicate(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
-    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '' });
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [] });
+  }
+  /** Sets a post's labels; works on any post (published ones too), since labels never go to a network. */
+  function setLabels(m: Member, id: string, labelsIn: unknown): Post {
+    const { edit, post } = context(m, id);
+    if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    const labels = cleanLabels(labelsIn);
+    return q<Post>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE social_posts SET labels = ARRAY(SELECT jsonb_array_elements_text(:'l'::jsonb)) WHERE id = :'id'::uuid RETURNING to_json(social_posts.*); COMMIT;`,
+      { actor: m.email, id: post.id, l: JSON.stringify(labels) });
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, library, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, library, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;
