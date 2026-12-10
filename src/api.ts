@@ -17,6 +17,7 @@
 //   GET  /api/activity                    recent changes                                team: view
 //   GET  /api/clients/:id/connections     connected accounts for a client               accounts: view
 //   POST /api/clients/:id/connections/:provider  google|meta|x -> { url } to send the browser to  accounts: edit
+//   POST /api/clients/:id/connections/bluesky  {handle, app_password}: connect Bluesky (no redirect)            accounts: edit
 //   POST /api/connections/:id/disconnect                                                accounts: edit
 //   POST /api/properties/:id/select       which site/property feeds the dashboards      accounts: edit
 //   GET  /api/clients/:id/seo             Search Console and Analytics numbers          seo: view
@@ -483,6 +484,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'connections' && parts.length === 4) { need(m, 'accounts', 'view'); return o.connections.list(m, clientId); }
       if (method === 'POST' && parts[3] === 'connections' && (parts[4] === 'google' || parts[4] === 'meta' || parts[4] === 'x' || parts[4] === 'linkedin' || parts[4] === 'microsoft' || parts[4] === 'tiktok' || parts[4] === 'tiktok_social' || parts[4] === 'threads') && parts.length === 5)
         return { url: o.connections.start(m, clientId, parts[4]) };
+      if (method === 'POST' && parts[3] === 'connections' && parts[4] === 'bluesky' && parts.length === 5) return { clientId: await o.connections.connectBluesky(m, clientId, await body(req)) };
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'search-console' && parts.length === 4) return o.connections.searchInsights(m, clientId);
       if (method === 'GET' && parts[3] === 'traffic-sources' && parts.length === 4) return o.connections.trafficSources(m, clientId);

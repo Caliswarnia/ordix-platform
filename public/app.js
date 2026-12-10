@@ -1216,11 +1216,31 @@
   }
 
   // Connected accounts tab
-  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', microsoft_ads_account: 'Microsoft Advertising account', tiktok_ad_account: 'TikTok ad account', tiktok_account: 'TikTok account', youtube_channel: 'YouTube channel', threads_account: 'Threads profile', linkedin_ad_account: 'LinkedIn ad account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
+  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', microsoft_ads_account: 'Microsoft Advertising account', tiktok_ad_account: 'TikTok ad account', tiktok_account: 'TikTok account', youtube_channel: 'YouTube channel', threads_account: 'Threads profile', bluesky_account: 'Bluesky account', linkedin_ad_account: 'LinkedIn ad account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
   function connect(provider) {
+    if (provider === 'bluesky') return blueskyForm();
     api('POST', '/api/clients/' + route.client + '/connections/' + provider, {}).then(function (r) {
       if (r.status !== 200) return toast(r.data.error);
       location.assign(r.data.url);
+    });
+  }
+  /** Bluesky has no sign-in redirect: the handle and an app password are entered here. */
+  function blueskyForm() {
+    var box = $('bs-form'); if (!box) return;
+    box.hidden = false;
+    box.innerHTML = '<form id="bs-f" class="card" novalidate><div class="card-b"><h3>Connect Bluesky</h3>' +
+      '<p class="small muted">In Bluesky, open Settings, Privacy and security, App passwords, and add one for ' + esc(BRAND) + '. Enter it here with the account’s handle. Don’t use the account’s main password. To cut ' + esc(BRAND) + ' off later, delete the app password in Bluesky.</p>' +
+      '<div class="field"><label for="bs-h">Handle</label><input id="bs-h" placeholder="name.bsky.social" autocomplete="off"></div>' +
+      '<div class="field"><label for="bs-p">App password</label><input id="bs-p" type="password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off"></div>' +
+      '<p class="err" id="bs-err"></p><div class="row"><button type="button" class="btn" id="bs-cancel">Cancel</button><button class="btn btn-p" type="submit" id="bs-go">Connect</button></div></div></form>';
+    $('bs-h').focus();
+    $('bs-cancel').addEventListener('click', function () { box.hidden = true; box.innerHTML = ''; });
+    $('bs-f').addEventListener('submit', function (e) {
+      e.preventDefault(); $('bs-go').disabled = true; $('bs-err').textContent = '';
+      api('POST', '/api/clients/' + route.client + '/connections/bluesky', { handle: $('bs-h').value, app_password: $('bs-p').value }).then(function (r) {
+        if (r.status !== 200) { $('bs-go').disabled = false; $('bs-err').textContent = r.data.error; return; }
+        toast('Bluesky connected. Posts from the Social tab can now go to Bluesky.'); loadAccounts();
+      });
     });
   }
   function loadAccounts() {
@@ -1230,7 +1250,7 @@
       var edit = can('accounts', 'edit');
       var list = r.status === 200 ? r.data : [];
       var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google or Meta directly; no passwords are shared. ' + BRAND + ' reads the data for the dashboards and only makes changes someone starts in ' + BRAND + ', such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
-        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button><button class="btn btn-p" data-connect="linkedin">Connect LinkedIn</button><button class="btn btn-p" data-connect="microsoft">Connect Microsoft Advertising</button><button class="btn btn-p" data-connect="tiktok">Connect TikTok Ads</button><button class="btn btn-p" data-connect="tiktok_social">Connect TikTok (posting)</button><button class="btn btn-p" data-connect="threads">Connect Threads</button></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
+        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button><button class="btn btn-p" data-connect="linkedin">Connect LinkedIn</button><button class="btn btn-p" data-connect="microsoft">Connect Microsoft Advertising</button><button class="btn btn-p" data-connect="tiktok">Connect TikTok Ads</button><button class="btn btn-p" data-connect="tiktok_social">Connect TikTok (posting)</button><button class="btn btn-p" data-connect="threads">Connect Threads</button><button class="btn btn-p" data-connect="bluesky">Connect Bluesky</button></div><div id="bs-form" hidden></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
       var cards = list.map(function (c) {
         var daysLeft = c.expiresAt ? Math.floor((Date.parse(c.expiresAt) - Date.now()) / 864e5) : null;
         var st = c.status !== 'connected' ? '<span class="pill p-warn">Sign-in expired</span>'
@@ -1242,11 +1262,12 @@
             return '<label class="row small"><input type="radio" name="' + esc(c.id + k) + '" data-prop="' + esc(p.id) + '"' + (p.selected ? ' checked' : '') + (edit ? '' : ' disabled') + '> ' + esc(p.label) + '</label>';
           }).join('') + '</div>';
         }).join('') || (c.provider === 'meta' ? '<p class="muted small">This Meta account has no ad accounts or pages. Connect the account that manages them.</p>'
-          : c.provider === 'x' || c.provider === 'tiktok_social' || c.provider === 'threads' ? '' : c.provider === 'linkedin' ? '<p class="muted small">This LinkedIn login isn’t an admin of any company page.</p>' : c.provider === 'tiktok' ? '<p class="muted small">No TikTok ad accounts were authorized. Connect again and tick the client’s ad account.</p>' : c.provider === 'microsoft' ? '<p class="muted small">This Microsoft login can’t manage any Microsoft Advertising accounts. Connect the login that runs the ads.</p>' : '<p class="muted small">This Google account has no Search Console sites or Analytics properties. Connect the account that manages them.</p>');
+          : c.provider === 'x' || c.provider === 'tiktok_social' || c.provider === 'threads' || c.provider === 'bluesky' ? '' : c.provider === 'linkedin' ? '<p class="muted small">This LinkedIn login isn’t an admin of any company page.</p>' : c.provider === 'tiktok' ? '<p class="muted small">No TikTok ad accounts were authorized. Connect again and tick the client’s ad account.</p>' : c.provider === 'microsoft' ? '<p class="muted small">This Microsoft login can’t manage any Microsoft Advertising accounts. Connect the login that runs the ads.</p>' : '<p class="muted small">This Google account has no Search Console sites or Analytics properties. Connect the account that manages them.</p>');
         if (c.provider === 'x') props = '<p class="muted small">Posts from the Social tab can go to this X account. X charges the app’s API credits for each post.</p>';
+        if (c.provider === 'bluesky') props = '<p class="muted small">Posts from the Social tab can go to this Bluesky account. It stays connected until its app password is deleted in Bluesky.</p>';
         if (c.provider === 'threads') props = '<p class="muted small">Posts from the Social tab can go to this Threads profile (up to 250 a day). The sign-in lasts 60 days and renews itself while the profile is used.</p>';
         var reconnect = edit && (c.status !== 'connected' || (daysLeft !== null && daysLeft < 7));
-        return '<div class="card"><div class="card-h"><h3>' + ({ meta: 'Meta', x: 'X', google: 'Google', linkedin: 'LinkedIn', microsoft: 'Microsoft Advertising', tiktok: 'TikTok Ads', tiktok_social: 'TikTok (posting)', threads: 'Threads' }[c.provider] || c.provider) + (c.account ? ' \u00b7 ' + esc(c.account) : '') + '</h3><div class="row">' + st +
+        return '<div class="card"><div class="card-h"><h3>' + ({ meta: 'Meta', x: 'X', google: 'Google', linkedin: 'LinkedIn', microsoft: 'Microsoft Advertising', tiktok: 'TikTok Ads', tiktok_social: 'TikTok (posting)', threads: 'Threads', bluesky: 'Bluesky' }[c.provider] || c.provider) + (c.account ? ' \u00b7 ' + esc(c.account) : '') + '</h3><div class="row">' + st +
           (reconnect ? '<button class="btn btn-s btn-p" data-connect="' + esc(c.provider) + '">Reconnect</button>' : '') +
           (edit ? '<button class="btn btn-s" data-disc="' + esc(c.id) + '">Disconnect</button>' : '') + '</div></div><div class="card-b">' + props +
           '<p class="muted small">Connected by ' + esc(c.connectedBy) + ' \u00b7 ' + esc(when(c.connectedAt)) + (c.agencyApp ? ' \u00b7 using your agency\u2019s own app' : '') +
@@ -2452,7 +2473,7 @@
   function loadFeeds(clientId, pd) {
     api('GET', '/api/clients/' + clientId + '/feeds').then(function (r) {
       var box = $('pf'); if (!box || route.client !== clientId || r.status !== 200) return;
-      var list = r.data.feeds, nets = [['facebook', 'Facebook', pd.pages.length], ['instagram', 'Instagram (needs an image)', pd.pages.length], ['x', 'X', pd.xAccount], ['linkedin', 'LinkedIn', pd.linkedInPage], ['google', 'Google Business Profile', pd.gbpLocation], ['threads', 'Threads', pd.threadsAccount]];
+      var list = r.data.feeds, nets = [['facebook', 'Facebook', pd.pages.length], ['instagram', 'Instagram (needs an image)', pd.pages.length], ['x', 'X', pd.xAccount], ['linkedin', 'LinkedIn', pd.linkedInPage], ['google', 'Google Business Profile', pd.gbpLocation], ['threads', 'Threads', pd.threadsAccount], ['bluesky', 'Bluesky', pd.blueskyAccount]];
       var html = '<div class="card"><div class="card-h"><h3>Blog feeds</h3>' + (pd.edit && !feedForm && list.length < r.data.max ? '<button class="btn btn-s" id="pf-add">Add a feed</button>' : '') + '</div><div class="card-b">';
       if (feedForm) {
         html += '<form id="pf-f" novalidate><div class="field"><label for="pf-url">Feed address</label><input id="pf-url" type="url" placeholder="https://example.com/feed"><span class="small muted">The blog’s RSS or Atom feed (WordPress: the site address followed by /feed).</span></div>' +
@@ -2650,7 +2671,9 @@
   }
   /** Threads' length: emoji count as their UTF-8 bytes. */
   function thLen(t) { var n = 0; Array.from(t).forEach(function (ch) { n += /\p{Extended_Pictographic}/u.test(ch) ? new TextEncoder().encode(ch).length : 1; }); return n; }
-  function netName(n) { return { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile', tiktok: 'TikTok', youtube: 'YouTube', threads: 'Threads' }[n] || n; }
+  /** Bluesky's length: graphemes. */
+  function bsLen(t) { return window.Intl && Intl.Segmenter ? Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(t)).length : Array.from(t).length; }
+  function netName(n) { return { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile', tiktok: 'TikTok', youtube: 'YouTube', threads: 'Threads', bluesky: 'Bluesky' }[n] || n; }
   // Saved snippets in the composer: insert at the cursor, save the selected text (or all of it), remove.
   function loadSnippets(clientId, after) {
     api('GET', '/api/clients/' + clientId + '/snippets').then(function (r) {
@@ -2682,7 +2705,7 @@
     var box = $('pc-prev'); if (!box) return;
     var msg = $('pc-msg').value.trim(), link = $('pc-link').value.trim(), img = $('pc-img').value.trim(), fc = $('pc-fc') ? $('pc-fc').value.trim() : '', vid = composer && composer.p.video_id;
     var withLink = link && msg.indexOf(link) < 0 ? (msg ? msg + '\n\n' : '') + link : msg;
-    var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube'], ['pc-th', 'threads']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
+    var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube'], ['pc-th', 'threads'], ['pc-bs', 'bluesky']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
     if (!nets.length || (!msg && !img && !vid)) { box.innerHTML = ''; return; }
     var lt = d.linkTracking && d.linkTracking.enabled ? d.linkTracking : null;
     box.innerHTML = '<h4 class="small">Preview</h4><div class="prev-grid">' + nets.map(function (n) {
@@ -2691,6 +2714,7 @@
       if (vid) { if (n === 'facebook') text = withLink; notes.push(n === 'facebook' ? 'Page video; the link is in the text.' : n === 'instagram' ? 'Posted as a Reel (also shown in the feed).' : n === 'x' ? 'Video up to 2 min 20 s.' : n === 'linkedin' ? 'Video from 3 s to 30 min.' : 'Video posts can’t go here (untick it).'); }
       else if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
       if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img && !vid) notes.push('Needs an image or a video.'); }
+      if (n === 'bluesky') { var bl = bsLen(text); notes.push(vid ? 'Bluesky video isn’t supported here yet; can’t go here.' : bl + ' / ' + d.blueskyLimit + ' characters' + (bl > d.blueskyLimit ? ' (too long)' : '') + '. Links and hashtags become clickable.'); }
       if (n === 'threads') { var tl = thLen(text); notes.push(tl + ' / ' + d.threadsLimit + ' characters' + (tl > d.threadsLimit ? ' (too long)' : '') + '. The first link shows as a card.'); }
       if (n === 'x') { var c = Array.from(text.replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; notes.push(c + ' / ' + d.xLimit + ' characters' + (c > d.xLimit ? ' (too long)' : '')); }
       if (n === 'youtube') { var ytT = (($('pc-yt-title') && $('pc-yt-title').value.trim()) || msg.split('\n')[0] || '').replace(/[<>]/g, ''); notes.push(vid ? 'Title: ' + (ytT ? ytT.slice(0, 100) + (ytT.length > 100 ? '… (cut at 100)' : '') : '(none yet)') + '. The text is the description. Vertical or square videos up to 3 minutes become Shorts.' : 'Needs a video (YouTube posts here are videos only).'); if (!ytT) notes.push('Needs a title.'); }
@@ -2707,7 +2731,7 @@
   // AI help in the post editor: write options from a brief, or rewrite the text. The person picks an option.
   function wireAssist(clientId, after) {
     var box = $('pc-ai'); if (!box) return;
-    var nets = function () { return [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube'], ['pc-th', 'threads']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; }); };
+    var nets = function () { return [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube'], ['pc-th', 'threads'], ['pc-bs', 'bluesky']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; }); };
     var run = function (mode, brief) {
       var out = $('pc-ai-out'); out.innerHTML = '<p class="small muted">Asking the AI…</p>';
       api('POST', '/api/clients/' + clientId + '/studio/assist', { mode: mode, text: $('pc-msg').value, brief: brief || '', networks: nets() }).then(function (r) {
@@ -2740,6 +2764,7 @@
         : d.xAccount || d.linkedInPage || d.gbpLocation ? '' : '<p class="err">Connect the client’s Meta, X, LinkedIn or Google account in Connected accounts first.</p>') +
       '<fieldset class="field nets"><legend class="small"><b>Where</b></legend><label class="row small"><input type="checkbox" id="pc-fb"' + (has('facebook') ? ' checked' : '') + '> Facebook Page</label>' +
       '<label class="row small"><input type="checkbox" id="pc-ig"' + (has('instagram') ? ' checked' : '') + '> Instagram (needs an image)</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-bs"' + (has('bluesky') ? ' checked' : '') + (d.blueskyAccount ? '' : ' disabled') + '> Bluesky' + (d.blueskyAccount ? ' ' + esc(d.blueskyAccount) + ' (up to ' + d.blueskyLimit + ' characters; upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-th"' + (has('threads') ? ' checked' : '') + (d.threadsAccount ? '' : ' disabled') + '> Threads' + (d.threadsAccount ? ' ' + esc(d.threadsAccount) + ' (up to ' + d.threadsLimit + ' characters)' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
@@ -2768,6 +2793,10 @@
         var lk = $('pc-link').value.trim(), m = $('pc-msg').value, t = lk && m.indexOf(lk) < 0 ? m + '\n\n' + lk : m;
         var n = Array.from(t.trim().replace(/https?:\/\/\S+/g, '#'.repeat(23))).length;
         $('pc-count').textContent += ' · X: ' + n + ' / ' + d.xLimit + (n > d.xLimit ? ' (too long for X)' : '');
+      }
+      if ($('pc-bs').checked) {
+        var lk3 = $('pc-link').value.trim(), m3 = $('pc-msg').value, n3 = bsLen((lk3 && m3.indexOf(lk3) < 0 ? m3 + '\n\n' + lk3 : m3).trim());
+        $('pc-count').textContent += ' · Bluesky: ' + n3 + ' / ' + d.blueskyLimit + (n3 > d.blueskyLimit ? ' (too long for Bluesky)' : '');
       }
       if ($('pc-th').checked) {
         var lk2 = $('pc-link').value.trim(), m2 = $('pc-msg').value, n2 = thLen((lk2 && m2.indexOf(lk2) < 0 ? m2 + '\n\n' + lk2 : m2).trim());
@@ -2807,6 +2836,7 @@
       });
     };
     $('pc-th').addEventListener('change', label);
+    $('pc-bs').addEventListener('change', label);
     $('pc-yt').addEventListener('change', function () { $('pc-yt-box').hidden = !$('pc-yt').checked; label(); });
     $('pc-yt-title').addEventListener('input', label);
     $('pc-tt').addEventListener('change', function () { if (!$('pc-tt').checked) { $('pc-tt-box').dataset.ready = ''; $('pc-go').disabled = false; } ttBox(); label(); });
@@ -2873,7 +2903,7 @@
     });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
-      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google', $('pc-tt').checked && 'tiktok', $('pc-yt').checked && 'youtube', $('pc-th').checked && 'threads'].filter(Boolean);
+      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google', $('pc-tt').checked && 'tiktok', $('pc-yt').checked && 'youtube', $('pc-th').checked && 'threads', $('pc-bs').checked && 'bluesky'].filter(Boolean);
       if ($('pc-yt-priv')) { p.youtube_title = $('pc-yt-title').value.trim(); p.youtube_privacy = $('pc-yt-priv').value; p.youtube_kids = $('pc-yt-kids-y').checked ? true : $('pc-yt-kids-n').checked ? false : null; p.youtube_synthetic = $('pc-yt-ai').checked; }
       if ($('pc-tt-priv')) { p.tiktok_privacy = $('pc-tt-priv').value; p.tiktok_comments = $('pc-tt-c').checked; p.tiktok_duet = $('pc-tt-d').checked; p.tiktok_stitch = $('pc-tt-s').checked;
         p.tiktok_promo = !$('pc-tt-promo').checked ? 'none' : $('pc-tt-paid').checked ? 'paid_partnership' : $('pc-tt-own').checked ? 'own_brand' : ''; }

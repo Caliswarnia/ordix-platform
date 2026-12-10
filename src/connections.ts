@@ -13,13 +13,14 @@ import { LinkedInAdsError, type LinkedInAds } from './linkedinads.ts';
 import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
 import { tiktokLoginUrl, createTikTok, TikTokError, type TikTok } from './tiktok.ts';
 import { YouTubeError, type YouTube } from './youtube.ts';
+import { createBluesky, BlueskyError, type Bluesky } from './bluesky.ts';
 import { threadsAuthUrl, createThreads, ThreadsError, type Threads } from './threads.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok' | 'tiktok_social' | 'threads';
-export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok', 'tiktok_social', 'threads'];
-const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok', tiktok_social: 'TikTok', threads: 'Threads' };
+export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok' | 'tiktok_social' | 'threads' | 'bluesky';
+export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok', 'tiktok_social', 'threads', 'bluesky'];
+const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok', tiktok_social: 'TikTok', threads: 'Threads', bluesky: 'Bluesky' };
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
@@ -27,7 +28,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -47,6 +48,7 @@ export interface ConnectionsConfig {
   tiktokSocialApp?: { clientId: string; clientSecret: string };   // TikTok posting (065): Login Kit app, separate from TikTok Ads
   tiktok?: TikTok;
   youtube?: YouTube;   // YouTube posting (068): channels listed on the Google connection
+  bluesky?: Bluesky;   // Bluesky posting (070): handle + app password, no developer app
   threads?: Threads; threadsApp?: { clientId: string; clientSecret: string };   // Threads posting (069): the Meta app's Threads app id and secret
   x?: X;
   linkedIn?: LinkedIn;
@@ -68,6 +70,8 @@ export function createConnections(o: ConnectionsConfig) {
   const li = o.linkedIn ?? createLinkedIn();
   const tt = o.tiktok ?? createTikTok();
   const th = o.threads ?? createThreads();
+  const bs = o.bluesky ?? createBluesky();
+  const bsSessions = new Map<string, { server: string; did: string; handle: string; accessJwt: string; until: number }>();
   const refreshing = new Map<string, Promise<string>>();   // X refresh tokens rotate: one refresh per connection at a time
 
   /** The agency's own app for a provider if it has one, else Ordix's. */
@@ -115,7 +119,7 @@ export function createConnections(o: ConnectionsConfig) {
     // The browser coming back must belong to the person who started, so a link can't be replayed into someone else's session.
     if (!signedIn || signedIn.personId !== s.personId) throw new AuthError(403, 'Sign in as the person who started connecting, then try again.');
     if (params.get('error')) throw new AuthError(400, /denied/.test(params.get('error') ?? '') ? `${NAMES[p]} access wasn’t granted.` : `${NAMES[p]} didn’t complete the sign-in.`);
-    const app = appFor(s.agencyId, p);
+    const app = p === 'bluesky' ? { clientId: '', clientSecret: '', redirectUri: '', viaAgency: false } : appFor(s.agencyId, p);
     const code = params.get('code') ?? params.get('auth_code') ?? '';   // TikTok calls it auth_code
 
     let secret: string, access: string, ttl: number, email: string | null, scopes: string[], expiresAt: string | null = null;
@@ -125,6 +129,7 @@ export function createConnections(o: ConnectionsConfig) {
     let liAds: { id: string; label: string }[] = [];
     let ttUser: { id: string; name: string } | null = null;
     let thUser: { id: string; username: string } | null = null;
+    let bsUser: { did: string; handle: string } | null = null;
     try {
       if (p === 'google') {
         const t = await o.google.exchangeCode(app, code);
@@ -142,6 +147,15 @@ export function createConnections(o: ConnectionsConfig) {
         const t = await tt.exchangeCode(app, code);
         ttUser = t.user;
         secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; scopes = t.scopes; email = `TikTok: ${t.user.name}`.slice(0, 200);
+      } else if (p === 'bluesky') {
+        // No OAuth: the handle and app password come straight from the form (connectBluesky). The app password is
+        // kept so a lapsed session can sign in again; the refresh token rotates on every use.
+        const id = params.get('identifier') ?? '', pw = params.get('password') ?? '';
+        const t = await bs.signIn(id, pw);
+        bsUser = { did: t.did, handle: t.handle };
+        secret = JSON.stringify({ server: t.server, did: t.did, handle: t.handle, refreshJwt: t.refreshJwt, identifier: id.trim().replace(/^@/, ''), appPassword: pw.trim() });
+        access = t.accessJwt; ttl = 5400; scopes = []; email = `Bluesky: @${t.handle}`.slice(0, 200);
+        bsSessions.set('pending', { server: t.server, did: t.did, handle: t.handle, accessJwt: t.accessJwt, until: Date.now() + 5400_000 });
       } else if (p === 'threads') {
         // Threads tokens last 60 days and are refreshed before they lapse (accessToken).
         const t = await th.exchangeCode(app, code);
@@ -182,10 +196,12 @@ export function createConnections(o: ConnectionsConfig) {
         { actor: signedIn.email, a: s.agencyId, c: s.clientId, p, email: email ?? '', scopes: scopes.join(' '), ref: tokenRef, via: String(app.viaAgency), exp: expiresAt ?? '' });
     } catch (e) { o.secrets.delete(tokenRef); throw e; }
     tokens.set(connectionId, { token: access, until: Date.now() + Math.min(ttl - 120, 3600) * 1000 });
+    if (p === 'bluesky') { bsSessions.set(connectionId, bsSessions.get('pending')!); bsSessions.delete('pending'); }
 
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
       : p === 'linkedin' ? [...liPages.map(x => ({ ...x, kind: 'linkedin_page' })), ...liAds.map(x => ({ ...x, kind: 'linkedin_ad_account' }))]
       : p === 'tiktok_social' ? [{ id: ttUser!.id, label: ttUser!.name, kind: 'tiktok_account' }]
+      : p === 'bluesky' ? [{ id: bsUser!.did, label: `@${bsUser!.handle}`, kind: 'bluesky_account' }]
       : p === 'threads' ? [{ id: thUser!.id, label: `@${thUser!.username}`, kind: 'threads_account' }]
       : p === 'tiktok' ? ttAccounts.map(x => ({ ...x, kind: 'tiktok_ad_account' }))
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
@@ -226,6 +242,7 @@ export function createConnections(o: ConnectionsConfig) {
       tokens.set(connectionId, { token: stored.accessToken, until: Math.min(Date.parse(stored.expiresAt), Date.now() + 3600_000) });
       return stored.accessToken;
     }
+    if (c.provider === 'bluesky') return (await blueskySession(connectionId)).accessJwt;
     if (c.provider === 'threads') {
       const exp = Date.parse(stored.expiresAt), t = now().getTime();
       if (exp <= t) { markReconnect(connectionId); throw new ThreadsError(401, 'Threads sign-in expired. Reconnect Threads.', true); }
@@ -382,6 +399,45 @@ export function createConnections(o: ConnectionsConfig) {
     cache.clear();
   }
 
+  /** Connects a client's Bluesky account from its handle and an app password (no redirect). */
+  async function connectBluesky(m: Member, clientId: string, b: Record<string, unknown>): Promise<string> {
+    const state = randomBytes(24).toString('base64url');
+    try { asMember(o.db, m.workspace.membershipId, m.email, `SELECT begin_connection(:'c'::uuid, 'bluesky', :'s'); SELECT 'null'::json;`, { c: clientId, s: sha(state) }); }
+    catch (e) { throw new AuthError(403, dbMessage(e, 'You can’t connect accounts for this client')); }
+    return finish('bluesky', m, new URLSearchParams({ state, identifier: String(b.handle ?? '').slice(0, 300), password: String(b.app_password ?? '').slice(0, 200) }));
+  }
+
+  /** The Bluesky account's server, DID, handle and a current access token: refreshed with the rotating refresh
+   *  token, or signed in again with the stored app password when the session has lapsed. */
+  async function blueskySession(connectionId: string) {
+    const hit = bsSessions.get(connectionId);
+    if (hit && hit.until > Date.now()) return hit;
+    const busy = refreshing.get(connectionId);
+    if (busy) { await busy; return bsSessions.get(connectionId)!; }
+    const run = (async () => {
+      const c = q<{ ref: string | null; status: string } | null>(`SELECT json_build_object('ref', token_ref, 'status', status) FROM connections WHERE id = :'c'::uuid AND provider = 'bluesky';`, { c: connectionId });
+      if (!c || !c.ref || c.status !== 'connected') throw new AuthError(409, 'Reconnect Bluesky');
+      const stored = JSON.parse(o.secrets.get(c.ref));
+      let t;
+      try { t = await bs.refresh(stored.server, stored.refreshJwt); }
+      catch (e) {
+        if (!(e instanceof BlueskyError) || !e.reconnect) throw e;
+        try { t = await bs.signIn(stored.identifier, stored.appPassword); }
+        catch (e2) { if (e2 instanceof BlueskyError && (e2.status === 401 || e2.status === 400)) { markReconnect(connectionId); throw new BlueskyError(401, 'Bluesky no longer accepts this app password. Reconnect Bluesky.', true); } throw e2; }
+      }
+      const ref = o.secrets.put(JSON.stringify({ ...stored, server: t.server, handle: t.handle, refreshJwt: t.refreshJwt }));
+      const swapped = q<boolean>(`BEGIN; SELECT set_config('app.actor', 'system:token-refresh', true) \\g /dev/null
+        UPDATE connections SET token_ref = :'new' WHERE id = :'c'::uuid AND token_ref = :'old' AND status = 'connected' RETURNING to_json(true); COMMIT;`,
+        { new: ref, c: connectionId, old: c.ref });
+      if (swapped) o.secrets.delete(c.ref); else o.secrets.delete(ref);
+      bsSessions.set(connectionId, { server: t.server, did: t.did, handle: t.handle, accessJwt: t.accessJwt, until: Date.now() + 5400_000 });
+      return t.accessJwt;
+    })();
+    refreshing.set(connectionId, run);
+    try { await run; } finally { refreshing.delete(connectionId); }
+    return bsSessions.get(connectionId)!;
+  }
+
   async function disconnect(m: Member, connectionId: string): Promise<void> {
     const provider = q<Provider | null>(`SELECT to_json(provider) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId });
     let ref: string | null;
@@ -397,6 +453,7 @@ export function createConnections(o: ConnectionsConfig) {
       const stored = JSON.parse(o.secrets.get(ref));
       if (provider === 'meta') await o.meta.revoke(stored.accessToken);
       else if (provider === 'linkedin') await li.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'linkedin'), stored.accessToken);
+      else if (provider === 'bluesky') { /* the person deletes the app password in Bluesky, Settings, Privacy and security, App passwords */ }
       else if (provider === 'threads') { /* Threads has no revoke call; the person removes the app in Threads, Settings, Account, Website permissions */ }
       else if (provider === 'tiktok' || provider === 'tiktok_social') { /* TikTok has no revoke call; the advertiser removes the app in TikTok Ads Manager */ }
       else if (provider === 'microsoft') { /* Microsoft has no revoke call; the person removes the app in their Microsoft account */ }
@@ -723,6 +780,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, connectBluesky, blueskySession, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

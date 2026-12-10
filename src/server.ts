@@ -26,6 +26,7 @@ import { createTikTokAds, type TikTokAds } from './tiktokads.ts';
 import { createTikTok, type TikTok } from './tiktok.ts';
 import { createYouTube, type YouTube } from './youtube.ts';
 import { createThreads, type Threads } from './threads.ts';
+import { createBluesky, type Bluesky } from './bluesky.ts';
 import { createLinkedInAds, type LinkedInAds } from './linkedinads.ts';
 import { createMediaBuying } from './mediabuying.ts';
 import { createMediaRules } from './mediarules.ts';
@@ -98,6 +99,7 @@ export interface AppOptions {
   microsoftAds?: MicrosoftAds;                            // Microsoft Advertising (developer token from MICROSOFT_ADS_DEVELOPER_TOKEN)
   microsoftApp?: { clientId: string; clientSecret: string }; // Ordix's own Microsoft (Entra) app
   youtube?: YouTube;
+  bluesky?: Bluesky;
   threads?: Threads; threadsApp?: { clientId: string; clientSecret: string };   // Threads posting (069): THREADS_APP_ID / THREADS_APP_SECRET
   tiktok?: TikTok; tiktokSocialApp?: { clientId: string; clientSecret: string };   // TikTok posting: Login Kit app (client key, secret)
   tiktokAds?: TikTokAds; tiktokApp?: { clientId: string; clientSecret: string };   // TikTok API for Business app (app id, secret)
@@ -151,7 +153,8 @@ export function createAppServer(o: AppOptions): Server {
   const tiktokApi = o.tiktok ?? createTikTok();
   const youtubeApi = o.youtube ?? createYouTube();
   const threadsApi = o.threads ?? createThreads();
-  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, tiktok: tiktokApi, tiktokSocialApp: o.tiktokSocialApp, youtube: youtubeApi, threads: threadsApi, threadsApp: o.threadsApp, meta: metaApi,
+  const blueskyApi = o.bluesky ?? createBluesky();
+  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, tiktok: tiktokApi, tiktokSocialApp: o.tiktokSocialApp, youtube: youtubeApi, threads: threadsApi, threadsApp: o.threadsApp, bluesky: blueskyApi, meta: metaApi,
     googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi, linkedInApp: o.linkedInApp, linkedIn: o.linkedIn, linkedInAds: o.linkedInAds,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
@@ -170,7 +173,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { rules.tick().catch(e => console.error(e)); };
     setTimeout(tick, 25 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
+  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   if (o.socialSchedule) {
     // Scheduled posts: look every minute for posts that are due.

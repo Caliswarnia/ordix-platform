@@ -17,6 +17,7 @@ import { XError, createX, xLength, type X } from './x.ts';
 import { LinkedInError, createLinkedIn, littleText, type LinkedIn } from './linkedin.ts';
 import { GoogleError, type Google } from './google.ts';
 import { gbpError } from './gbp.ts';
+import { BlueskyError, createBluesky, blueskyLength, BLUESKY_LIMIT, BLUESKY_IMAGE_BYTES, type Bluesky } from './bluesky.ts';
 import { ThreadsError, createThreads, threadsLength, threadsLinks, THREADS_LIMIT, THREADS_MAX_LINKS, THREADS_MAX_SECONDS, type Threads } from './threads.ts';
 import { YouTubeError, createYouTube, youtubeTitle, YOUTUBE_DESCRIPTION_LIMIT, type YouTube } from './youtube.ts';
 import { TikTokError, createTikTok, TIKTOK_PRIVACY, TIKTOK_TITLE_LIMIT, type TikTok } from './tiktok.ts';
@@ -25,8 +26,8 @@ import { BRAND } from './brand.ts';
 import type { Mailer } from './mail.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google' | 'tiktok' | 'youtube' | 'threads';
-const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin', 'google', 'tiktok', 'youtube', 'threads'];
+type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google' | 'tiktok' | 'youtube' | 'threads' | 'bluesky';
+const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin', 'google', 'tiktok', 'youtube', 'threads', 'bluesky'];
 export const GBP_LIMIT = 1500;
 const GBP_PER_DAY = 10;
 const TIKTOK_LABEL: Record<string, string> = { PUBLIC_TO_EVERYONE: 'Everyone', MUTUAL_FOLLOW_FRIENDS: 'Friends', FOLLOWER_OF_CREATOR: 'Followers', SELF_ONLY: 'Only me' };
@@ -104,10 +105,10 @@ export function zonedTime(date: string, time: string, tz: string): Date | null {
   return new Date(utc);
 }
 const NET_ALIAS: Record<string, Network> = { facebook: 'facebook', fb: 'facebook', instagram: 'instagram', ig: 'instagram', x: 'x', twitter: 'x',
-  linkedin: 'linkedin', google: 'google', gbp: 'google', 'google business profile': 'google', 'business profile': 'google', tiktok: 'tiktok', youtube: 'youtube', yt: 'youtube', threads: 'threads' };
+  linkedin: 'linkedin', google: 'google', gbp: 'google', 'google business profile': 'google', 'business profile': 'google', tiktok: 'tiktok', youtube: 'youtube', yt: 'youtube', threads: 'threads', bluesky: 'bluesky', bsky: 'bluesky' };
 export const BULK_MAX = 100;
 
-const UTM: Record<Network, [string, string]> = { facebook: ['facebook', 'social'], instagram: ['instagram', 'social'], x: ['x', 'social'], linkedin: ['linkedin', 'social'], google: ['google', 'organic'], tiktok: ['tiktok', 'social'], youtube: ['youtube', 'social'], threads: ['threads', 'social'] };
+const UTM: Record<Network, [string, string]> = { facebook: ['facebook', 'social'], instagram: ['instagram', 'social'], x: ['x', 'social'], linkedin: ['linkedin', 'social'], google: ['google', 'organic'], tiktok: ['tiktok', 'social'], youtube: ['youtube', 'social'], threads: ['threads', 'social'], bluesky: ['bluesky', 'social'] };
 /** The link with UTM tags for a network (source, medium, campaign). Links that already carry any utm_ tag, and anything
  * that isn't an http(s) address, come back unchanged. */
 export function tagLink(url: string, network: Network, campaign: string): string {
@@ -119,13 +120,18 @@ export function tagLink(url: string, network: Network, campaign: string): string
   return u.toString();
 }
 
-export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; tiktok?: TikTok; youtube?: YouTube; threads?: Threads; mediaDir: string; publicUrl: string; now?: () => Date; mailer?: Mailer }) {
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; tiktok?: TikTok; youtube?: YouTube; threads?: Threads; bluesky?: Bluesky; mediaDir: string; publicUrl: string; now?: () => Date; mailer?: Mailer }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
   const li = o.linkedIn ?? createLinkedIn();
   const tt = o.tiktok ?? createTikTok();
   const yt = o.youtube ?? createYouTube();
   const th = o.threads ?? createThreads();
+  const bs = o.bluesky ?? createBluesky();
+  /** The client's connected Bluesky account (the newest open connection). */
+  const blueskyAccount = (clientId: string) => q<{ conn: string; label: string } | null>(`
+    SELECT json_build_object('conn', c.id, 'label', p.label) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
+    WHERE p.client_id = :'c'::uuid AND p.kind = 'bluesky_account' AND c.status = 'connected' ORDER BY c.connected_at DESC LIMIT 1;`, { c: clientId });
   /** The client's connected Threads profile (the newest open connection). */
   const threadsAccount = (clientId: string) => q<{ conn: string; user: string; label: string } | null>(`
     SELECT json_build_object('conn', c.id, 'user', p.external_id, 'label', p.label) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
@@ -178,7 +184,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
     const lp = linkedInPage(clientId), gl = gbpLocation(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, threadsAccount: threadsAccount(clientId)?.label ?? null, threadsLimit: THREADS_LIMIT, linkTracking: linkTracking(clientId) };
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, threadsAccount: threadsAccount(clientId)?.label ?? null, threadsLimit: THREADS_LIMIT, blueskyAccount: blueskyAccount(clientId)?.label ?? null, blueskyLimit: BLUESKY_LIMIT, linkTracking: linkTracking(clientId) };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
@@ -244,6 +250,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (!p.message) throw new AuthError(400, 'Google Business Profile posts need text');
       if (p.message.length > GBP_LIMIT) throw new AuthError(400, `Google Business Profile posts can be up to ${GBP_LIMIT.toLocaleString('en-US')} characters; this one is ${p.message.length}`);
     }
+    if (p.networks.includes('bluesky')) {
+      if (!blueskyAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s Bluesky account first (Connected accounts)');
+      if (p.video_id) throw new AuthError(400, 'Bluesky video isn’t supported here yet; untick Bluesky for video posts');
+      const n = blueskyLength(xText(p));
+      if (n > BLUESKY_LIMIT) throw new AuthError(400, `Bluesky posts can be up to ${BLUESKY_LIMIT} characters; this one is ${n}`);
+      if (p.image_url) { const img = localFile(p.image_url); if (!img) throw new AuthError(400, 'For Bluesky, upload the image in ' + BRAND); if (img.body.length > BLUESKY_IMAGE_BYTES) throw new AuthError(400, 'Bluesky takes images up to 1 MB'); }
+      if (p.first_comment?.trim() && blueskyLength(p.first_comment.trim()) > BLUESKY_LIMIT) throw new AuthError(400, `The first comment is a Bluesky reply too: up to ${BLUESKY_LIMIT} characters`);
+    }
     if (p.networks.includes('threads')) {
       if (!threadsAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s Threads profile first (Connected accounts)');
       const t = xText(p), n = threadsLength(t);
@@ -284,10 +298,12 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   };
   /** An image uploaded to Ordix (needed for X, which takes the image's bytes rather than an address). */
   function localMedia(url: string): Buffer | null {
+    return localFile(url)?.body ?? null;
+  }
+  /** An uploaded image's bytes and type. */
+  function localFile(url: string): { body: Buffer; type: string } | null {
     const prefix = `${o.publicUrl.replace(/\/$/, '')}/media/`;
-    if (!url.startsWith(prefix)) return null;
-    const f = media(url.slice(prefix.length));
-    return f ? f.body : null;
+    return url.startsWith(prefix) ? media(url.slice(prefix.length)) : null;
   }
   const future = (p: Post) => !!p.scheduled_at && Date.parse(p.scheduled_at) > now().getTime() + 30_000;
 
@@ -302,7 +318,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       const link = tagLink(p.link_url, n, lt.campaign);
       return link === p.link_url ? p : { ...p, link_url: link, message: p.message.split(p.link_url).join(link) };
     };
-    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError;
+    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError;
     const metaNets = p.networks.filter(n => n === 'facebook' || n === 'instagram');
     if (metaNets.length) {
       const conn = q<string | null>(`
@@ -384,6 +400,23 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         results.tiktok = { id: publishId, publishId, pending: true };   // TikTok finishes in the background; checkTikTok follows it up
       } catch (e) {
         results.tiktok = { error: known(e) ? (e as Error).message : 'Publishing to TikTok failed. Try again.' };
+      }
+    }
+    if (p.networks.includes('bluesky')) {
+      try {
+        const acct = blueskyAccount(p.client_id);
+        if (!acct) throw new AuthError(409, 'The client’s Bluesky account isn’t connected. Reconnect it in Connected accounts.');
+        const img = p.image_url ? localFile(p.image_url) : null;
+        if (p.image_url && !img) throw new AuthError(400, 'For Bluesky, upload the image in ' + BRAND);
+        const sess = await o.connections.blueskySession(acct.conn);
+        const r = await bs.post(sess, { text: xText(forNet('bluesky')), images: img ? [img] : [] });
+        results.bluesky = { id: r.id, url: r.url };
+        if (p.first_comment?.trim()) {
+          try { results.bluesky.firstCommentId = (await bs.post(sess, { text: p.first_comment.trim(), replyTo: { uri: r.id, cid: r.cid } })).id; }
+          catch (e) { if (!known(e)) throw e; results.bluesky.firstCommentError = (e as Error).message; }
+        }
+      } catch (e) {
+        results.bluesky = { error: known(e) ? (e as Error).message : 'Publishing to Bluesky failed. Try again.' };
       }
     }
     if (p.networks.includes('threads')) {
@@ -616,12 +649,12 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const due = q<{ id: string; clientId: string; pageId: string; network: Network; ext: string }[]>(`
       SELECT coalesce(json_agg(json_build_object('id', p.id, 'clientId', p.client_id, 'pageId', p.page_id, 'network', n.key, 'ext', n.value->>'id')), '[]') FROM (
         SELECT p.* FROM social_posts p WHERE p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '30 days' AND agency_may_act(p.agency_id)
-          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube','threads') AND n.value ? 'id'
+          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube','threads','bluesky') AND n.value ? 'id'
             AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'))
             AND NOT EXISTS (SELECT 1 FROM social_metrics m WHERE m.post_id = p.id AND m.network = n.key
               AND m.checked_at > now() - CASE WHEN p.published_at > now() - interval '2 days' THEN interval '3 hours' ELSE interval '23 hours' END))
           ORDER BY p.published_at DESC LIMIT 100) p, jsonb_each(p.results) n
-      WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube','threads') AND n.value ? 'id'
+      WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube','threads','bluesky') AND n.value ? 'id'
             AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'));`);
     const save = (d: { id: string; network: string }, v: { likes?: number | null; comments?: number | null; shares?: number | null; views?: number | null; error?: string }) =>
       q(`INSERT INTO social_metrics (post_id, network, agency_id, client_id, likes, comments, shares, views, error)
@@ -642,7 +675,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
          ON CONFLICT (network, ext_id) DO UPDATE SET body = EXCLUDED.body, author = EXCLUDED.author; SELECT 'null'::json;`,
         { p: d.id, n: d.network, rows: JSON.stringify(list.slice(0, 50).map(c => ({ ...c, id: c.id.slice(0, 300), author: c.author.slice(0, 200) }))) });
     };
-    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
+    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
     const group = <K extends string>(list: typeof due, key: (d: (typeof due)[number]) => K) => { const g = new Map<K, typeof due>(); for (const d of list) { const k = key(d); g.set(k, [...(g.get(k) ?? []), d]); } return g; };
     // Facebook and Instagram: one Page token per Page.
     for (const [k, list] of group(due.filter(d => d.network === 'facebook' || d.network === 'instagram'), d => `${d.clientId}|${d.pageId}`)) {
@@ -665,6 +698,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected');
         const got = await x.metrics(await o.connections.accessToken(acct.conn), list.map(d => d.ext));
         for (const d of list) save(d, got[d.ext] ?? { error: 'X didn’t return this post (it may have been deleted)' });
+      } catch (e) { fail(list, e); }
+    }
+    {
+      const list = due.filter(d => d.network === 'bluesky');
+      if (list.length) try {
+        const got = await bs.metrics(list.map(d => d.ext));
+        for (const d of list) save(d, got[d.ext] ?? { error: 'Bluesky didn’t return this post (it may have been deleted)' });
       } catch (e) { fail(list, e); }
     }
     for (const [clientId, list] of group(due.filter(d => d.network === 'threads'), d => d.clientId)) {
