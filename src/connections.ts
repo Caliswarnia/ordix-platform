@@ -1,4 +1,4 @@
-// Connected accounts: starting a provider sign-in (Google, Meta, X, LinkedIn or Microsoft), finishing it, keeping tokens usable,
+// Connected accounts: starting a provider sign-in (Google, Meta, X, LinkedIn, Microsoft or TikTok), finishing it, keeping tokens usable,
 // reading dashboard data and disconnecting. Tokens and app secrets live only in the secret store.
 import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
@@ -9,12 +9,13 @@ import { metaAuthUrl, MetaError, type Meta } from './meta.ts';
 import { xAuthUrl, pkcePair, createX, XError, type X } from './x.ts';
 import { linkedInAuthUrl, createLinkedIn, LinkedInError, type LinkedIn } from './linkedin.ts';
 import { microsoftAuthUrl, MicrosoftAdsError, type MicrosoftAds } from './microsoftads.ts';
+import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft';
-export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft'];
-const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft' };
+export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok';
+export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok'];
+const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok' };
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
@@ -22,7 +23,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -37,6 +38,8 @@ export interface ConnectionsConfig {
   linkedInApp?: { clientId: string; clientSecret: string };
   microsoftApp?: { clientId: string; clientSecret: string };
   microsoftAds?: MicrosoftAds;
+  tiktokApp?: { clientId: string; clientSecret: string };
+  tiktokAds?: TikTokAds;
   x?: X;
   linkedIn?: LinkedIn;
   publicUrl: string;   // e.g. https://app.ordixit.com
@@ -61,7 +64,7 @@ export function createConnections(o: ConnectionsConfig) {
     const own = q<{ clientId: string; secretRef: string } | null>(
       `SELECT json_build_object('clientId', app_client_id, 'secretRef', secret_ref) FROM oauth_apps WHERE agency_id = :'a'::uuid AND provider = :'p';`, { a: agencyId, p });
     if (own) return { clientId: own.clientId, clientSecret: o.secrets.get(own.secretRef), redirectUri: redirectUri(p), viaAgency: true };
-    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : o.linkedInApp;
+    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : p === 'tiktok' ? o.tiktokApp : o.linkedInApp;
     if (!ours) throw new AuthError(503, `${NAMES[p]} connections aren’t set up yet`);
     return { ...ours, redirectUri: redirectUri(p), viaAgency: false };
   }
@@ -86,6 +89,7 @@ export function createConnections(o: ConnectionsConfig) {
     }
     if (p === 'linkedin') return linkedInAuthUrl(app, state);
     if (p === 'microsoft') return microsoftAuthUrl(app, state);
+    if (p === 'tiktok') return tiktokAuthUrl(app, state);
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
   }
 
@@ -99,11 +103,12 @@ export function createConnections(o: ConnectionsConfig) {
     if (!signedIn || signedIn.personId !== s.personId) throw new AuthError(403, 'Sign in as the person who started connecting, then try again.');
     if (params.get('error')) throw new AuthError(400, /denied/.test(params.get('error') ?? '') ? `${NAMES[p]} access wasn’t granted.` : `${NAMES[p]} didn’t complete the sign-in.`);
     const app = appFor(s.agencyId, p);
-    const code = params.get('code') ?? '';
+    const code = params.get('code') ?? params.get('auth_code') ?? '';   // TikTok calls it auth_code
 
     let secret: string, access: string, ttl: number, email: string | null, scopes: string[], expiresAt: string | null = null;
     let xUser: { id: string; username: string; name: string } | null = null;
     let liPages: { id: string; label: string }[] = [];
+    let ttAccounts: { id: string; label: string }[] = [];
     try {
       if (p === 'google') {
         const t = await o.google.exchangeCode(app, code);
@@ -117,6 +122,12 @@ export function createConnections(o: ConnectionsConfig) {
         const t = await o.microsoftAds!.exchangeCode(app, code);
         if (!t.refreshToken) throw new Error('Microsoft didn’t allow staying signed in. Connect again and accept.');
         secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; email = t.email; scopes = t.scopes;
+      } else if (p === 'tiktok') {
+        // TikTok's advertiser tokens don't expire; they last until the advertiser removes the app.
+        const t = await o.tiktokAds!.exchangeCode(app, code);
+        ttAccounts = await o.tiktokAds!.accounts(app, t.accessToken).catch(() => []);
+        secret = JSON.stringify({ accessToken: t.accessToken }); access = t.accessToken; ttl = 3600; scopes = t.scopes;
+        email = ttAccounts.length ? `TikTok: ${ttAccounts.map(x => x.label.replace(/ \(.*$/, '')).sort().join(', ')}`.slice(0, 200) : 'TikTok';
       } else if (p === 'linkedin') {
         const t = await li.exchangeCode(app, code);
         liPages = await li.pages(t.accessToken);
@@ -146,6 +157,7 @@ export function createConnections(o: ConnectionsConfig) {
 
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
       : p === 'linkedin' ? liPages.map(x => ({ ...x, kind: 'linkedin_page' }))
+      : p === 'tiktok' ? ttAccounts.map(x => ({ ...x, kind: 'tiktok_ad_account' }))
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
       ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => []), o.google.gbpLocations(access).catch(() => []),
@@ -181,6 +193,10 @@ export function createConnections(o: ConnectionsConfig) {
     if (c.provider === 'meta') {
       if (Date.parse(stored.expiresAt) <= now().getTime()) { markReconnect(connectionId); throw new MetaError(401, 'Meta sign-in expired. Reconnect the account.', true); }
       tokens.set(connectionId, { token: stored.accessToken, until: Math.min(Date.parse(stored.expiresAt), Date.now() + 3600_000) });
+      return stored.accessToken;
+    }
+    if (c.provider === 'tiktok') {
+      tokens.set(connectionId, { token: stored.accessToken, until: Date.now() + 3600_000 });
       return stored.accessToken;
     }
     if (c.provider === 'linkedin') {
@@ -297,6 +313,7 @@ export function createConnections(o: ConnectionsConfig) {
       const stored = JSON.parse(o.secrets.get(ref));
       if (provider === 'meta') await o.meta.revoke(stored.accessToken);
       else if (provider === 'linkedin') await li.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'linkedin'), stored.accessToken);
+      else if (provider === 'tiktok') { /* TikTok has no revoke call; the advertiser removes the app in TikTok Ads Manager */ }
       else if (provider === 'microsoft') { /* Microsoft has no revoke call; the person removes the app in their Microsoft account */ }
       else if (provider === 'x') await x.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'x'), stored.refreshToken);
       else await o.google.revoke(stored.refreshToken);
@@ -525,6 +542,23 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** TikTok Ads results for the last 30 days (TikTok tab, Media buying). */
+  async function tiktokAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return tiktokAdsData(clientId); }
+  async function tiktokAdsData(clientId: string): Promise<Record<string, any>> {
+    const acct = selected(clientId, ['tiktok_ad_account'])[0];
+    if (!acct || !o.tiktokAds) return { connected: false };
+    try {
+      return await cached(`tiktok|${clientId}|${acct.ext}`, async () => {
+        if (acct.status !== 'connected') throw new TikTokAdsError(409, 'Reconnect this TikTok account', true);
+        return { connected: true, account: acct.label, ...(await o.tiktokAds!.report(await accessToken(acct.conn), acct.ext)) };
+      });
+    } catch (e) {
+      if (e instanceof TikTokAdsError && e.reconnect) markReconnect(acct.conn);
+      if (providerError(e)) return { connected: true, account: acct.label, error: (e as Error).message, reconnect: (e as TikTokAdsError).reconnect };
+      throw e;
+    }
+  }
+
   /** Microsoft Advertising results for the last 30 days, with search terms (Media buying, SEO paid). */
   async function microsoftAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return microsoftAdsData(clientId); }
   async function microsoftAdsData(clientId: string): Promise<Record<string, any>> {
@@ -588,6 +622,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

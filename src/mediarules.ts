@@ -13,9 +13,9 @@ import type { PaidMedia, Campaign } from './paidmedia.ts';
 import type { MediaBuying } from './mediabuying.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Rule = { id: string; agency_id: string; client_id: string; name: string; channel: 'any' | 'meta' | 'google' | 'microsoft'; metric: string; threshold: number;
+export type Rule = { id: string; agency_id: string; client_id: string; name: string; channel: 'any' | 'meta' | 'google' | 'microsoft' | 'tiktok'; metric: string; threshold: number;
   action: 'pause' | 'lower_budget' | 'raise_budget' | 'block_terms' | 'flag'; change_pct: number | null; mode: 'act' | 'propose'; cooldown_days: number; enabled: boolean };
-type Data = { meta?: Record<string, any>; google?: Record<string, any>; microsoft?: Record<string, any> };
+type Data = { meta?: Record<string, any>; google?: Record<string, any>; microsoft?: Record<string, any>; tiktok?: Record<string, any> };
 type Stats = { spend: number; conversions: number; clicks: number; period: string };
 
 export const METRICS: Record<string, string> = {
@@ -60,8 +60,8 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     const name = String(b.name ?? '').trim(), channel = String(b.channel ?? 'any'), metric = String(b.metric ?? ''), action = String(b.action ?? ''), mode = String(b.mode ?? 'propose');
     const threshold = Number(b.threshold), pct = b.change_pct === '' || b.change_pct == null ? null : Number(b.change_pct), cooldown = b.cooldown_days === '' || b.cooldown_days == null ? 7 : Number(b.cooldown_days);
     if (!name || name.length > 120) throw new AuthError(400, 'Give the rule a name (up to 120 characters)');
-    if (!['any', 'meta', 'google', 'microsoft'].includes(channel)) throw new AuthError(400, 'Choose which campaigns: all, Meta, Google or Microsoft');
-    if (metric === 'search_term_no_conversions' && channel === 'meta') throw new AuthError(400, 'Search terms are for Google and Microsoft campaigns');
+    if (!['any', 'meta', 'google', 'microsoft', 'tiktok'].includes(channel)) throw new AuthError(400, 'Choose which campaigns: all, Meta, Google, Microsoft or TikTok');
+    if (metric === 'search_term_no_conversions' && (channel === 'meta' || channel === 'tiktok')) throw new AuthError(400, 'Search terms are for Google and Microsoft campaigns');
     if (!METRICS[metric]) throw new AuthError(400, 'Choose a condition');
     if (!ACTIONS.includes(action)) throw new AuthError(400, 'Choose what the rule does');
     if (mode !== 'act' && mode !== 'propose') throw new AuthError(400, 'Choose whether the rule acts or proposes');
@@ -116,7 +116,7 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     for (const c of camps) {
       const stats = await numbers(c, data);
       if (!stats) continue;
-      if (x.metric === 'search_term_no_conversions') { if (c.channel !== 'meta') did += await blockTerms(x, c, actor, runBy, c.channel === 'microsoft' ? data.microsoft : data.google); continue; }
+      if (x.metric === 'search_term_no_conversions') { if (c.channel === 'google' || c.channel === 'microsoft') did += await blockTerms(x, c, actor, runBy, c.channel === 'microsoft' ? data.microsoft : data.google); continue; }
       const cpa = stats.conversions > 0 ? stats.spend / stats.conversions : null, cpc = stats.clicks > 0 ? stats.spend / stats.clicks : null;
       const t = x.threshold;
       const hit = x.metric === 'spend_no_conversions' ? stats.spend >= t && stats.conversions === 0
@@ -154,6 +154,11 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
   }
 
   async function numbers(c: Campaign, data: Data): Promise<Stats | null> {
+    if (c.channel === 'tiktok') {
+      const tt = data.tiktok ??= await o.connections.tiktokAdsData(c.client_id);
+      const row = tt.connected && !tt.error ? (tt.campaigns ?? []).find((r: any) => r.id === c.ext_campaign) : null;
+      return row ? { spend: row.cost, conversions: row.conversions, clicks: row.clicks, period: 'last 30 days' } : null;
+    }
     if (c.channel === 'microsoft') {
       const ms = data.microsoft ??= await o.connections.microsoftAdsData(c.client_id);
       const row = ms.connected && !ms.error ? (ms.campaigns ?? []).find((r: any) => r.id === c.ext_campaign) : null;
