@@ -113,8 +113,13 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     },
     /** Publishes to a Facebook Page as the Page (its token is fetched for this request and never stored).
      *  With an image it's a photo post (the link goes in the text); otherwise a text or link post. */
-    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string }) {
+    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string; video?: string }) {
       const pt = await pageToken(token, pageId);
+      if (p.video) {                                    // a Page video: Meta fetches the file from our /video address
+        const vd = await post(`${pageId}/videos`, pt, { file_url: p.video, description: [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n') });
+        const vid = String(vd.id);
+        return { id: vid, url: `https://www.facebook.com/${pageId}/videos/${vid}` };
+      }
       const d = p.image
         ? await post(`${pageId}/photos`, pt, { url: p.image, caption: [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n') })
         : await post(`${pageId}/feed`, pt, { message: p.message, ...(p.link ? { link: p.link } : {}) });
@@ -123,11 +128,23 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     },
     /** Publishes an image post to the Instagram professional account linked to the Page: a media container,
      *  then media_publish (retried briefly while Instagram is still fetching the image). */
-    async publishToInstagram(token: string, pageId: string, p: { caption: string; image: string }) {
+    async publishToInstagram(token: string, pageId: string, p: { caption: string; image?: string; video?: string }) {
       const pt = await pageToken(token, pageId);
       const ig = (await get(pageId, pt, { fields: 'instagram_business_account' })).instagram_business_account?.id;
       if (!ig) throw new MetaError(409, 'This Page has no linked Instagram professional account. Link one in the Page’s settings, then reconnect Meta.');
-      const container = String((await post(`${ig}/media`, pt, { image_url: p.image, caption: p.caption })).id);
+      const container = String((await post(`${ig}/media`, pt, p.video
+        ? { media_type: 'REELS', video_url: p.video, caption: p.caption, share_to_feed: 'true' }
+        : { image_url: p.image ?? '', caption: p.caption })).id);
+      if (p.video) {                                    // a Reel: wait (up to 5 minutes) for Instagram to process the video
+        for (let i = 0; ; i++) {
+          const st = await get(container, pt, { fields: 'status_code,status' }).catch(() => ({}));
+          if (st.status_code === 'FINISHED') break;
+          if (st.status_code === 'ERROR' || st.status_code === 'EXPIRED')
+            throw new MetaError(400, `Instagram couldn’t process the video${st.status ? ` (${String(st.status).slice(0, 200)})` : ''}. Reels need MP4 or MOV, 3 seconds to 15 minutes.`);
+          if (i >= 60) throw new MetaError(504, 'Instagram is still processing the video. Try again in a few minutes.');
+          await sleep(5000);
+        }
+      }
       for (let i = 0; ; i++) {
         try {
           const id = String((await post(`${ig}/media_publish`, pt, { creation_id: container })).id);

@@ -2091,7 +2091,7 @@
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
         var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ');
-        return '<tr><td><div class="post-txt">' + esc(p.message || '(image only)') + '</div>' + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
+        return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
@@ -2214,22 +2214,23 @@
   // How the post will look on each chosen network (text as sent, link handling, limits).
   function previewPost(d) {
     var box = $('pc-prev'); if (!box) return;
-    var msg = $('pc-msg').value.trim(), link = $('pc-link').value.trim(), img = $('pc-img').value.trim(), fc = $('pc-fc') ? $('pc-fc').value.trim() : '';
+    var msg = $('pc-msg').value.trim(), link = $('pc-link').value.trim(), img = $('pc-img').value.trim(), fc = $('pc-fc') ? $('pc-fc').value.trim() : '', vid = composer && composer.p.video_id;
     var withLink = link && msg.indexOf(link) < 0 ? (msg ? msg + '\n\n' : '') + link : msg;
     var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
-    if (!nets.length || (!msg && !img)) { box.innerHTML = ''; return; }
+    if (!nets.length || (!msg && !img && !vid)) { box.innerHTML = ''; return; }
     var lt = d.linkTracking && d.linkTracking.enabled ? d.linkTracking : null;
     box.innerHTML = '<h4 class="small">Preview</h4><div class="prev-grid">' + nets.map(function (n) {
       var tagged = lt && link ? tagLink(link, n, lt.campaign) : link, tag = function (t) { return tagged !== link ? t.split(link).join(tagged) : t; };
       var text = tag(n === 'facebook' && !img ? msg : withLink), notes = [];
-      if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
-      if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img) notes.push('Needs an image.'); }
+      if (vid) { if (n === 'facebook') text = withLink; notes.push(n === 'facebook' ? 'Page video; the link is in the text.' : n === 'instagram' ? 'Posted as a Reel (also shown in the feed).' : 'Video posts can’t go here yet (untick it).'); }
+      else if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
+      if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img && !vid) notes.push('Needs an image or a video.'); }
       if (n === 'x') { var c = Array.from(text.replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; notes.push(c + ' / ' + d.xLimit + ' characters' + (c > d.xLimit ? ' (too long)' : '')); }
       if (n === 'google') { text = tag(msg); if (msg.length > d.gbpLimit) notes.push('Over ' + num(d.gbpLimit) + ' characters (too long).'); if (link) notes.push('The link becomes a Learn more button.'); }
       if (tagged !== link) notes.push('Link tagged for tracking' + (n === 'facebook' && !img ? ': ' + tagged : '') + '.');
       if (fc && (n === 'facebook' || n === 'instagram' || n === 'linkedin')) notes.push('First comment: ' + fc.slice(0, 80) + (fc.length > 80 ? '…' : ''));
-      var bad = /too long|Needs an image/.test(notes.join(' '));
-      return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">[image]</span>' : '') +
+      var bad = /too long|Needs an image|can’t go here/.test(notes.join(' '));
+      return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">[image]</span>' : vid ? '<span class="small muted">[video]</span>' : '') +
         '<div class="post-txt small">' + esc(text.length > 600 ? text.slice(0, 600) + '…' : text) + '</div>' +
         (n === 'google' && link ? '<span class="pill">Learn more</span>' : '') + notes.filter(Boolean).map(function (t) { return '<div class="small muted">' + esc(t) + '</div>'; }).join('') + '</div>';
     }).join('') + '</div>';
@@ -2278,8 +2279,8 @@
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
-        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button></div>' +
-        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-lib"></div></div>' +
+        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button><button type="button" class="btn btn-s" id="pc-vid-b">Video</button></div>' +
+        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-lib"></div><div id="pc-vid" class="small"></div></div>' +
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
       '<div id="pc-prev" class="pc-prev"></div>' +
       '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
@@ -2311,10 +2312,35 @@
           return '<button type="button" class="lib-item" data-lib="' + n + '" title="' + esc((i.name || 'image') + ' · ' + when(i.at) + (i.used ? ' · used in ' + i.used + ' post' + (i.used === 1 ? '' : 's') : '')) + '"><img src="' + esc(i.url) + '" alt="' + esc(i.name || 'Image') + '" loading="lazy">' +
             (i.used ? '<span class="small muted">Used ' + i.used + '×</span>' : '<span class="small muted">Not used yet</span>') + '</button>'; }).join('') + '</div>';
         box.querySelectorAll('[data-lib]').forEach(function (b) { b.addEventListener('click', function () {
-          $('pc-img').value = r.data.images[+b.dataset.lib].url; box.innerHTML = ''; thumb(); label();
+          $('pc-img').value = r.data.images[+b.dataset.lib].url; p.video_id = ''; showVid(); box.innerHTML = ''; thumb(); label();
         }); });
       });
     });
+    // Video from the client's video library (Facebook Page video, Instagram Reel). A post has an image or a video.
+    var showVid = function (v) {
+      var box = $('pc-vid');
+      if (!p.video_id) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="row"><span>Video: <b>' + esc(v ? v.name || 'video' : 'chosen video') + '</b>' + (v ? ' <span class="muted">' + Math.round(v.duration) + ' s</span>' : '') +
+        ' <span class="muted">(Facebook video, Instagram Reel)</span></span><button type="button" class="btn btn-s" id="pc-vid-x">Remove video</button></div>';
+      $('pc-vid-x').addEventListener('click', function () { p.video_id = ''; showVid(); label(); });
+    };
+    showVid();
+    $('pc-vid-b').addEventListener('click', function () {
+      var box = $('pc-lib');
+      box.innerHTML = '<p class="small muted">Loading videos…</p>';
+      api('GET', '/api/clients/' + composer.clientId + '/videos').then(function (r) {
+        if (r.status !== 200) { box.innerHTML = '<p class="err small">' + esc(r.data.error || 'That didn’t work') + '</p>'; return; }
+        var list = r.data.videos.filter(function (v) { return v.status === 'ready'; });
+        if (p.video_id) showVid(list.find(function (v) { return v.id === p.video_id; }));
+        if (!list.length) { box.innerHTML = '<p class="small muted">No videos yet. Upload one in the Video tab.</p>'; return; }
+        box.innerHTML = '<div class="lib-grid">' + list.map(function (v, n) {
+          return '<button type="button" class="lib-item" data-vid="' + n + '" title="' + esc(v.name || 'video') + '"><img src="' + esc(v.thumb) + '" alt="' + esc(v.name || 'Video') + '" loading="lazy"><span class="small muted">' + Math.round(v.duration) + ' s · ' + v.width + '×' + v.height + '</span></button>'; }).join('') + '</div>';
+        box.querySelectorAll('[data-vid]').forEach(function (b) { b.addEventListener('click', function () {
+          var v = list[+b.dataset.vid]; p.video_id = v.id; $('pc-img').value = ''; box.innerHTML = ''; thumb(); showVid(v); label();
+        }); });
+      });
+    });
+    $('pc-img').addEventListener('input', function () { if ($('pc-img').value.trim() && p.video_id) { p.video_id = ''; showVid(); } });
     $('pc-file').addEventListener('change', function () {
       var f = this.files[0]; if (!f) return;
       if (f.size > 8 * 1024 * 1024) { $('pc-err').textContent = 'Images can be up to 8 MB'; return; }
@@ -2323,7 +2349,7 @@
         $('pc-err').textContent = 'Uploading…';
         api('POST', '/api/clients/' + composer.clientId + '/media', { data: rd.result, name: f.name }).then(function (r) {
           if (r.status !== 200) { $('pc-err').textContent = r.data.error; return; }
-          $('pc-err').textContent = ''; $('pc-img').value = r.data.url; thumb();
+          $('pc-err').textContent = ''; $('pc-img').value = r.data.url; p.video_id = ''; showVid(); thumb();
         });
       };
       rd.readAsDataURL(f);
@@ -2331,7 +2357,7 @@
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
       p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google'].filter(Boolean);
-      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value;
+      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || '';
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }
     function save() {

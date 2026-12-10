@@ -28,7 +28,7 @@ const GBP_PER_DAY = 10;
 export const X_LIMIT = 280;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
-  first_comment: string; labels?: string[];
+  first_comment: string; labels?: string[]; video_id?: string | null;
   scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string; firstCommentId?: string; firstCommentError?: string }>>;
   created_by: string; created_at: string; published_at: string | null;
 }
@@ -168,8 +168,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const at = s('scheduled_at', 40);
     if (at && Number.isNaN(Date.parse(at))) throw new AuthError(400, 'Choose a valid date and time');
     const v = { page: s('page_id', 40), nets: `{${[...new Set(nets)].join(',')}}`, msg: s('message'), fc: s('first_comment'), link: s('link_url', 500), img: s('image_url', 500),
-                at: at ? new Date(at).toISOString() : '', labels: JSON.stringify(cleanLabels(b.labels)) };
-    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz,
+                at: at ? new Date(at).toISOString() : '', labels: JSON.stringify(cleanLabels(b.labels)), vid: s('video_id', 40) };
+    if (v.vid) {
+      if (v.img) throw new AuthError(400, 'A post can have an image or a video, not both');
+      if (!/^[0-9a-f-]{36}$/i.test(v.vid) || !as<boolean>(m, `SELECT to_json(EXISTS (SELECT 1 FROM video_files WHERE id = :'v'::uuid AND client_id = :'c'::uuid AND status = 'ready'));`, { v: v.vid, c: clientId }))
+        throw new AuthError(400, 'Choose a ready video from this client’s video library');
+    }
+    const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz, video_id = nullif(:'vid', '')::uuid,
       labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb))`;
     try {
       if (id) {
@@ -190,8 +195,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function ready(p: Post) {
     const meta = p.networks.some(n => n === 'facebook' || n === 'instagram');
     if (meta && !p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
-    if (!p.message && !p.image_url) throw new AuthError(400, 'Write something or add an image');
-    if (p.networks.includes('instagram') && !p.image_url) throw new AuthError(400, 'Instagram posts need an image');
+    if (!p.message && !p.image_url && !p.video_id) throw new AuthError(400, 'Write something or add an image or video');
+    if (p.video_id) {
+      const vf = videoFile(p.video_id);
+      if (!vf) throw new AuthError(400, 'That video is no longer in the video library');
+      if (p.networks.some(n => n !== 'facebook' && n !== 'instagram')) throw new AuthError(400, 'Video posts go to Facebook and Instagram (as a Reel) for now; untick the other networks');
+      if (p.networks.includes('instagram') && (vf.duration < 3 || vf.duration > 900)) throw new AuthError(400, 'Instagram Reels must be 3 seconds to 15 minutes long');
+    }
+    if (p.networks.includes('instagram') && !p.image_url && !p.video_id) throw new AuthError(400, 'Instagram posts need an image or a video');
     if (p.networks.includes('x')) {
       if (!xAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s X account first (Connected accounts)');
       const n = xLength(xText(p));
@@ -208,6 +219,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
     }
   }
+  /** A ready library video's public address (Meta fetches it from there) and length. */
+  const videoFile = (id: string) => q<{ url: string; duration: number } | null>(`SELECT json_build_object('url', :'b' || '/video/' || file_name, 'duration', duration)
+    FROM video_files WHERE id = :'id'::uuid AND status = 'ready';`, { id, b: o.publicUrl.replace(/\/$/, '') });
   /** An image uploaded to Ordix (needed for X, which takes the image's bytes rather than an address). */
   function localMedia(url: string): Buffer | null {
     const prefix = `${o.publicUrl.replace(/\/$/, '')}/media/`;
@@ -238,12 +252,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       try {
         if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected. Reconnect it in Connected accounts.');
         const token = await o.connections.accessToken(conn);
+        const video = p.video_id ? videoFile(p.video_id)?.url : undefined;
+        if (p.video_id && !video) throw new AuthError(409, 'That video is no longer in the video library');
         for (const n of metaNets) {
           try {
             const pn = forNet(n);
             results[n] = n === 'facebook'
-              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined })
-              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url });
+              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined, video })
+              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url || undefined, video });
             if (p.first_comment?.trim() && results[n]?.id) {
               try { results[n]!.firstCommentId = (await o.meta.commentOnPost(token, p.page_id, n as 'facebook' | 'instagram', results[n]!.id!, p.first_comment.trim())).id; }
               catch (e) { if (!known(e)) throw e; results[n]!.firstCommentError = (e as Error).message; }
@@ -763,7 +779,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function duplicate(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
-    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [] });
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '' });
   }
   /** Sets a post's labels; works on any post (published ones too), since labels never go to a network. */
   function setLabels(m: Member, id: string, labelsIn: unknown): Post {

@@ -23,7 +23,7 @@ import { freshDb, psql } from './helpers.ts';
 const { cfg, drop } = freshDb('social');
 let server: Server, base = '';
 const posts: { path: string; body: URLSearchParams }[] = [];
-let igNotReadyOnce = true;
+let igNotReadyOnce = true, reelChecks = 0;
 
 const fakeMeta: FetchFn = async (url, init) => {
   const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
@@ -33,7 +33,8 @@ const fakeMeta: FetchFn = async (url, init) => {
     const tok = body.get('access_token');
     if (p === '222/feed' || p === '222/photos' || p === '333/feed' || p === '333/photos')
       return tok === `page-token-${p.slice(0, 3)}` ? json(200, p.endsWith('photos') ? { id: 'photo-1', post_id: `${p.slice(0, 3)}_9001` } : { id: `${p.slice(0, 3)}_9002` }) : json(400, { error: { code: 190 } });
-    if (p === 'ig-777/media') return json(200, { id: 'container-1' });
+    if (p === 'ig-777/media') return json(200, { id: body.get('media_type') === 'REELS' ? 'reel-container' : 'container-1' });
+    if (p === '222/videos') return tok === 'page-token-222' ? json(200, { id: 'vid-1' }) : json(400, { error: { code: 190 } });
     if (/^c-fb-\d\/comments$/.test(p) || p === 'c-ig-1/replies') return tok?.startsWith('page-token-') ? json(200, { id: `reply-${posts.length}` }) : json(400, { error: { code: 190 } });
     if (/^\d+_\d+\/comments$/.test(p)) return tok?.startsWith('page-token-') ? json(200, { id: `fc-${p.split('/')[0]}` }) : json(400, { error: { code: 190 } });
     if (p === 'ig-media-1/comments') return json(400, { error: { code: 100, message: 'Comments are turned off for this post' } });
@@ -50,6 +51,7 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === 'me/adaccounts') return json(200, { data: [] });
   if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Echelon Staffing Solutions', access_token: 'page-token-222' }, { id: '333', name: 'Echelon Careers', access_token: 'page-token-333' }] });
   if (p === '222') return json(200, { instagram_business_account: { id: 'ig-777' } });
+  if (p === 'reel-container') return json(200, { status_code: reelChecks++ < 1 ? 'IN_PROGRESS' : 'FINISHED' });
   if (p === '333') return json(200, {});
   if (/^\d+_\d+\/comments$/.test(p)) return json(200, { data: p.startsWith('222_9001') ? [
     { id: 'c-fb-1', message: 'Is this still open?', from: { id: '501', name: 'Jo Diaz' }, created_time: '2026-12-08T10:00:00+0000' },
@@ -206,6 +208,28 @@ test('labels: up to 5 per post, kept on drafts and duplicates, and changeable af
   assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_posts' AND entity_id = '${d.id}' AND actor = 'max@ordix.example' AND after->>'labels' LIKE '%Open house%';`) >= 1);
 });
 
+test('video posts: a library video goes to Facebook as a Page video and to Instagram as a Reel; other networks refuse it', async () => {
+  const vid = query<string>(cfg, `INSERT INTO video_files (agency_id, client_id, file_name, content_type, bytes, duration, width, height, source, created_by)
+    SELECT agency_id, id, '${'a'.repeat(32)}.mp4', 'video/mp4', 1000, 12, 1080, 1920, 'upload', 'max@ordix.example' FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Both', video_id: vid, image_url: 'https://app.ordixit.com/media/a.jpg' })).data.error, /not both/);
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Bad', video_id: '00000000-0000-0000-0000-000000000000' })).data.error, /video library/);
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram', 'x'], message: 'Tour our warehouse', video_id: vid })).data;
+  assert.equal(d.video_id, vid);
+  assert.match((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.error, /Facebook and Instagram/);
+  await buyer('POST', `/api/clients/${echelon}/posts`, { ...d, networks: ['facebook', 'instagram'] });
+  const before1 = posts.length;
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.deepEqual(r.data.post.results.facebook, { id: 'vid-1', url: 'https://www.facebook.com/222/videos/vid-1' });
+  assert.equal(r.data.post.results.instagram.id, 'ig-media-1');
+  const sent = posts.slice(before1);
+  const fb = sent.find(x => x.path === '222/videos')!.body, ig = sent.find(x => x.path === 'ig-777/media')!.body;
+  assert.deepEqual([fb.get('file_url'), fb.get('description')], [`https://app.ordixit.com/video/${'a'.repeat(32)}.mp4`, 'Tour our warehouse']);
+  assert.deepEqual([ig.get('media_type'), ig.get('video_url'), ig.get('share_to_feed')], ['REELS', `https://app.ordixit.com/video/${'a'.repeat(32)}.mp4`, 'true']);
+  assert.equal(reelChecks, 2, 'waited for Instagram to finish processing');
+  assert.equal((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.video_id, vid);
+});
+
 test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {
   const d = (await owner('POST', `/api/clients/${echelon}/posts`, { page_id: '333', networks: ['facebook', 'instagram'], message: 'Careers fair Saturday',
     image_url: 'https://app.ordixit.com/media/b.jpg' })).data;
@@ -294,7 +318,7 @@ test('likes, comments and shares of published posts are read back, then not agai
   assert.ok(n >= 2, `checked ${n}`);
   assert.equal(await social.refreshStats(), 0, 'not due again yet');
   const list = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts;
-  const both = list.find((p: any) => p.results?.instagram?.id === 'ig-media-1');
+  const both = list.find((p: any) => p.results?.instagram?.id === 'ig-media-1' && /_/.test(p.results?.facebook?.id ?? ''));
   assert.deepEqual([both.metrics.facebook.likes, both.metrics.facebook.comments, both.metrics.facebook.shares], [12, 3, 2]);
   assert.deepEqual([both.metrics.instagram.likes, both.metrics.instagram.comments, both.metrics.instagram.shares], [40, 5, null]);
   assert.equal((await other('GET', `/api/clients/${echelon}/posts`)).status, 403);
