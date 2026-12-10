@@ -57,6 +57,43 @@ You get the client's campaigns (with ids, channel, status and daily budgets), re
 
 Never invent numbers or campaign ids. If there is too little data, say so in the summary and propose fewer actions. Write plainly for a busy marketer. Call submit_plan once.`;
 
+/** One ad channel's recent numbers, as the cross-channel report takes them. */
+export type ChannelInput = { channel: string; name: string; account: string | null; error: string | null; days: number;
+  spend: number; clicks: number; impressions: number; conversions: number; runningDaily: number };
+const LABEL: Record<string, string> = { meta: 'Meta', google: 'Google Ads', microsoft: 'Microsoft Advertising', tiktok: 'TikTok', linkedin: 'LinkedIn' };
+export const MIN_CONVERSIONS = 3;   // fewer than this and a cost per conversion is too noisy to compare
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Every connected ad channel side by side (spend per day, cost per click and per conversion, share of spend), and,
+ *  when one channel clearly converts cheaper than another, a suggestion to move a quarter of the worse one's running
+ *  daily budget to it. A suggestion only: applying it is up to a person (budget changes keep their guardrails). */
+export function crossChannel(list: ChannelInput[]) {
+  const live = list.filter(c => !c.error && c.spend > 0);
+  const total = live.reduce((t, c) => t + c.spend / c.days, 0);
+  const rows = list.map(c => ({ channel: c.channel, name: c.name, account: c.account, error: c.error, days: c.days,
+    spend: r2(c.spend), perDay: r2(c.spend / c.days), clicks: c.clicks, impressions: c.impressions, conversions: Math.round(c.conversions * 10) / 10,
+    cpc: c.clicks ? r2(c.spend / c.clicks) : null, ctr: c.impressions ? Math.round(c.clicks / c.impressions * 10000) / 100 : null,
+    cpa: c.conversions >= 1 ? r2(c.spend / c.conversions) : null, share: total && !c.error ? Math.round(c.spend / c.days / total * 1000) / 10 : null,
+    runningDaily: r2(c.runningDaily) }));
+  const measured = live.filter(c => c.conversions >= MIN_CONVERSIONS).map(c => ({ ...c, cpa: c.spend / c.conversions })).sort((a, b) => a.cpa - b.cpa);
+  const best = measured[0];
+  let suggestion: { from: string; to: string; amount: number; reason: string } | null = null;
+  if (best) {
+    // The worst: spending at least two of the best channel's conversions with none, else the dearest measured one at 1.5× or more.
+    const dry = live.filter(c => c.channel !== best.channel && c.conversions < 1 && c.spend >= 2 * best.cpa && c.runningDaily > 0).sort((a, b) => b.spend - a.spend)[0];
+    const dear = measured.slice(1).reverse().find(c => c.cpa >= 1.5 * best.cpa && c.runningDaily > 0);
+    const from = dry ?? dear;
+    if (from) {
+      const amount = Math.max(1, Math.round(from.runningDaily * 0.25));
+      suggestion = { from: from.channel, to: best.channel, amount,
+        reason: dry ? `${from.name} spent ${r2(from.spend)} in ${from.days} days with no conversions, while ${best.name} gets them for ${r2(best.cpa)} each.`
+          : `${from.name} pays ${r2(from.spend / from.conversions)} per conversion, ${Math.round(((from.spend / from.conversions) / best.cpa) * 10) / 10}× what ${best.name} pays (${r2(best.cpa)}).` };
+    }
+  }
+  return { rows, totalPerDay: r2(total), best: best?.channel ?? null, suggestion,
+    note: `Meta counts leads and purchases over 28 days; the others count their own conversions over 30 days. Channels with fewer than ${MIN_CONVERSIONS} conversions aren’t compared on cost per conversion.` };
+}
+
 export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; connections: Connections; paid: PaidMedia; fetchFn?: typeof fetch }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
@@ -124,10 +161,18 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     const pacing = { dailyBudgets: daily, monthlyRunRate: Math.round(daily * DAYS_A_MONTH * 100) / 100, spend28, googleSpend30: googleSpend, microsoftSpend30: microsoftSpend, tiktokSpend30: tiktokSpend, linkedinSpend30: linkedinSpend, currency: results.currency ?? google.currency ?? microsoft.currency ?? null,
       dailyCapUse: capUse(daily, g?.dailyCap), monthlyCapUse: capUse(daily * DAYS_A_MONTH, g?.monthlyCap), spend28CapUse: spend28 != null ? capUse(spend28, g?.monthlyCap) : null };
     const alert = g && [pacing.dailyCapUse, pacing.monthlyCapUse, pacing.spend28CapUse].some(x => x != null && x >= g.alertPct);
+    const running = (ch: string) => campaigns(clientId).filter(c => c.channel === ch && ['active', 'waiting_approval'].includes(c.status)).reduce((t, c) => t + Number(c.daily_budget), 0);
+    const inputs: ChannelInput[] = [];
+    if (results.connected) inputs.push({ channel: 'meta', name: LABEL.meta, account: results.account ?? null, error: results.error ?? null, days: 28, spend: results.totals?.spend ?? 0,
+      clicks: results.totals?.clicks ?? 0, impressions: results.totals?.impressions ?? 0, conversions: (results.totals?.leads ?? 0) + (results.totals?.purchases ?? 0), runningDaily: running('meta') });
+    for (const [ch, d] of [['google', google], ['microsoft', microsoft], ['tiktok', tiktok], ['linkedin', linkedin]] as const)
+      if (d.connected) inputs.push({ channel: ch, name: LABEL[ch], account: d.account ?? null, error: d.error ?? null, days: 30, spend: d.totals?.cost ?? 0,
+        clicks: d.totals?.clicks ?? 0, impressions: d.totals?.impressions ?? 0, conversions: d.totals?.conversions ?? 0, runningDaily: running(ch) });
+    const channels = crossChannel(inputs);
     const aiReady = q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM agency_assistant_keys k JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid));`, { c: clientId });
     const runs = q<unknown[]>(`SELECT coalesce(json_agg(json_build_object('runBy', run_by, 'summary', summary, 'proposals', proposals, 'at', created_at) ORDER BY created_at DESC), '[]')
       FROM (SELECT * FROM media_agent_runs WHERE client_id = :'c'::uuid ORDER BY created_at DESC LIMIT 5) x;`, { c: clientId });
-    return { edit: r.edit, setGuardrails: r.approve || r.owner, guardrails: g, pacing, alert: !!alert, aiReady, runs,
+    return { edit: r.edit, setGuardrails: r.approve || r.owner, guardrails: g, pacing, alert: !!alert, aiReady, runs, channels,
       proposals: proposals(clientId), keywords: keywordAnalysis(clientId, g?.monthlyCap ?? null),
       google: google.connected ? { account: google.account, error: google.error ?? null, totals: google.totals ?? null, campaigns: google.campaigns ?? [], searchTerms: google.searchTerms ?? [] } : null,
       linkedin: linkedin.connected ? { account: linkedin.account, error: linkedin.error ?? null, totals: linkedin.totals ?? null, campaigns: linkedin.campaigns ?? [] } : null,
@@ -221,6 +266,7 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
       client: q<string>(`SELECT to_json(name) FROM clients WHERE id = :'c'::uuid;`, { c: clientId }),
       campaigns: camps.map(c => ({ id: c.id, channel: c.channel, platform_campaign_id: c.ext_campaign, keywords: c.keywords, negatives: c.negatives, name: c.name, status: c.status, objective: c.objective, daily_budget: Number(c.daily_budget), launched_at: c.launched_at, countries: c.countries })),
       guardrails: g ? { daily_cap: g.dailyCap, monthly_cap: g.monthlyCap, most_one_change_raises_a_budget_pct: g.maxIncreasePct } : 'none set',
+      all_channels_side_by_side: view.channels,
       running_daily_budgets: r.dailyBudgets, monthly_run_rate: r.monthlyRunRate,
       meta_results_last_28_days: results.connected ? (results.error ? { error: results.error } : { currency: results.currency, totals: results.totals, top_campaigns: results.campaigns, weekly_spend: results.weeks }) : 'Meta ad account not connected',
       linkedin_ads_last_30_days: view.linkedin ? (view.linkedin.error ? { error: view.linkedin.error } : { totals: view.linkedin.totals, campaigns: view.linkedin.campaigns }) : 'LinkedIn ad account not connected',

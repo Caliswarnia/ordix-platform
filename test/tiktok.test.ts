@@ -161,7 +161,9 @@ test('the 30-day report feeds Media buying, and a rule pauses the campaign spend
   assert.deepEqual([r.data.totals.cost, r.data.currency, r.data.campaigns[0].name], [412.3, 'USD', 'Phoenix video']);
   const q = sent('/report/integrated/get/')[0].body;
   assert.deepEqual([q.data_level, q.report_type, q.dimensions], ['AUCTION_CAMPAIGN', 'BASIC', '["campaign_id"]']);
-  assert.equal((await buyer('GET', `/api/clients/${echelon}/media-buying`)).data.pacing.tiktokSpend30, 412.3);
+  const mb = (await buyer('GET', `/api/clients/${echelon}/media-buying`)).data;
+  assert.equal(mb.pacing.tiktokSpend30, 412.3);
+  assert.deepEqual(mb.channels.rows.map((x: any) => [x.channel, x.spend, x.runningDaily]), [['tiktok', 412.3, 40]], 'the cross-channel report lists TikTok with its running budget');
 
   assert.match((await owner('POST', `/api/clients/${echelon}/media-rules`, { name: 'x', channel: 'tiktok', metric: 'search_term_no_conversions', threshold: 5, action: 'block_terms', mode: 'act' })).data.error, /Google and Microsoft/);
   const rule = await owner('POST', `/api/clients/${echelon}/media-rules`, { name: 'No leads', channel: 'tiktok', metric: 'spend_no_conversions', threshold: 300, action: 'pause', mode: 'act' });

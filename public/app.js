@@ -1407,6 +1407,22 @@
         (p.microsoftSpend30 != null ? '<div class="card tile"><span class="k">Microsoft Advertising spend, last 30 days</span><span class="v">' + two(p.microsoftSpend30) + '</span><span class="small muted">Actual spend from Microsoft Advertising</span></div>' : '') +
         '<div class="card tile"><span class="k">Meta spend, last 28 days</span><span class="v">' + (p.spend28 == null ? '—' : two(p.spend28)) + '</span><span class="small muted">' + (p.spend28 == null ? 'Connect a Meta ad account to see spend' : (g && g.monthlyCap ? use(p.spend28CapUse) : 'Actual spend from Meta')) + '</span></div></div>';
 
+      // All channels side by side
+      var ch = d.channels;
+      if (ch && ch.rows.length) {
+        var cell = function (v, f) { return v == null ? '<span class="muted">—</span>' : f(v); };
+        html += '<div class="card"><div class="card-h"><h3>All channels</h3><span class="small muted">' + two(ch.totalPerDay) + ' a day across ' + ch.rows.filter(function (x) { return !x.error; }).length + ' channels</span></div>' +
+          (ch.suggestion ? '<div class="card-b"><p><b>Suggestion: move about ' + two(ch.suggestion.amount) + ' a day from ' + esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.from; }).name) + ' to ' +
+            esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.to; }).name) + '.</b> <span class="small muted">' + esc(ch.suggestion.reason) + ' Change the campaigns’ budgets below; the guardrails still apply.</span></p></div>' : '') +
+          '<div class="tw"><table><thead><tr><th>Channel</th><th>Spend</th><th>Per day</th><th>Share</th><th>Clicks</th><th>Click rate</th><th>Cost per click</th><th>Conversions</th><th>Cost per conversion</th><th>Running budgets</th></tr></thead><tbody>' +
+          ch.rows.map(function (x) {
+            if (x.error) return '<tr><td><b>' + esc(x.name) + '</b></td><td colspan="9" class="small err">' + esc(x.error) + '</td></tr>';
+            return '<tr><td><b>' + esc(x.name) + '</b>' + (ch.best === x.channel ? ' <span class="pill p-good">Cheapest conversions</span>' : '') + '<div class="small muted">' + esc(x.account || '') + ' · ' + x.days + ' days</div></td>' +
+              '<td>' + two(x.spend) + '</td><td>' + two(x.perDay) + '</td><td>' + cell(x.share, function (v) { return v + '%'; }) + '</td><td>' + num(x.clicks) + '</td>' +
+              '<td>' + cell(x.ctr, function (v) { return v + '%'; }) + '</td><td>' + cell(x.cpc, two) + '</td><td>' + num(x.conversions) + '</td><td>' + cell(x.cpa, two) + '</td><td>' + (x.runningDaily ? two(x.runningDaily) + ' a day' : '<span class="muted">—</span>') + '</td></tr>';
+          }).join('') + '</tbody></table></div><div class="card-b"><p class="muted small">' + esc(ch.note) + ' Amounts are in the account currency.</p></div></div>';
+      }
+
       // Guardrails
       html += '<div class="card"><div class="card-h"><h3>Spend guardrails</h3><span class="small muted">' + (g ? 'Set by ' + esc(g.updatedBy) + ' · ' + esc(new Date(g.updatedAt).toLocaleDateString()) : 'None set: only each campaign’s own budget limits apply') + '</span></div><div class="card-b">' +
         '<p class="muted small">Hard limits checked before any launch, resume or budget raise reaches the ad platform, and again when an approval runs it. Nobody can go over them, approvers included. Lowering a budget and pausing are always allowed.</p>' +
