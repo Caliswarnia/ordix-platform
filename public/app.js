@@ -369,13 +369,17 @@
     };
     var b = bodies[route.tab] || ['', ''];
     return '<div class="page-head"><div><h1>' + esc(c.name) + '</h1><p class="mono">' + esc(c.domain || 'No website set') + ' · ' + esc(cmsLabel(c.cms)) + '</p></div></div>' +
-      (tabs.length ? '<div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
-        subTabs() +
+      (tabs.length ? '<div class="tabs-pin"><div class="tabs" role="tablist">' + tabs.map(function (t) { return '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (route.tab === t[0]) + '">' + t[1] + '</button>'; }).join('') + '</div>' +
+        subTabs() + '</div>' +
         (['seo', 'keywords', 'writing', 'local', 'gsc', 'alerts', 'reports', 'accounts', 'ads', 'social', 'ai', 'competitors', 'backlinks', 'mentions', 'adresearch', 'batch', 'portfolios', 'clusters', 'inventory', 'sources', 'webstats', 'site', 'studio', 'video', 'infra'].indexOf(route.tab) >= 0 ? '<div id="panel"><div class="card"><div class="empty"><span>Loading\u2026</span></div></div></div><div id="posts"></div><div id="paid"></div>'
           : '<div class="card"><div class="empty"><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span>' + (route.tab === 'site' ? '<span class="pill p-info">Coming module</span>' : '<span class="pill p-warn">Waiting for connected accounts</span>') + '</div></div>')
         : '<div class="card"><div class="empty"><b>No areas available</b><span>Ask your agency for access.</span></div></div>');
   }
   /** Organic | Paid under SEO and Social (paid needs Paid media access; organic needs the tab's own). */
+  // The client tabs stay pinned under the top bar while scrolling; the top bar's height changes when it wraps.
+  function pinTabs() { var t = document.querySelector('.topbar'); if (t) document.documentElement.style.setProperty('--topbar-h', t.offsetHeight + 'px'); }
+  window.addEventListener('resize', pinTabs);
+  setInterval(pinTabs, 1000);
   function subTabs() {
     if (route.tab !== 'seo' && route.tab !== 'social') return '';
     var organic = can(route.tab, 'view'), paid = can('ads', 'view');

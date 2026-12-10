@@ -262,3 +262,8 @@ details.cluster table { margin-top: 8px; }
 .lib-item { display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: none; cursor: pointer; text-align: left; }
 .lib-item:hover, .lib-item:focus-visible { border-color: var(--accent, #2563eb); }
 .lib-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+
+/* Client tabs (and the Organic | Paid sub-tabs) stay pinned under the top bar while the page scrolls */
+.tabs-pin { position: sticky; top: var(--topbar-h, 60px); z-index: 15; background: var(--bg, var(--surface)); margin: 0 -2px; padding: 0 2px; }
+.tabs-pin .tabs { background: inherit; }
+.tabs-pin .subtabs { margin-top: 8px; margin-bottom: 8px; }
