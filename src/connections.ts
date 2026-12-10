@@ -12,6 +12,7 @@ import { microsoftAuthUrl, MicrosoftAdsError, type MicrosoftAds } from './micros
 import { LinkedInAdsError, type LinkedInAds } from './linkedinads.ts';
 import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
 import { tiktokLoginUrl, createTikTok, TikTokError, type TikTok } from './tiktok.ts';
+import { YouTubeError, type YouTube } from './youtube.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
@@ -25,7 +26,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError || e instanceof YouTubeError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -44,6 +45,7 @@ export interface ConnectionsConfig {
   tiktokAds?: TikTokAds;
   tiktokSocialApp?: { clientId: string; clientSecret: string };   // TikTok posting (065): Login Kit app, separate from TikTok Ads
   tiktok?: TikTok;
+  youtube?: YouTube;   // YouTube posting (068): channels listed on the Google connection
   x?: X;
   linkedIn?: LinkedIn;
   linkedInAds?: LinkedInAds;   // LinkedIn Ads (064): only when Ordix's LinkedIn app has Advertising API access
@@ -176,8 +178,9 @@ export function createConnections(o: ConnectionsConfig) {
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
       ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => []), o.google.gbpLocations(access).catch(() => []),
-            o.googleAds && scopes.includes('https://www.googleapis.com/auth/adwords') ? o.googleAds.accounts(access).catch(() => []) : Promise.resolve([])]))
-          .flatMap((list, i) => list.map(x => ({ ...x, kind: ['search_console_site', 'ga4_property', 'gbp_location', 'google_ads_account'][i] })))
+            o.googleAds && scopes.includes('https://www.googleapis.com/auth/adwords') ? o.googleAds.accounts(access).catch(() => []) : Promise.resolve([]),
+            o.youtube && scopes.includes('https://www.googleapis.com/auth/youtube.readonly') ? o.youtube.channels(access).catch(() => []) : Promise.resolve([])]))
+          .flatMap((list, i) => list.map(x => ({ ...x, kind: ['search_console_site', 'ga4_property', 'gbp_location', 'google_ads_account', 'youtube_channel'][i] })))
       : (await Promise.all([o.meta.adAccounts(access).catch(() => []), o.meta.pages(access).catch(() => [])]))
           .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'meta_ad_account' : 'meta_page' })));
     // Store what came back, replace any earlier connection of the same login for this client (keeping its

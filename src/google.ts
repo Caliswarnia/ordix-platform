@@ -12,6 +12,8 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/analytics.readonly',
   'https://www.googleapis.com/auth/business.manage',
   'https://www.googleapis.com/auth/adwords',            // Google Ads (060): campaigns built and run from the Media buying tab
+  'https://www.googleapis.com/auth/youtube.upload',     // YouTube posting (068): videos uploaded from the Social tab
+  'https://www.googleapis.com/auth/youtube.readonly',   // YouTube posting (068): the login's channels and video numbers
 ];
 const GBP = 'https://mybusiness.googleapis.com/v4';
 

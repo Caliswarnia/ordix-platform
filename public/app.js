@@ -1216,7 +1216,7 @@
   }
 
   // Connected accounts tab
-  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', microsoft_ads_account: 'Microsoft Advertising account', tiktok_ad_account: 'TikTok ad account', tiktok_account: 'TikTok account', linkedin_ad_account: 'LinkedIn ad account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
+  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', microsoft_ads_account: 'Microsoft Advertising account', tiktok_ad_account: 'TikTok ad account', tiktok_account: 'TikTok account', youtube_channel: 'YouTube channel', linkedin_ad_account: 'LinkedIn ad account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
   function connect(provider) {
     api('POST', '/api/clients/' + route.client + '/connections/' + provider, {}).then(function (r) {
       if (r.status !== 200) return toast(r.data.error);
@@ -2647,7 +2647,7 @@
       });
     }); });
   }
-  function netName(n) { return { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile', tiktok: 'TikTok' }[n] || n; }
+  function netName(n) { return { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile', tiktok: 'TikTok', youtube: 'YouTube' }[n] || n; }
   // Saved snippets in the composer: insert at the cursor, save the selected text (or all of it), remove.
   function loadSnippets(clientId, after) {
     api('GET', '/api/clients/' + clientId + '/snippets').then(function (r) {
@@ -2679,7 +2679,7 @@
     var box = $('pc-prev'); if (!box) return;
     var msg = $('pc-msg').value.trim(), link = $('pc-link').value.trim(), img = $('pc-img').value.trim(), fc = $('pc-fc') ? $('pc-fc').value.trim() : '', vid = composer && composer.p.video_id;
     var withLink = link && msg.indexOf(link) < 0 ? (msg ? msg + '\n\n' : '') + link : msg;
-    var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
+    var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
     if (!nets.length || (!msg && !img && !vid)) { box.innerHTML = ''; return; }
     var lt = d.linkTracking && d.linkTracking.enabled ? d.linkTracking : null;
     box.innerHTML = '<h4 class="small">Preview</h4><div class="prev-grid">' + nets.map(function (n) {
@@ -2689,11 +2689,12 @@
       else if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
       if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img && !vid) notes.push('Needs an image or a video.'); }
       if (n === 'x') { var c = Array.from(text.replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; notes.push(c + ' / ' + d.xLimit + ' characters' + (c > d.xLimit ? ' (too long)' : '')); }
+      if (n === 'youtube') { var ytT = (($('pc-yt-title') && $('pc-yt-title').value.trim()) || msg.split('\n')[0] || '').replace(/[<>]/g, ''); notes.push(vid ? 'Title: ' + (ytT ? ytT.slice(0, 100) + (ytT.length > 100 ? '… (cut at 100)' : '') : '(none yet)') + '. The text is the description. Vertical or square videos up to 3 minutes become Shorts.' : 'Needs a video (YouTube posts here are videos only).'); if (!ytT) notes.push('Needs a title.'); }
       if (n === 'tiktok') { notes.push(vid ? 'Video caption; TikTok can take a few minutes to process it after posting.' : 'Needs a video (TikTok posts here are videos only).'); if (withLink.length > d.tiktokLimit) notes.push('Over ' + num(d.tiktokLimit) + ' characters (too long).'); if (link) notes.push('Links in TikTok captions aren’t clickable.'); }
       if (n === 'google') { text = tag(msg); if (msg.length > d.gbpLimit) notes.push('Over ' + num(d.gbpLimit) + ' characters (too long).'); if (link) notes.push('The link becomes a Learn more button.'); }
       if (tagged !== link) notes.push('Link tagged for tracking' + (n === 'facebook' && !img ? ': ' + tagged : '') + '.');
       if (fc && (n === 'facebook' || n === 'instagram' || n === 'linkedin')) notes.push('First comment: ' + fc.slice(0, 80) + (fc.length > 80 ? '…' : ''));
-      var bad = /too long|Needs an image|Needs a video|can’t go here/.test(notes.join(' '));
+      var bad = /too long|Needs an image|Needs a video|Needs a title|can’t go here/.test(notes.join(' '));
       return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">[image]</span>' : vid ? '<span class="small muted">[video]</span>' : '') +
         '<div class="post-txt small">' + esc(text.length > 600 ? text.slice(0, 600) + '…' : text) + '</div>' +
         (n === 'google' && link ? '<span class="pill">Learn more</span>' : '') + notes.filter(Boolean).map(function (t) { return '<div class="small muted">' + esc(t) + '</div>'; }).join('') + '</div>';
@@ -2702,7 +2703,7 @@
   // AI help in the post editor: write options from a brief, or rewrite the text. The person picks an option.
   function wireAssist(clientId, after) {
     var box = $('pc-ai'); if (!box) return;
-    var nets = function () { return [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; }); };
+    var nets = function () { return [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; }); };
     var run = function (mode, brief) {
       var out = $('pc-ai-out'); out.innerHTML = '<p class="small muted">Asking the AI…</p>';
       api('POST', '/api/clients/' + clientId + '/studio/assist', { mode: mode, text: $('pc-msg').value, brief: brief || '', networks: nets() }).then(function (r) {
@@ -2738,8 +2739,14 @@
       '<label class="row small"><input type="checkbox" id="pc-x"' + (has('x') ? ' checked' : '') + (d.xAccount ? '' : ' disabled') + '> X' + (d.xAccount ? ' ' + esc(d.xAccount) + ' (up to ' + d.xLimit + ' characters; upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-li"' + (has('linkedin') ? ' checked' : '') + (d.linkedInPage ? '' : ' disabled') + '> LinkedIn' + (d.linkedInPage ? ' ' + esc(d.linkedInPage) + ' (upload images in ' + BRAND + ')' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label>' +
-      '<label class="row small"><input type="checkbox" id="pc-tt"' + (has('tiktok') ? ' checked' : '') + (d.tiktokAccount ? '' : ' disabled') + '> TikTok' + (d.tiktokAccount ? ' ' + esc(d.tiktokAccount) + ' (videos only)' : ' (connect it in Connected accounts)') + '</label></fieldset>' +
+      '<label class="row small"><input type="checkbox" id="pc-tt"' + (has('tiktok') ? ' checked' : '') + (d.tiktokAccount ? '' : ' disabled') + '> TikTok' + (d.tiktokAccount ? ' ' + esc(d.tiktokAccount) + ' (videos only)' : ' (connect it in Connected accounts)') + '</label>' +
+      '<label class="row small"><input type="checkbox" id="pc-yt"' + (has('youtube') ? ' checked' : '') + (d.youtubeChannel ? '' : ' disabled') + '> YouTube' + (d.youtubeChannel ? ' ' + esc(d.youtubeChannel) + ' (videos only)' : ' (reconnect Google and choose the channel in Connected accounts)') + '</label></fieldset>' +
       '<div id="pc-tt-box" class="field"></div>' +
+      '<div id="pc-yt-box" class="field"' + (has('youtube') ? '' : ' hidden') + '><fieldset class="nets"><legend class="small"><b>YouTube</b></legend>' +
+        '<label class="small" for="pc-yt-title">Title</label><input id="pc-yt-title" maxlength="100" placeholder="Leave empty to use the first line of the text" value="' + esc(p.youtube_title || '') + '">' +
+        '<label class="small" for="pc-yt-priv">Who can see it</label><select id="pc-yt-priv"><option value="">Choose…</option>' + [['public', 'Everyone (public)'], ['unlisted', 'Anyone with the link (unlisted)'], ['private', 'Only the channel (private)']].map(function (o) { return '<option value="' + o[0] + '"' + (p.youtube_privacy === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+        '<p class="small" style="margin-bottom:0">Is it made for kids? (YouTube requires an answer)</p><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-n"' + (p.youtube_kids === false ? ' checked' : '') + '> No, it’s not made for kids</label><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-y"' + (p.youtube_kids === true ? ' checked' : '') + '> Yes, it’s made for kids</label>' +
+        '<label class="row small"><input type="checkbox" id="pc-yt-ai"' + (p.youtube_synthetic ? ' checked' : '') + '> It has realistic altered or AI-made content (YouTube labels it)</label></fieldset></div>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
@@ -2790,6 +2797,8 @@
         sync();
       });
     };
+    $('pc-yt').addEventListener('change', function () { $('pc-yt-box').hidden = !$('pc-yt').checked; label(); });
+    $('pc-yt-title').addEventListener('input', label);
     $('pc-tt').addEventListener('change', function () { if (!$('pc-tt').checked) { $('pc-tt-box').dataset.ready = ''; $('pc-go').disabled = false; } ttBox(); label(); });
     ttBox();
     $('pc-img').addEventListener('input', label); $('pc-fc').addEventListener('input', label);
@@ -2854,7 +2863,8 @@
     });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
-      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google', $('pc-tt').checked && 'tiktok'].filter(Boolean);
+      p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google', $('pc-tt').checked && 'tiktok', $('pc-yt').checked && 'youtube'].filter(Boolean);
+      if ($('pc-yt-priv')) { p.youtube_title = $('pc-yt-title').value.trim(); p.youtube_privacy = $('pc-yt-priv').value; p.youtube_kids = $('pc-yt-kids-y').checked ? true : $('pc-yt-kids-n').checked ? false : null; p.youtube_synthetic = $('pc-yt-ai').checked; }
       if ($('pc-tt-priv')) { p.tiktok_privacy = $('pc-tt-priv').value; p.tiktok_comments = $('pc-tt-c').checked; p.tiktok_duet = $('pc-tt-d').checked; p.tiktok_stitch = $('pc-tt-s').checked;
         p.tiktok_promo = !$('pc-tt-promo').checked ? 'none' : $('pc-tt-paid').checked ? 'paid_partnership' : $('pc-tt-own').checked ? 'own_brand' : ''; }
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || '';

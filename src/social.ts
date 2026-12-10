@@ -17,14 +17,15 @@ import { XError, createX, xLength, type X } from './x.ts';
 import { LinkedInError, createLinkedIn, littleText, type LinkedIn } from './linkedin.ts';
 import { GoogleError, type Google } from './google.ts';
 import { gbpError } from './gbp.ts';
+import { YouTubeError, createYouTube, youtubeTitle, YOUTUBE_DESCRIPTION_LIMIT, type YouTube } from './youtube.ts';
 import { TikTokError, createTikTok, TIKTOK_PRIVACY, TIKTOK_TITLE_LIMIT, type TikTok } from './tiktok.ts';
 import type { Connections } from './connections.ts';
 import { BRAND } from './brand.ts';
 import type { Mailer } from './mail.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google' | 'tiktok';
-const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin', 'google', 'tiktok'];
+type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google' | 'tiktok' | 'youtube';
+const NETWORKS: Network[] = ['facebook', 'instagram', 'x', 'linkedin', 'google', 'tiktok', 'youtube'];
 export const GBP_LIMIT = 1500;
 const GBP_PER_DAY = 10;
 const TIKTOK_LABEL: Record<string, string> = { PUBLIC_TO_EVERYONE: 'Everyone', MUTUAL_FOLLOW_FRIENDS: 'Friends', FOLLOWER_OF_CREATOR: 'Followers', SELF_ONLY: 'Only me' };
@@ -33,6 +34,7 @@ export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
   first_comment: string; labels?: string[]; video_id?: string | null;
   tiktok_privacy?: string; tiktok_comments?: boolean; tiktok_duet?: boolean; tiktok_stitch?: boolean; tiktok_promo?: 'none' | 'own_brand' | 'paid_partnership';
+  youtube_title?: string; youtube_privacy?: '' | 'public' | 'unlisted' | 'private'; youtube_kids?: boolean | null; youtube_synthetic?: boolean;
   scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string; firstCommentId?: string; firstCommentError?: string; publishId?: string; pending?: boolean }>>;
   created_by: string; created_at: string; published_at: string | null;
 }
@@ -101,10 +103,10 @@ export function zonedTime(date: string, time: string, tz: string): Date | null {
   return new Date(utc);
 }
 const NET_ALIAS: Record<string, Network> = { facebook: 'facebook', fb: 'facebook', instagram: 'instagram', ig: 'instagram', x: 'x', twitter: 'x',
-  linkedin: 'linkedin', google: 'google', gbp: 'google', 'google business profile': 'google', 'business profile': 'google', tiktok: 'tiktok' };
+  linkedin: 'linkedin', google: 'google', gbp: 'google', 'google business profile': 'google', 'business profile': 'google', tiktok: 'tiktok', youtube: 'youtube', yt: 'youtube' };
 export const BULK_MAX = 100;
 
-const UTM: Record<Network, [string, string]> = { facebook: ['facebook', 'social'], instagram: ['instagram', 'social'], x: ['x', 'social'], linkedin: ['linkedin', 'social'], google: ['google', 'organic'], tiktok: ['tiktok', 'social'] };
+const UTM: Record<Network, [string, string]> = { facebook: ['facebook', 'social'], instagram: ['instagram', 'social'], x: ['x', 'social'], linkedin: ['linkedin', 'social'], google: ['google', 'organic'], tiktok: ['tiktok', 'social'], youtube: ['youtube', 'social'] };
 /** The link with UTM tags for a network (source, medium, campaign). Links that already carry any utm_ tag, and anything
  * that isn't an http(s) address, come back unchanged. */
 export function tagLink(url: string, network: Network, campaign: string): string {
@@ -116,11 +118,14 @@ export function tagLink(url: string, network: Network, campaign: string): string
   return u.toString();
 }
 
-export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; tiktok?: TikTok; mediaDir: string; publicUrl: string; now?: () => Date; mailer?: Mailer }) {
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; tiktok?: TikTok; youtube?: YouTube; mediaDir: string; publicUrl: string; now?: () => Date; mailer?: Mailer }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
   const li = o.linkedIn ?? createLinkedIn();
   const tt = o.tiktok ?? createTikTok();
+  const yt = o.youtube ?? createYouTube();
+  /** The client's chosen YouTube channel on an open Google connection. */
+  const youtubeChannel = (clientId: string) => o.connections.selected(clientId, ['youtube_channel']).find(l => l.status === 'connected') ?? null;
   /** The client's connected TikTok account for posting (the newest open connection). */
   const tiktokAccount = (clientId: string) => q<{ conn: string; name: string } | null>(`
     SELECT json_build_object('conn', c.id, 'name', p.label) FROM connection_properties p JOIN connections c ON c.id = p.connection_id
@@ -167,7 +172,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
     const lp = linkedInPage(clientId), gl = gbpLocation(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, linkTracking: linkTracking(clientId) };
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, linkTracking: linkTracking(clientId) };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
@@ -180,7 +185,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
                 at: at ? new Date(at).toISOString() : '', labels: JSON.stringify(cleanLabels(b.labels)), vid: s('video_id', 40),
                 ttp: (TIKTOK_PRIVACY as readonly string[]).includes(s('tiktok_privacy', 40)) ? s('tiktok_privacy', 40) : '',
                 ttc: String(b.tiktok_comments === true), ttd: String(b.tiktok_duet === true), tts: String(b.tiktok_stitch === true),
-                ttm: ['own_brand', 'paid_partnership'].includes(s('tiktok_promo', 20)) ? s('tiktok_promo', 20) : 'none' };
+                ttm: ['own_brand', 'paid_partnership'].includes(s('tiktok_promo', 20)) ? s('tiktok_promo', 20) : 'none',
+                ytt: s('youtube_title', 100).replace(/[<>]/g, ''), ytp: ['public', 'unlisted', 'private'].includes(s('youtube_privacy', 20)) ? s('youtube_privacy', 20) : '',
+                ytk: b.youtube_kids === true ? 'true' : b.youtube_kids === false ? 'false' : '', yts: String(b.youtube_synthetic === true) };
     if (v.vid) {
       if (v.img) throw new AuthError(400, 'A post can have an image or a video, not both');
       if (!/^[0-9a-f-]{36}$/i.test(v.vid) || !as<boolean>(m, `SELECT to_json(EXISTS (SELECT 1 FROM video_files WHERE id = :'v'::uuid AND client_id = :'c'::uuid AND status = 'ready'));`, { v: v.vid, c: clientId }))
@@ -188,7 +195,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
     const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz, video_id = nullif(:'vid', '')::uuid,
       labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb)),
-      tiktok_privacy = :'ttp', tiktok_comments = :'ttc'::boolean, tiktok_duet = :'ttd'::boolean, tiktok_stitch = :'tts'::boolean, tiktok_promo = :'ttm'`;
+      tiktok_privacy = :'ttp', tiktok_comments = :'ttc'::boolean, tiktok_duet = :'ttd'::boolean, tiktok_stitch = :'tts'::boolean, tiktok_promo = :'ttm',
+      youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean`;
     try {
       if (id) {
         const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, id, c: clientId });
@@ -229,6 +237,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (!gbpLocation(p.client_id)) throw new AuthError(400, 'Choose the client’s Business Profile location first (Connected accounts, Google)');
       if (!p.message) throw new AuthError(400, 'Google Business Profile posts need text');
       if (p.message.length > GBP_LIMIT) throw new AuthError(400, `Google Business Profile posts can be up to ${GBP_LIMIT.toLocaleString('en-US')} characters; this one is ${p.message.length}`);
+    }
+    if (p.networks.includes('youtube')) {
+      if (!youtubeChannel(p.client_id)) throw new AuthError(400, 'Choose the client’s YouTube channel first (Connected accounts, Google; reconnect Google if it isn’t listed)');
+      if (!p.video_id) throw new AuthError(400, 'YouTube posts need a video from the video library');
+      if (!youtubeTitle(p.youtube_title ?? '', p.message)) throw new AuthError(400, 'Give the YouTube video a title (or start the text with one)');
+      if (!p.youtube_privacy) throw new AuthError(400, 'Choose who can see the YouTube video');
+      if (p.youtube_kids == null) throw new AuthError(400, 'Say whether the YouTube video is made for kids');
+      if (xText(p).replace(/[<>]/g, '').length > YOUTUBE_DESCRIPTION_LIMIT) throw new AuthError(400, `YouTube descriptions can be up to ${YOUTUBE_DESCRIPTION_LIMIT.toLocaleString('en-US')} characters`);
     }
     if (p.networks.includes('tiktok')) {
       if (!tiktokAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s TikTok account first (Connected accounts)');
@@ -271,7 +287,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       const link = tagLink(p.link_url, n, lt.campaign);
       return link === p.link_url ? p : { ...p, link_url: link, message: p.message.split(p.link_url).join(link) };
     };
-    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError || e instanceof TikTokError;
+    const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError || e instanceof TikTokError || e instanceof YouTubeError;
     const metaNets = p.networks.filter(n => n === 'facebook' || n === 'instagram');
     if (metaNets.length) {
       const conn = q<string | null>(`
@@ -353,6 +369,20 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         results.tiktok = { id: publishId, publishId, pending: true };   // TikTok finishes in the background; checkTikTok follows it up
       } catch (e) {
         results.tiktok = { error: known(e) ? (e as Error).message : 'Publishing to TikTok failed. Try again.' };
+      }
+    }
+    if (p.networks.includes('youtube')) {
+      try {
+        const ch = youtubeChannel(p.client_id);
+        if (!ch) throw new AuthError(409, 'The client’s YouTube channel isn’t connected. Reconnect Google in Connected accounts.');
+        const vf = p.video_id ? videoFile(p.video_id) : null;
+        if (!vf) throw new AuthError(409, 'That video is no longer in the video library');
+        const yp = forNet('youtube');
+        const id = await yt.upload(await o.connections.accessToken(ch.conn), { title: youtubeTitle(p.youtube_title ?? '', p.message), description: xText(yp).replace(/[<>]/g, ''),
+          privacy: p.youtube_privacy as 'public' | 'unlisted' | 'private', forKids: !!p.youtube_kids, synthetic: !!p.youtube_synthetic, bytes: Number(vf.bytes), type: vf.type, chunk: videoReader(vf.file) });
+        results.youtube = { id, url: `https://www.youtube.com/watch?v=${id}` };
+      } catch (e) {
+        results.youtube = { error: known(e) ? (e as Error).message : 'Publishing to YouTube failed. Try again.' };
       }
     }
     if (p.networks.includes('google')) {
@@ -553,12 +583,12 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const due = q<{ id: string; clientId: string; pageId: string; network: Network; ext: string }[]>(`
       SELECT coalesce(json_agg(json_build_object('id', p.id, 'clientId', p.client_id, 'pageId', p.page_id, 'network', n.key, 'ext', n.value->>'id')), '[]') FROM (
         SELECT p.* FROM social_posts p WHERE p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '30 days' AND agency_may_act(p.agency_id)
-          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok') AND n.value ? 'id'
+          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube') AND n.value ? 'id'
             AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'))
             AND NOT EXISTS (SELECT 1 FROM social_metrics m WHERE m.post_id = p.id AND m.network = n.key
               AND m.checked_at > now() - CASE WHEN p.published_at > now() - interval '2 days' THEN interval '3 hours' ELSE interval '23 hours' END))
           ORDER BY p.published_at DESC LIMIT 100) p, jsonb_each(p.results) n
-      WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok') AND n.value ? 'id'
+      WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube') AND n.value ? 'id'
             AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'));`);
     const save = (d: { id: string; network: string }, v: { likes?: number | null; comments?: number | null; shares?: number | null; views?: number | null; error?: string }) =>
       q(`INSERT INTO social_metrics (post_id, network, agency_id, client_id, likes, comments, shares, views, error)
@@ -579,7 +609,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
          ON CONFLICT (network, ext_id) DO UPDATE SET body = EXCLUDED.body, author = EXCLUDED.author; SELECT 'null'::json;`,
         { p: d.id, n: d.network, rows: JSON.stringify(list.slice(0, 50).map(c => ({ ...c, id: c.id.slice(0, 300), author: c.author.slice(0, 200) }))) });
     };
-    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof TikTokError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
+    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof TikTokError || e instanceof YouTubeError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
     const group = <K extends string>(list: typeof due, key: (d: (typeof due)[number]) => K) => { const g = new Map<K, typeof due>(); for (const d of list) { const k = key(d); g.set(k, [...(g.get(k) ?? []), d]); } return g; };
     // Facebook and Instagram: one Page token per Page.
     for (const [k, list] of group(due.filter(d => d.network === 'facebook' || d.network === 'instagram'), d => `${d.clientId}|${d.pageId}`)) {
@@ -602,6 +632,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected');
         const got = await x.metrics(await o.connections.accessToken(acct.conn), list.map(d => d.ext));
         for (const d of list) save(d, got[d.ext] ?? { error: 'X didn’t return this post (it may have been deleted)' });
+      } catch (e) { fail(list, e); }
+    }
+    for (const [clientId, list] of group(due.filter(d => d.network === 'youtube'), d => d.clientId)) {
+      try {
+        const ch = youtubeChannel(clientId);
+        if (!ch) throw new AuthError(409, 'The client’s YouTube channel isn’t connected');
+        const got = await yt.metrics(await o.connections.accessToken(ch.conn), list.map(d => d.ext));
+        for (const d of list) save(d, got[d.ext] ?? { error: 'YouTube didn’t return this video (it may have been deleted or made private)' });
       } catch (e) { fail(list, e); }
     }
     for (const [clientId, list] of group(due.filter(d => d.network === 'tiktok'), d => d.clientId)) {
