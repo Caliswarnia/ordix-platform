@@ -87,6 +87,7 @@ const mediaDir = mkdtempSync(join(tmpdir(), 'ordix-media-'));
 const meta = createMeta({ fetchFn: fakeMeta, version: 'v25.0', sleep: async () => {} });
 let owner: ReturnType<typeof client>, buyer: ReturnType<typeof client>, other: ReturnType<typeof client>;
 let echelon = '';
+const sent: Mail[] = []; let mailOn = false;   // the server's mailer: off except where a test turns it on
 const later = () => new Date(Date.now() + 3 * 86400000).toISOString();
 const PNG = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
 
@@ -94,7 +95,8 @@ before(async () => {
   createAgency(cfg, { name: 'Ordix', slug: 'ordix', ownerEmail: 'owner@ordix.example', ownerName: 'Pat Owner' }, 't');
   createAgency(cfg, { name: 'Copperline Marketing', slug: 'copperline', ownerEmail: 'kim@copperline.example', ownerName: 'Kim Lee' }, 't');
   server = createAppServer({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta, mediaDir,
-    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' });
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com',
+    mailer: { get enabled() { return mailOn; }, async send(m: Mail) { if (m.to.startsWith('bounce@')) throw new Error('rejected'); sent.push(m); } } });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   owner = await onboard('owner@ordix.example');
@@ -401,4 +403,34 @@ test('client approval links: approvers share a private link; the client approves
   assert.equal((await anon('GET', `/api/review/${'x'.repeat(43)}`)).status, 404);
   assert.throws(() => psql(cfg, `DELETE FROM social_review_decisions;`), 'answers are kept');
   await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+});
+
+test('client approval links by email: sent to the client from the agency, replies to the maker; answers are emailed to the team', async () => {
+  assert.equal((await owner('POST', `/api/clients/${echelon}/review-links`, { label: 'Dana', emails: 'dana@echelon.example' })).status, 503, 'no email set up');
+  mailOn = true;
+  try {
+    assert.match((await owner('POST', `/api/clients/${echelon}/review-links`, { emails: 'dana@echelon, x@y.z' })).data.error, /isn’t an email address/);
+    assert.match((await owner('POST', `/api/clients/${echelon}/review-links`, { emails: 'a@b.co,c@b.co,d@b.co,e@b.co,f@b.co,g@b.co' })).data.error, /up to 5/);
+    await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+    const p = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Spring hiring event', scheduled_at: later() })).data;
+    await buyer('POST', `/api/posts/${p.id}/submit`, {});
+    sent.length = 0;
+    const made = (await owner('POST', `/api/clients/${echelon}/review-links`, { label: 'Dana', emails: 'Dana@Echelon.example; bounce@echelon.example', note: 'Next week’s posts' })).data;
+    assert.deepEqual([made.emailed, made.failed], [['dana@echelon.example'], ['bounce@echelon.example']]);
+    const m = sent[0];
+    assert.deepEqual([sent.length, m.to, m.fromName, m.replyTo, m.subject], [1, 'dana@echelon.example', 'Ordix', 'owner@ordix.example', 'Echelon Staffing Solutions: posts to approve']);
+    assert.ok(m.text.includes(made.url) && m.text.includes('Next week’s posts') && m.html.includes('Next week’s posts'));
+    const links = (await owner('GET', `/api/clients/${echelon}/review-links`)).data.links;
+    assert.deepEqual(links.find((l: any) => l.id === made.id).sentTo, ['dana@echelon.example', 'bounce@echelon.example']);
+
+    sent.length = 0;
+    const token = made.url.split('/').pop();
+    const anon = client();
+    assert.equal((await anon('POST', `/api/review/${token}/posts/${p.id}`, { decision: 'changes', name: 'Dana', comment: 'New <b>photo</b>' })).data.status, 'draft');
+    assert.deepEqual(sent.map(x => x.to).sort(), ['max@ordix.example', 'owner@ordix.example'], 'the link’s maker and the post’s author');
+    assert.equal(sent[0].subject, 'Echelon Staffing Solutions: Dana asked for changes');
+    assert.match(sent[0].text, /Spring hiring event[\s\S]*New <b>photo<\/b>[\s\S]*tab=social/);
+    assert.ok(sent[0].html.includes('New &lt;b&gt;photo&lt;/b&gt;'), 'escaped in HTML');
+    await owner('POST', `/api/review-links/${made.id}/remove`, {});
+  } finally { mailOn = false; await owner('POST', '/api/agency/live-actions', { mode: 'immediate' }); }
 });

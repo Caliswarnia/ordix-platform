@@ -5,13 +5,15 @@
 // agency can't act). Every answer is kept in social_review_decisions and the post's audit trail names the reviewer.
 //
 //   GET    /api/clients/:id/review-links            the client's links                         social: view
-//   POST   /api/clients/:id/review-links {label}    a new link (the address is shown once)     social: approve
+//   POST   /api/clients/:id/review-links {label, emails?, note?}   a new link (shown once; emailed to up to 5
+//                                                    client addresses when given)            social: approve
 //   POST   /api/review-links/:id/remove             stop a link working                        social: approve
 //   GET    /review/:token (page) and /api/review/:token          the posts, no session
 //   POST   /api/review/:token/posts/:post {decision, name, comment}   approve or ask for changes, no session
 import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import type { Mailer } from './mail.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -21,7 +23,10 @@ const NETWORK_NAMES: Record<string, string> = { facebook: 'Facebook', instagram:
 
 interface Social { decideFromLink(actor: string, id: string, ok: boolean, note: string): Promise<{ status: string }>; videoUrl(id: string): string | null }
 
-export function createReview(o: { db: DbConfig; social: Social; publicUrl: string; now?: () => Date }) {
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const escHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+export function createReview(o: { db: DbConfig; social: Social; publicUrl: string; mailer?: Mailer; now?: () => Date }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const base = () => o.publicUrl.replace(/\/$/, '');
@@ -30,22 +35,47 @@ export function createReview(o: { db: DbConfig; social: Social; publicUrl: strin
     const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'view'));`, { c: clientId });
     if (!ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
     return { links: as<unknown[]>(m, `SELECT coalesce(json_agg(json_build_object('id', l.id, 'label', l.label, 'createdBy', l.created_by, 'createdAt', l.created_at,
-        'expiresAt', l.expires_at, 'revokedAt', l.revoked_at, 'lastUsedAt', l.last_used_at, 'active', l.revoked_at IS NULL AND l.expires_at > now(),
+        'expiresAt', l.expires_at, 'sentTo', l.sent_to, 'revokedAt', l.revoked_at, 'lastUsedAt', l.last_used_at, 'active', l.revoked_at IS NULL AND l.expires_at > now(),
         'answers', (SELECT count(*) FROM social_review_decisions d WHERE d.link_id = l.id)) ORDER BY l.created_at DESC), '[]')
-      FROM (SELECT id, label, created_by, created_at, expires_at, revoked_at, last_used_at FROM social_review_links WHERE client_id = :'c'::uuid ORDER BY created_at DESC LIMIT 20) l;`, { c: clientId }),
+      FROM (SELECT id, label, created_by, created_at, expires_at, revoked_at, last_used_at, sent_to FROM social_review_links WHERE client_id = :'c'::uuid ORDER BY created_at DESC LIMIT 20) l;`, { c: clientId }),
       canMake: as<boolean>(m, `SELECT to_json(current_can('social', 'approve'));`) };
   }
 
-  function make(m: Member, clientId: string, labelIn: unknown) {
+  async function make(m: Member, clientId: string, b: Record<string, unknown>) {
     const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'approve'));`, { c: clientId });
     if (!ok) throw new AuthError(403, 'Only someone with Social approve access can share posts for approval');
-    const label = String(labelIn ?? '').trim().slice(0, 100);
+    const label = String(b.label ?? '').trim().slice(0, 100);
+    const emails = [...new Set((Array.isArray(b.emails) ? b.emails : String(b.emails ?? '').split(/[\s,;]+/)).map(x => String(x).trim().toLowerCase()).filter(Boolean))];
+    const bad = emails.find(e => !EMAIL.test(e) || e.length > 200);
+    if (bad) throw new AuthError(400, `“${bad.slice(0, 60)}” isn’t an email address`);
+    if (emails.length > 5) throw new AuthError(400, 'Email the link to up to 5 people');
+    if (emails.length && !o.mailer?.enabled) throw new AuthError(503, 'Email isn’t set up on this server yet. Make the link without addresses and send it yourself.');
+    const note = String(b.note ?? '').trim().slice(0, 1000);
     const token = randomBytes(32).toString('base64url');
     const r = q<{ id: string; expiresAt: string }>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-      INSERT INTO social_review_links (agency_id, client_id, token_sha256, label, membership_id, created_by)
-        SELECT agency_id, id, :'h', :'label', :'mem'::uuid, :'actor' FROM clients WHERE id = :'c'::uuid
-        RETURNING json_build_object('id', id, 'expiresAt', expires_at); COMMIT;`, { actor: m.email, c: clientId, h: sha(token), label, mem: m.workspace.membershipId });
-    return { ...r, url: `${base()}/review/${token}` };
+      INSERT INTO social_review_links (agency_id, client_id, token_sha256, label, membership_id, created_by, sent_to)
+        SELECT agency_id, id, :'h', :'label', :'mem'::uuid, :'actor', ARRAY(SELECT jsonb_array_elements_text(:'to'::jsonb)) FROM clients WHERE id = :'c'::uuid
+        RETURNING json_build_object('id', id, 'expiresAt', expires_at); COMMIT;`, { actor: m.email, c: clientId, h: sha(token), label, mem: m.workspace.membershipId, to: JSON.stringify(emails) });
+    const url = `${base()}/review/${token}`;
+    const failed: string[] = [];
+    if (emails.length) {
+      const d = q<{ agency: string; client: string; waiting: number; from: string }>(`SELECT json_build_object('agency', a.name, 'client', c.name, 'from', p.full_name,
+          'waiting', (SELECT count(*) FROM social_posts s WHERE s.client_id = c.id AND s.status = 'waiting_approval'))
+        FROM clients c JOIN agencies a ON a.id = c.agency_id JOIN people p ON p.email = :'me' WHERE c.id = :'c'::uuid;`, { c: clientId, me: m.email });
+      const until = new Date(r.expiresAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+      const subject = `${d.client}: posts to approve`;
+      const intro = `${d.from} at ${d.agency} shared ${d.waiting === 1 ? '1 post' : d.waiting ? `${d.waiting} posts` : 'posts'} for you to approve. Open the link to see each one, then approve it or ask for changes. No sign-in needed.`;
+      const text = `${intro}\n\n${note ? `${note}\n\n` : ''}${url}\n\nThe link works until ${until}. Keep it to yourself: anyone with it can approve these posts.`;
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${escHtml(subject)}</h2><p>${escHtml(intro)}</p>` +
+        (note ? `<p style="white-space:pre-wrap;border-left:3px solid #ddd;padding-left:12px;color:#333">${escHtml(note)}</p>` : '') +
+        `<p><a href="${escHtml(url)}" style="display:inline-block;background:#2f6f5e;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">See the posts</a></p>` +
+        `<p style="color:#666;font-size:13px">The link works until ${escHtml(until)}. Keep it to yourself: anyone with it can approve these posts.</p></div>`;
+      for (const to of emails) {
+        try { await o.mailer!.send({ to, subject, text, html, fromName: d.agency, replyTo: m.email }); }
+        catch (e) { failed.push(to); console.error('review link email', (e as Error).message); }
+      }
+    }
+    return { ...r, url, emailed: emails.filter(e => !failed.includes(e)), failed };
   }
 
   function remove(m: Member, linkId: string) {
@@ -104,7 +134,29 @@ export function createReview(o: { db: DbConfig; social: Social; publicUrl: strin
       INSERT INTO social_review_decisions (link_id, post_id, agency_id, client_id, decision, reviewer, comment)
         VALUES (:'l'::uuid, :'p'::uuid, :'a'::uuid, :'c'::uuid, :'d', :'n', :'cm'); COMMIT;`,
       { actor, l: l.id, p: postId, a: l.agencyId, c: l.clientId, d: decision, n: name, cm: comment });
+    await tell(l, postId, decision, name, comment, post.status).catch(e => console.error('review answer email', (e as Error).message));
     return { status: post.status };
+  }
+
+  /** Emails the link's maker and the post's author (each once, while they still reach the client) about an answer. */
+  async function tell(l: { id: string; clientId: string }, postId: string, decision: string, name: string, comment: string, status: string) {
+    if (!o.mailer?.enabled) return;
+    const d = q<{ to: string[]; client: string; agency: string; message: string }>(`SELECT json_build_object('client', c.name, 'agency', a.name, 'message', p.message,
+        'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
+               WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'social', 'view')
+                 AND pe.email IN (lower(l.created_by), lower(p.created_by))))
+      FROM social_review_links l JOIN clients c ON c.id = l.client_id JOIN agencies a ON a.id = c.agency_id JOIN social_posts p ON p.id = :'p'::uuid
+      WHERE l.id = :'l'::uuid;`, { l: l.id, p: postId });
+    if (!d?.to.length) return;
+    const short = (d.message || '(image or video only)').replace(/\s+/g, ' ').slice(0, 140) + (d.message.length > 140 ? '…' : '');
+    const what = decision === 'approved' ? (status === 'scheduled' ? 'approved a post; it’s scheduled' : status === 'failed' || status === 'partly_published' ? 'approved a post, but publishing didn’t fully work' : 'approved a post; it’s published')
+      : 'asked for changes to a post; it’s back in drafts';
+    const subject = `${d.client}: ${name} ${decision === 'approved' ? 'approved a post' : 'asked for changes'}`;
+    const link = `${base()}/?client=${l.clientId}&tab=social`;
+    const text = `${name} ${what}.\n\n“${short}”${comment ? `\n\nTheir comment: ${comment}` : ''}\n\nOpen Social: ${link}`;
+    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${escHtml(d.client)}</h2><p>${escHtml(name)} ${escHtml(what)}.</p>` +
+      `<p style="color:#555">“${escHtml(short)}”</p>${comment ? `<p><b>Their comment:</b> ${escHtml(comment)}</p>` : ''}<p><a href="${escHtml(link)}">Open Social</a></p></div>`;
+    for (const to of d.to) await o.mailer.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('review answer email', (e as Error).message));
   }
 
   return { list, make, remove, view, answer };

@@ -2487,26 +2487,34 @@
   // Blog feeds: each new item of the client's RSS or Atom feed becomes a draft here.
   var feedForm = false;
   // Client approval links: a private page where the client approves posts waiting for approval or asks for changes.
-  var reviewNew = null;
+  var reviewNew = null, reviewForm = false;
   function loadReviewLinks(clientId) {
     api('GET', '/api/clients/' + clientId + '/review-links').then(function (r) {
       var box = $('prl'); if (!box || route.client !== clientId || r.status !== 200) return;
       var d = r.data;
       var html = '<div class="card"><div class="card-h"><h3>Client approval links</h3>' + (d.canMake ? '<button class="btn btn-s" id="prl-new">Make a link</button>' : '') + '</div><div class="card-b">' +
         '<p class="small muted">Send the client a private link: they see the posts waiting for approval, with previews, and approve each one or ask for changes, without signing in. A link lasts 14 days; remove it to stop it sooner.</p>';
+      if (reviewForm && d.canMake) html += '<div class="notice"><div class="field"><label for="prl-label">Name for this link</label><input id="prl-label" maxlength="100" placeholder="For example, Dana at the client"></div>' +
+        '<div class="field"><label for="prl-to">Email it to (optional, up to 5, separated by commas)</label><input id="prl-to" placeholder="dana@client.com"></div>' +
+        '<div class="field"><label for="prl-note">Message (optional)</label><textarea id="prl-note" rows="2" maxlength="1000" placeholder="Here are next week’s posts."></textarea></div>' +
+        '<p class="small muted">The email comes from your agency’s name; replies go to you.</p><div class="row"><button class="btn btn-s btn-p" id="prl-make">Make the link</button><button class="btn btn-s" id="prl-cancel">Cancel</button></div></div>';
       if (reviewNew && reviewNew.clientId === clientId) html += '<div class="notice small"><b>Copy this link now; it isn’t shown again.</b><div class="row"><input id="prl-url" readonly value="' + esc(reviewNew.url) + '"><button class="btn btn-s btn-p" id="prl-copy">Copy</button></div></div>';
       if (d.links.length) html += '<div class="tw"><table><thead><tr><th>Link</th><th>Made</th><th>Lasts until</th><th>Answers</th><th></th></tr></thead><tbody>' + d.links.map(function (l) {
-        return '<tr><td>' + esc(l.label || 'Approval link') + (l.lastUsedAt ? '<div class="small muted">Last opened ' + esc(when(l.lastUsedAt)) + '</div>' : '') + '</td><td class="small">' + esc(when(l.createdAt)) + '<div class="muted">' + esc(l.createdBy) + '</div></td>' +
+        return '<tr><td>' + esc(l.label || 'Approval link') + (l.sentTo && l.sentTo.length ? '<div class="small muted">Emailed to ' + esc(l.sentTo.join(', ')) + '</div>' : '') + (l.lastUsedAt ? '<div class="small muted">Last opened ' + esc(when(l.lastUsedAt)) + '</div>' : '') + '</td><td class="small">' + esc(when(l.createdAt)) + '<div class="muted">' + esc(l.createdBy) + '</div></td>' +
           '<td class="small">' + (l.revokedAt ? 'Removed' : l.active ? esc(when(l.expiresAt)) : 'Expired') + '</td><td>' + num(l.answers) + '</td><td>' + (l.active && d.canMake ? '<button class="btn btn-s" data-prlr="' + l.id + '">Remove</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></div>';
       else html += '<p class="small muted">No links yet.</p>';
       box.innerHTML = html + '</div></div>';
-      if ($('prl-new')) $('prl-new').addEventListener('click', function () {
-        var label = prompt('A name for this link (for example, who it’s for):', '') ;
-        if (label === null) return;
-        api('POST', '/api/clients/' + clientId + '/review-links', { label: label }).then(function (x) {
+      if ($('prl-new')) $('prl-new').addEventListener('click', function () { reviewForm = true; reviewNew = null; loadReviewLinks(clientId); });
+      if ($('prl-cancel')) $('prl-cancel').addEventListener('click', function () { reviewForm = false; loadReviewLinks(clientId); });
+      if ($('prl-make')) $('prl-make').addEventListener('click', function () {
+        var btn = $('prl-make'); btn.disabled = true;
+        api('POST', '/api/clients/' + clientId + '/review-links', { label: $('prl-label').value, emails: $('prl-to').value, note: $('prl-note').value }).then(function (x) {
+          btn.disabled = false;
           if (x.status !== 200) return toast(x.data.error);
-          reviewNew = { clientId: clientId, url: x.data.url }; loadReviewLinks(clientId);
+          reviewForm = false; reviewNew = { clientId: clientId, url: x.data.url }; loadReviewLinks(clientId);
+          if (x.data.failed && x.data.failed.length) toast('The link was made, but the email to ' + x.data.failed.join(', ') + ' didn’t send. Copy the link and send it yourself.');
+          else if (x.data.emailed && x.data.emailed.length) toast('Link emailed to ' + x.data.emailed.join(', '));
         });
       });
       if ($('prl-copy')) $('prl-copy').addEventListener('click', function () {

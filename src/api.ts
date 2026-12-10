@@ -497,7 +497,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'snippets' && parts.length === 4) return o.social.snippets(m, clientId);
       if (method === 'GET' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.feeds(m, clientId);
       if (method === 'GET' && parts[3] === 'review-links' && parts.length === 4) return o.review.list(m, clientId);
-      if (method === 'POST' && parts[3] === 'review-links' && parts.length === 4) return o.review.make(m, clientId, (await body(req)).label);
+      if (method === 'POST' && parts[3] === 'review-links' && parts.length === 4) return o.review.make(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.addFeed(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'snippets' && parts.length === 4) { const b = await body(req); return o.social.saveSnippet(m, clientId, b.name, b.body); }
       if (method === 'POST' && parts[3] === 'link-tracking' && parts.length === 4) { const b = await body(req); return o.social.setLinkTracking(m, clientId, b.enabled, b.campaign); }

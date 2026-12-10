@@ -177,7 +177,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
-  const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   if (o.socialSchedule) {
     // Scheduled posts: look every minute for posts that are due.
     const tick = () => { social.runDue().then(() => social.notify()).catch(e => console.error(e)); };
