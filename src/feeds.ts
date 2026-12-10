@@ -13,7 +13,7 @@ type Member = SignedIn & { workspace: Workspace };
 export interface FeedItem { id: string; title: string; link: string; summary: string; image: string; date: string }
 interface Feed { id: string; agency_id: string; client_id: string; url: string; title: string; networks: string[]; page_id: string; active: boolean; seen: string[]; drafts: number; last_checked_at: string | null; last_error: string | null }
 
-const NETWORKS = ['facebook', 'instagram', 'x', 'linkedin', 'google'];
+const NETWORKS = ['facebook', 'instagram', 'x', 'linkedin', 'google', 'threads'];
 export const FEEDS_MAX = 10;          // per client
 const NEW_PER_CHECK = 5;              // drafts made from one feed per check
 const SEEN_KEEP = 300;
