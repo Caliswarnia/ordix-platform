@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import type { SecretStore } from './secrets.ts';
 import { authUrl, GoogleError, type Google } from './google.ts';
+import { GoogleAdsError, type GoogleAds } from './googleads.ts';
 import { metaAuthUrl, MetaError, type Meta } from './meta.ts';
 import { xAuthUrl, pkcePair, createX, XError, type X } from './x.ts';
 import { linkedInAuthUrl, createLinkedIn, LinkedInError, type LinkedIn } from './linkedin.ts';
@@ -20,12 +21,13 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
   secrets: SecretStore;
   google: Google;
+  googleAds?: GoogleAds;
   meta: Meta;
   /** Ordix's own OAuth apps, used unless the agency brings its own. */
   googleApp?: { clientId: string; clientSecret: string };
@@ -136,8 +138,9 @@ export function createConnections(o: ConnectionsConfig) {
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
       : p === 'linkedin' ? liPages.map(x => ({ ...x, kind: 'linkedin_page' }))
       : p === 'google'
-      ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => []), o.google.gbpLocations(access).catch(() => [])]))
-          .flatMap((list, i) => list.map(x => ({ ...x, kind: ['search_console_site', 'ga4_property', 'gbp_location'][i] })))
+      ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => []), o.google.gbpLocations(access).catch(() => []),
+            o.googleAds && scopes.includes('https://www.googleapis.com/auth/adwords') ? o.googleAds.accounts(access).catch(() => []) : Promise.resolve([])]))
+          .flatMap((list, i) => list.map(x => ({ ...x, kind: ['search_console_site', 'ga4_property', 'gbp_location', 'google_ads_account'][i] })))
       : (await Promise.all([o.meta.adAccounts(access).catch(() => []), o.meta.pages(access).catch(() => [])]))
           .flatMap((list, i) => list.map(x => ({ ...x, kind: i === 0 ? 'meta_ad_account' : 'meta_page' })));
     // Store what came back, replace any earlier connection of the same login for this client (keeping its
@@ -471,6 +474,22 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Google Ads results for the last 30 days, with the search terms that triggered ads (Media buying, SEO paid). */
+  async function googleAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return googleAdsData(clientId); }
+  async function googleAdsData(clientId: string): Promise<Record<string, any>> {
+    const acct = selected(clientId, ['google_ads_account'])[0];
+    if (!acct || !o.googleAds) return { connected: false };
+    try {
+      return await cached(`gads|${clientId}|${acct.ext}`, async () => {
+        if (acct.status !== 'connected') throw new GoogleAdsError(409, 'Reconnect this Google account', true);
+        return { connected: true, account: acct.label, ...(await o.googleAds!.report(await accessToken(acct.conn), acct.ext)) };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, account: acct.label, error: (e as Error).message, reconnect: (e as GoogleAdsError).reconnect };
+      throw e;
+    }
+  }
+
   /** The Social tab: the selected Facebook Page's followers and recent posts. */
   async function social(m: Member, clientId: string) {
     allowed(m, clientId, 'social');
@@ -518,6 +537,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

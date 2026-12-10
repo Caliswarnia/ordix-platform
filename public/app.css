@@ -64,7 +64,7 @@ select.inline { min-height: 32px; padding: 4px 8px; width: auto; font-size: 13px
 .nav { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 9px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; color: var(--ink); text-decoration: none; }
 .nav:hover { background: var(--surface-2); }
 .nav[aria-current="page"] { background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
-.main { padding: 24px max(24px, env(safe-area-inset-right, 0px)) 64px max(24px, env(safe-area-inset-left, 0px)); display: grid; gap: 20px; align-content: start; min-width: 0; }
+.main { padding: 24px max(24px, env(safe-area-inset-right, 0px)) 64px max(24px, env(safe-area-inset-left, 0px)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-content: start; min-width: 0; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .rail { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; }
@@ -264,6 +264,6 @@ details.cluster table { margin-top: 8px; }
 .lib-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
 
 /* Client tabs (and the Organic | Paid sub-tabs) stay pinned under the top bar while the page scrolls */
-.tabs-pin { position: sticky; top: var(--topbar-h, 60px); z-index: 15; background: var(--bg, var(--surface)); margin: 0 -2px; padding: 0 2px; }
+.tabs-pin { position: sticky; top: var(--topbar-h, 60px); z-index: 15; min-width: 0; background: var(--bg, var(--surface)); margin: 0 -2px; padding: 0 2px; }
 .tabs-pin .tabs { background: inherit; }
 .tabs-pin .subtabs { margin-top: 8px; margin-bottom: 8px; }

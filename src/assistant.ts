@@ -38,14 +38,14 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     strict: true, input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false } },
   clientTool('connected_accounts', 'A client’s connected Google and Meta accounts, their status and which properties feed the dashboards.'),
   clientTool('seo_report', 'Search Console clicks and impressions by week, top queries and pages, and Google Analytics totals for a client.'),
-  clientTool('paid_media', 'Meta ad spend and results for the last 28 days, plus campaigns built in ' + BRAND + ' with their status and budgets.'),
+  clientTool('paid_media', 'Meta ad spend and results for the last 28 days, Google Ads results and search terms for the last 30 days, plus campaigns built in ' + BRAND + ' (Meta and Google) with their status and budgets.'),
   clientTool('media_buying', 'Spend guardrails, pacing against the caps, the AI media buyer’s open proposals and the paid keyword analysis (estimated clicks and cost) for a client.'),
   { name: 'propose_media_change', strict: true,
     description: 'Queue a paid media proposal for a person to apply in the Media buying tab. Nothing changes on the ad platform until they do. Use campaign ids from paid_media or media_buying.',
     input_schema: { type: 'object', additionalProperties: false, required: ['client_id', 'kind', 'campaign_id', 'budget', 'keywords', 'title', 'rationale', 'impact'], properties: {
-      client_id: id, kind: { type: 'string', enum: ['pause', 'resume', 'budget', 'keywords', 'note'] },
-      campaign_id: { type: 'string', description: 'For pause, resume and budget; empty otherwise' }, budget: { type: 'number', description: 'New daily budget for budget; 0 otherwise' },
-      keywords: { type: 'array', items: { type: 'string' }, description: 'For keywords: 1 to 50; empty otherwise' },
+      client_id: id, kind: { type: 'string', enum: ['pause', 'resume', 'budget', 'keywords', 'negatives', 'note'] },
+      campaign_id: { type: 'string', description: 'For pause, resume, budget and negatives; empty otherwise' }, budget: { type: 'number', description: 'New daily budget for budget; 0 otherwise' },
+      keywords: { type: 'array', items: { type: 'string' }, description: 'For keywords (to buy) or negatives (Google search terms to block): 1 to 50; empty otherwise' },
       title: { type: 'string' }, rationale: { type: 'string' }, impact: { type: 'string' } } } },
   clientTool('social', 'The client’s Facebook Page followers and recent post engagement, plus posts drafted, scheduled or published from ' + BRAND + '.'),
   clientTool('site_health', 'The client’s site health score and trend, the latest audit, and the fix queue.'),
@@ -93,7 +93,7 @@ export function createAssistant(o: { db: DbConfig; secrets: SecretStore; connect
         return o.connections.list(m, c);
       }
       case 'seo_report': return o.connections.seo(m, c);
-      case 'paid_media': return { results: await o.connections.ads(m, c), builder: o.paid.overview(m, c) };
+      case 'paid_media': return { results: await o.connections.ads(m, c), google: await o.connections.googleAdsReport(m, c), builder: o.paid.overview(m, c) };
       case 'media_buying': return o.media.overview(m, c);
       case 'propose_media_change': { const p = o.media.propose(m, c, input as unknown as Proposal, 'assistant'); return { queued: true, id: p.id, note: 'A person applies it in the client’s Media buying tab.' }; }
       case 'social': return { page: await o.connections.social(m, c), posts: o.social.overview(m, c) };

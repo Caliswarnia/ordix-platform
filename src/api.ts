@@ -31,6 +31,8 @@
 //   POST /api/clients/:id/guardrails      { dailyCap, monthlyCap, maxIncreasePct, alertPct }   ads: approve (or owner)
 //   POST /api/clients/:id/media-agent     run the AI media buyer (proposals only; 10 a day)   ads: edit
 //   POST /api/proposals/:id/apply|dismiss apply through the paid media builder, or dismiss   ads: edit
+//   GET  /api/clients/:id/google-ads      Google Ads results and search terms, last 30 days   ads: view
+//   POST /api/paid/:id/negatives          { keywords } Google: add negative keywords        ads: edit
 //   POST /api/agency/live-actions         { mode: immediate | approve_first }            owner
 //   GET  /api/assistant                   whether the assistant has a key; whether you're the owner
 //   POST /api/assistant/key               { key } the agency's Anthropic API key           owner
@@ -431,6 +433,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'launch' || parts[3] === 'resume') return o.paid.live(m, id, parts[3]);
       if (parts[3] === 'budget') return o.paid.live(m, id, 'budget', Number(b.dailyBudget));
       if (parts[3] === 'pause') return { campaign: await o.paid.pause(m, id) };
+      if (parts[3] === 'negatives') return { campaign: await o.paid.addNegatives(m, id, b.keywords) };
       if (parts[3] === 'approve' || parts[3] === 'reject') return { campaign: await o.paid.decide(m, id, parts[3] === 'approve') };
       throw new AuthError(404, 'Not found');
     }
@@ -545,6 +548,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.social.upload(m, clientId, typeof b.data === 'string' ? b.data : '', str(b, 'name'));
       }
       if (method === 'GET' && parts[3] === 'media-buying' && parts.length === 4) return o.media.overview(m, clientId);
+      if (method === 'GET' && parts[3] === 'google-ads' && parts.length === 4) return o.connections.googleAdsReport(m, clientId);
       if (method === 'POST' && parts[3] === 'guardrails' && parts.length === 4) return { guardrails: o.media.setGuardrails(m, clientId, await body(req)) };
       if (method === 'POST' && parts[3] === 'media-agent' && parts.length === 4) return o.media.runAgent(m, clientId);
       if (method === 'POST' && parts[3] === 'paid' && parts.length === 4) {

@@ -11,6 +11,7 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/webmasters.readonly',
   'https://www.googleapis.com/auth/analytics.readonly',
   'https://www.googleapis.com/auth/business.manage',
+  'https://www.googleapis.com/auth/adwords',            // Google Ads (060): campaigns built and run from the Media buying tab
 ];
 const GBP = 'https://mybusiness.googleapis.com/v4';
 

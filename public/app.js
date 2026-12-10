@@ -1202,7 +1202,7 @@
   }
 
   // Connected accounts tab
-  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
+  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
   function connect(provider) {
     api('POST', '/api/clients/' + route.client + '/connections/' + provider, {}).then(function (r) {
       if (r.status !== 200) return toast(r.data.error);
@@ -1373,7 +1373,7 @@
   }
   /** Media buying: spend guardrails and pacing, the AI media buyer's proposals, and the paid keyword analysis. */
   var MP_STATUS = { proposed: ['Proposed', 'p-info'], applied: ['Applied', 'p-good'], waiting_approval: ['Sent for approval', 'p-warn'], dismissed: ['Dismissed', ''], expired: ['Expired', ''], failed: ['Failed', 'p-bad'] };
-  var MP_KIND = { pause: 'Pause', resume: 'Resume', budget: 'Budget', keywords: 'Keywords', note: 'Note' };
+  var MP_KIND = { pause: 'Pause', resume: 'Resume', budget: 'Budget', keywords: 'Keywords', negatives: 'Block searches', note: 'Note' };
   function loadMedia() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/media-buying').then(function (r) {
@@ -1387,6 +1387,7 @@
         '<div class="tiles">' +
         '<div class="card tile"><span class="k">Running daily budgets</span><span class="v">' + two(p.dailyBudgets) + '</span><span class="small muted">' + (g && g.dailyCap ? 'Daily cap ' + two(g.dailyCap) + ' ' + use(p.dailyCapUse) : 'No daily cap') + '</span></div>' +
         '<div class="card tile"><span class="k">Monthly run rate</span><span class="v">' + two(p.monthlyRunRate) + '</span><span class="small muted">' + (g && g.monthlyCap ? 'Monthly cap ' + two(g.monthlyCap) + ' ' + use(p.monthlyCapUse) : 'No monthly cap') + '</span></div>' +
+        '<div class="card tile"><span class="k">Google Ads spend, last 30 days</span><span class="v">' + (p.googleSpend30 == null ? '—' : two(p.googleSpend30)) + '</span><span class="small muted">' + (p.googleSpend30 == null ? 'Connect a Google Ads account to see spend' : 'Actual spend from Google Ads') + '</span></div>' +
         '<div class="card tile"><span class="k">Meta spend, last 28 days</span><span class="v">' + (p.spend28 == null ? '—' : two(p.spend28)) + '</span><span class="small muted">' + (p.spend28 == null ? 'Connect a Meta ad account to see spend' : (g && g.monthlyCap ? use(p.spend28CapUse) : 'Actual spend from Meta')) + '</span></div></div>';
 
       // Guardrails
@@ -1412,13 +1413,18 @@
       if (!d.proposals.length) html += '<div class="empty"><b>No proposals yet</b><span>Run a review to get the media buyer’s suggestions.</span></div>';
       else html += '<div class="tw"><table><thead><tr><th>Proposal</th><th>Why</th><th>Status</th><th></th></tr></thead><tbody>' + d.proposals.map(function (x) {
         var s = MP_STATUS[x.status] || [x.status, ''];
-        var detail = x.kind === 'budget' ? two(x.currentBudget) + ' → ' + two(x.budget) + ' a day' : x.kind === 'keywords' ? x.keywords.map(esc).join(', ') : x.campaign ? esc(x.campaign) : '';
+        var detail = x.kind === 'budget' ? two(x.currentBudget) + ' → ' + two(x.budget) + ' a day' : x.kind === 'keywords' ? x.keywords.map(esc).join(', ') : x.kind === 'negatives' ? esc(x.campaign) + ': ' + x.keywords.map(esc).join(', ') : x.campaign ? esc(x.campaign) : '';
         var acts = d.edit && (x.status === 'proposed' || x.status === 'failed') ? (x.kind !== 'note' ? '<button class="btn btn-s btn-p" data-mp="apply" data-id="' + x.id + '">Apply</button>' : '') + '<button class="btn btn-s" data-mp="dismiss" data-id="' + x.id + '">Dismiss</button>' : '';
         return '<tr><td><span class="pill">' + MP_KIND[x.kind] + '</span> <b>' + esc(x.title) + '</b><div class="small muted">' + detail + '</div><div class="small muted">' + (x.source === 'assistant' ? 'From Ask' : 'From the media buyer') + ' · ' + esc(x.createdBy) + '</div></td>' +
           '<td class="small">' + esc(x.rationale) + (x.impact ? '<div class="muted">Expected: ' + esc(x.impact) + '</div>' : '') + '</td>' +
           '<td><span class="pill ' + s[1] + '">' + s[0] + '</span>' + (x.error ? '<div class="small err">' + esc(x.error) + '</div>' : '') + (x.decidedBy && x.status !== 'expired' ? '<div class="small muted">' + esc(x.decidedBy) + '</div>' : '') + '</td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div>';
       html += '</div>';
+
+      // Google results with search terms (Block adds a negative keyword to the Ordix campaign that showed the ad)
+      var mine = {};
+      d.campaigns.forEach(function (c) { if (c.channel === 'google' && c.extCampaign && (c.status === 'active' || c.status === 'paused') && d.edit) mine[c.extCampaign] = c; });
+      html += googleResults(d.google ? Object.assign({ connected: true, currency: p.currency }, d.google) : null, mine);
 
       // Paid keyword analysis
       var k = d.keywords, verdict = { 'paid opportunity': 'p-good', 'support organic': 'p-info', 'ranks organically': '', 'no data': '' };
@@ -1445,6 +1451,10 @@
           loadMedia();
         });
       });
+      $('panel').querySelectorAll('[data-block]').forEach(function (b) { b.addEventListener('click', function () {
+        b.disabled = true;
+        api('POST', '/api/paid/' + b.dataset.block + '/negatives', { keywords: [b.dataset.term] }).then(function (x) { toast(x.status === 200 ? 'Blocked “' + b.dataset.term + '”' : x.data.error); loadMedia(); loadPaid(); });
+      }); });
       $('panel').querySelectorAll('[data-mp]').forEach(function (b) { b.addEventListener('click', function () {
         b.disabled = true;
         api('POST', '/api/proposals/' + b.dataset.id + '/' + b.dataset.mp, {}).then(function (x) {
@@ -1831,10 +1841,27 @@
 
   // Paid search (Google Ads): campaign tools need a Google Ads developer token, which Google grants on application.
   function loadGoogleAds() {
-    if (!$('panel')) return;
-    $('panel').innerHTML = '<div class="card"><div class="empty"><b>Google Ads campaigns</b>' +
-      '<span>Building and launching Google Ads campaigns needs a Google Ads API developer token for ' + BRAND + '. Google approves it on application (Basic access); until then it only works on test accounts.</span>' +
-      '<span class="muted small">Meta campaigns already work: open Social, then Paid social.</span></div></div>';
+    var clientId = route.client;
+    api('GET', '/api/clients/' + clientId + '/google-ads').then(function (r) {
+      if (!$('panel') || route.client !== clientId) return;
+      $('panel').innerHTML = googleResults(r.status === 200 ? r.data : { connected: true, error: (r.data || {}).error }, null) +
+        '<p class="muted small">Build and run Google Search campaigns, and block wasted searches, in the Media buying tab.</p>';
+    });
+  }
+  // Google Ads results card with the search terms; `block` (our campaigns by Google resource name) adds Block buttons.
+  function googleResults(g, block) {
+    if (!g || !g.connected) return '<div class="card"><div class="empty"><b>Google Ads results</b><span>Choose this client’s Google Ads account in Connected accounts to see spend, clicks and the searches that triggered ads. Reconnect Google if no Google Ads account is listed.</span></div></div>';
+    if (g.error) return '<div class="card"><div class="empty"><b>' + esc(g.error) + '</b></div></div>';
+    var cur = g.currency || 'USD', t = g.totals;
+    var html = '<div class="card"><div class="card-h"><h3>Google Ads, last 30 days</h3><span class="small muted">' + esc(g.account || '') + '</span></div><div class="card-b"><p>' +
+      money(t.cost, cur) + ' spent · ' + num(t.clicks) + ' clicks · ' + num(Math.round(t.conversions)) + ' conversions' + (t.conversions ? ' · ' + money(t.cost / t.conversions, cur) + ' per conversion' : '') + '</p></div>';
+    if (g.searchTerms && g.searchTerms.length) html += '<div class="tw"><table><thead><tr><th>Search people typed</th><th>Campaign</th><th>Cost</th><th>Clicks</th><th>Conversions</th><th></th></tr></thead><tbody>' +
+      g.searchTerms.map(function (x) {
+        var own = block && block[x.campaign];
+        return '<tr><td>' + esc(x.term) + '</td><td class="small">' + esc(x.campaignName) + '</td><td>' + money(x.cost, cur) + '</td><td>' + num(x.clicks) + '</td><td>' + num(Math.round(x.conversions)) + '</td><td>' +
+          (own && own.negatives.indexOf(x.term.toLowerCase()) < 0 ? '<button class="btn btn-s" data-block="' + own.id + '" data-term="' + esc(x.term) + '">Block</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return html + '</div>';
   }
 
   // Paid social: the step-by-step campaign builder and the campaign list with live actions.
@@ -1851,12 +1878,13 @@
       if (!$('paid') || route.client !== clientId) return;
       var d = r.data || {};
       if (r.status !== 200) { $('paid').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
-      if (wiz && wiz.clientId === clientId) return renderWizard(d);
+      if (wiz && wiz.clientId === clientId) return wiz.google ? renderGoogleForm(d) : renderWizard(d);
       var html = '<div class="card"><div class="card-h"><h3>Campaigns</h3><div class="row">' +
         (d.owner ? '<label class="small muted" for="pm-mode">Live actions</label><select id="pm-mode" class="inline"><option value="immediate"' + (d.mode === 'immediate' ? ' selected' : '') + '>Run at once</option><option value="approve_first"' + (d.mode === 'approve_first' ? ' selected' : '') + '>Approve first</option></select>'
           : '<span class="small muted">' + (d.mode === 'approve_first' ? 'Launches and budget changes need approval' : 'Launches run at once') + '</span>') +
-        (d.edit ? '<button class="btn btn-s btn-p" id="pm-new">New campaign</button>' : '') + '</div></div>';
-      if (!d.adAccount) html += '<div class="card-b"><p class="muted small">Choose this client’s Meta ad account in Connected accounts before launching. You can still build drafts.</p></div>';
+        (d.edit ? '<button class="btn btn-s btn-p" id="pm-new-g">New Google Search campaign</button><button class="btn btn-s btn-p" id="pm-new">New Meta campaign</button>' : '') + '</div></div>';
+      if (!d.adAccount || !d.googleAccount) html += '<div class="card-b"><p class="muted small">' + (!d.googleAccount ? 'Choose this client’s Google Ads account in Connected accounts (reconnect Google if it isn’t listed) before launching Google campaigns. ' : '') +
+        (!d.adAccount ? 'Choose this client’s Meta ad account in Connected accounts before launching Meta campaigns. ' : '') + 'You can still build drafts.</p></div>';
       if (!d.campaigns.length) html += '<div class="empty"><b>No campaigns yet</b><span>Build one step by step: goal, audience, budget, ad, then launch.</span></div>';
       else html += '<div class="tw"><table><thead><tr><th>Campaign</th><th>Status</th><th>Daily budget</th><th></th></tr></thead><tbody>' + d.campaigns.map(function (c) {
         var s = STATUS[c.status] || [c.status, ''], acts = '';
@@ -1864,9 +1892,12 @@
         if (d.edit && c.status === 'active') acts += '<button class="btn btn-s" data-pm="pause" data-id="' + c.id + '">Pause</button>';
         if (d.edit && c.status === 'paused') acts += '<button class="btn btn-s btn-p" data-pm="resume" data-id="' + c.id + '">Resume</button>';
         if (d.edit && (c.status === 'active' || c.status === 'paused')) acts += '<button class="btn btn-s" data-pm-budget="' + c.id + '" data-cur="' + esc(c.daily_budget) + '">Budget</button>';
+        if (d.edit && c.channel === 'google' && (c.status === 'active' || c.status === 'paused')) acts += '<button class="btn btn-s" data-pm-neg="' + c.id + '">Block searches</button>';
         if (d.approve && c.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-pm="approve" data-id="' + c.id + '">Approve</button><button class="btn btn-s" data-pm="reject" data-id="' + c.id + '">Reject</button>';
         var wait = c.pending ? ' (' + (c.pending.action === 'budget' ? 'budget to ' + c.pending.budget : c.pending.action) + ')' : '';
-        return '<tr><td><b>' + esc(c.name) + '</b><div class="small muted">' + esc((d.objectives.find(function (o) { return o.key === c.objective; }) || {}).label || c.objective) +
+        if (c.channel === 'google') return '<tr><td><span class="pill">Google</span> <b>' + esc(c.name) + '</b><div class="small muted">Search · ' + c.keywords.length + ' keywords · ' + c.negatives.length + ' blocked searches</div>' + (c.error ? '<div class="small err">' + esc(c.error) + '</div>' : '') + '</td>' +
+          '<td><span class="pill ' + s[1] + '">' + esc(s[0] + wait) + '</span></td><td>' + esc(Number(c.daily_budget).toFixed(2)) + '</td><td><div class="row">' + acts + '</div></td></tr>';
+        return '<tr><td><span class="pill">Meta</span> <b>' + esc(c.name) + '</b><div class="small muted">' + esc((d.objectives.find(function (o) { return o.key === c.objective; }) || {}).label || c.objective) +
           (c.special_category !== 'none' ? ' · ' + esc(c.special_category) + ' ad' : '') + '</div>' + (c.error ? '<div class="small err">' + esc(c.error) + '</div>' : '') + '</td>' +
           '<td><span class="pill ' + s[1] + '">' + esc(s[0] + wait) + '</span></td><td>' + esc(Number(c.daily_budget).toFixed(2)) + '</td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div>';
@@ -1879,8 +1910,23 @@
           start_date: '', end_date: '', page_id: d.pages.length === 1 ? d.pages[0].id : '', headline: '', primary_text: '', link_url: 'https://' + ((clients.find(function (x) { return x.id === clientId; }) || {}).domain || ''), image_url: '', call_to_action: 'LEARN_MORE' } };
         renderWizard(d);
       });
+      if ($('pm-new-g')) $('pm-new-g').addEventListener('click', function () {
+        wiz = { clientId: clientId, google: true, c: { channel: 'google', name: '', countries: 'US', daily_budget: 10, max_cpc: '', match_type: 'phrase', keywords: '', negatives: '', headlines: '', descriptions: '',
+          link_url: 'https://' + ((clients.find(function (x) { return x.id === clientId; }) || {}).domain || '') } };
+        renderGoogleForm(d);
+      });
+      $('paid').querySelectorAll('[data-pm-neg]').forEach(function (b) { b.addEventListener('click', function () {
+        var v = prompt('Searches to block on this campaign (comma or one per line). Ads stop showing for searches that contain them.');
+        if (!v) return;
+        api('POST', '/api/paid/' + b.dataset.pmNeg + '/negatives', { keywords: v }).then(function (x) { toast(x.status === 200 ? 'Searches blocked' : x.data.error); loadPaid(); });
+      }); });
       $('paid').querySelectorAll('[data-pm-edit]').forEach(function (b) { b.addEventListener('click', function () {
         var c = d.campaigns.find(function (x) { return x.id === b.dataset.pmEdit; });
+        if (c.channel === 'google') {
+          wiz = { clientId: clientId, google: true, c: { id: c.id, channel: 'google', name: c.name, countries: c.countries.join(', '), daily_budget: c.daily_budget, max_cpc: c.max_cpc == null ? '' : c.max_cpc,
+            match_type: c.match_type, keywords: c.keywords.join('\n'), negatives: c.negatives.join('\n'), headlines: c.headlines.join('\n'), descriptions: c.descriptions.join('\n'), link_url: c.link_url } };
+          return renderGoogleForm(d);
+        }
         wiz = { clientId: clientId, step: 0, c: Object.assign({}, c, { countries: c.countries.join(', '), start_date: c.start_date || '', end_date: c.end_date || '' }) };
         renderWizard(d);
       }); });
@@ -1969,6 +2015,57 @@
         if (!x) return;
         api('POST', '/api/paid/' + x.id + '/launch', {}).then(function (r) {
           if (r.status !== 200) { $('w-err').textContent = r.data.error; return; }
+          toast(r.data.waiting ? 'Sent for approval' : 'Campaign is running'); wiz = null; loadPaid();
+        });
+      });
+    });
+  }
+
+  /** Google Search campaign: one form (keywords, ad text with Google's limits, budget), save as draft or launch. */
+  function renderGoogleForm(d) {
+    var c = wiz.c;
+    var f = function (id, label, html, hint) { return '<div class="field"><label for="g-' + id + '">' + esc(label) + '</label>' + html + (hint != null ? '<span class="small muted" id="g-' + id + '-hint">' + esc(hint) + '</span>' : '') + '</div>'; };
+    var inp = function (id, type, extra) { return '<input id="g-' + id + '" type="' + (type || 'text') + '" value="' + esc(c[id]) + '"' + (extra || '') + '>'; };
+    var ta = function (id, rows) { return '<textarea id="g-' + id + '" rows="' + rows + '">' + esc(c[id]) + '</textarea>'; };
+    var mt = [['broad', 'Broad: related searches too'], ['phrase', 'Phrase: searches that include the meaning'], ['exact', 'Exact: the same meaning only']];
+    $('paid').innerHTML = '<div class="card"><div class="card-h"><h3>' + (c.id ? 'Edit Google Search campaign' : 'New Google Search campaign') + '</h3><button class="btn btn-s" id="g-cancel">Close</button></div>' +
+      '<form id="gf" class="card-b" novalidate><div class="form-grid">' +
+      f('name', 'Campaign name', inp('name', 'text', ' maxlength="120"')) + f('link_url', 'Landing page', inp('link_url', 'url')) +
+      f('countries', 'Countries', inp('countries'), 'Two-letter codes separated by commas, e.g. US, CA, GB') +
+      f('daily_budget', 'Daily budget (account currency)', inp('daily_budget', 'number', ' min="1" step="1"')) +
+      f('max_cpc', 'Most to pay per click (optional)', inp('max_cpc', 'number', ' min="0.01" step="0.01"'), 'Google sets bids to get the most clicks; this caps each bid.') +
+      f('match_type', 'Keyword match', '<select id="g-match_type">' + mt.map(function (o) { return '<option value="' + o[0] + '"' + (c.match_type === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') +
+      '<div class="full">' + f('keywords', 'Keywords', ta('keywords', 4), 'One per line or separated by commas. Use the Paid keyword analysis in Media buying to pick them.') + '</div>' +
+      '<div class="full">' + f('negatives', 'Searches to block (negative keywords)', ta('negatives', 2), 'Ads won’t show for searches containing these, e.g. free, jobs, DIY.') + '</div>' +
+      '<div class="full">' + f('headlines', 'Headlines (3 to 15, one per line, up to 30 characters each)', ta('headlines', 5), '') + '</div>' +
+      '<div class="full">' + f('descriptions', 'Descriptions (2 to 4, one per line, up to 90 characters each)', ta('descriptions', 3), '') + '</div>' +
+      '</div><p class="muted small">Ads show on Google Search in English for the countries above. The campaign is created paused, built, then switched on. Google Ads account: ' + esc(d.googleAccount ? d.googleAccount.label : 'none chosen yet') + '.</p>' +
+      '<p class="err" id="g-err"></p><div class="row"><button type="button" class="btn" id="g-save">Save draft</button><button class="btn btn-p" type="submit">Launch</button></div></form></div>';
+    function count(id, max) {
+      var lines = $('g-' + id).value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+      var over = lines.filter(function (x) { return x.length > max; }).length;
+      $('g-' + id + '-hint').textContent = lines.length + ' written' + (over ? ', ' + over + ' over ' + max + ' characters' : '');
+      $('g-' + id + '-hint').className = 'small ' + (over ? 'err' : 'muted');
+    }
+    ['headlines', 'descriptions'].forEach(function (id) { var max = id === 'headlines' ? 30 : 90; count(id, max); $('g-' + id).addEventListener('input', function () { count(id, max); }); });
+    function collect() { Object.keys(c).forEach(function (k) { var el = $('g-' + k); if (el) c[k] = el.value; }); }
+    function save() {
+      collect();
+      return api('POST', '/api/clients/' + wiz.clientId + '/paid', Object.assign({}, c)).then(function (r) {
+        if (r.status !== 200) { $('g-err').textContent = r.data.error; return null; }
+        c.id = r.data.id; return r.data;
+      });
+    }
+    $('g-name').focus();
+    $('g-cancel').addEventListener('click', function () { wiz = null; loadPaid(); });
+    $('g-save').addEventListener('click', function () { save().then(function (x) { if (x) { toast('Draft saved'); wiz = null; loadPaid(); } }); });
+    $('gf').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!confirm('Launch this campaign on Google Ads? It starts spending its daily budget.')) return;
+      save().then(function (x) {
+        if (!x) return;
+        api('POST', '/api/paid/' + x.id + '/launch', {}).then(function (r) {
+          if (r.status !== 200) { $('g-err').textContent = r.data.error; return; }
           toast(r.data.waiting ? 'Sent for approval' : 'Campaign is running'); wiz = null; loadPaid();
         });
       });

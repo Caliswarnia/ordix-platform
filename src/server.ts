@@ -20,6 +20,7 @@ import { createMeta, type Meta } from './meta.ts';
 import { createX, type X } from './x.ts';
 import { createLinkedIn, type LinkedIn } from './linkedin.ts';
 import { createPaidMedia } from './paidmedia.ts';
+import { createGoogleAds, type GoogleAds } from './googleads.ts';
 import { createMediaBuying } from './mediabuying.ts';
 import { createSocial } from './social.ts';
 import { createSiteHealth } from './sitehealth.ts';
@@ -82,7 +83,7 @@ const SECURITY_HEADERS = {
 export interface AppOptions {
   db: DbConfig; secrets: SecretStore; secureCookies?: boolean;
   publicUrl?: string;                                     // e.g. https://app.ordixit.com
-  google?: Google; meta?: Meta;                           // injected in tests
+  google?: Google; meta?: Meta; googleAds?: GoogleAds;    // injected in tests
   googleApp?: { clientId: string; clientSecret: string }; // Ordix's own Google OAuth app
   metaApp?: { clientId: string; clientSecret: string };   // Ordix's own Meta app
   xApp?: { clientId: string; clientSecret: string };      // Ordix's own X app (OAuth 2.0 client id and secret)
@@ -125,7 +126,8 @@ export function createAppServer(o: AppOptions): Server {
   const metaApi = o.meta ?? createMeta();
   const xApi = o.x ?? createX();
   const googleApi = o.google ?? createGoogle();
-  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, meta: metaApi,
+  const googleAdsApi = o.googleAds ?? createGoogleAds();
+  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, meta: metaApi,
     googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi, linkedInApp: o.linkedInApp, linkedIn: o.linkedIn,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
@@ -136,7 +138,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl, autoAnalyze: o.autoAnalyze });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
-  const paid = createPaidMedia({ db: o.db, connections, meta: metaApi });
+  const paid = createPaidMedia({ db: o.db, connections, meta: metaApi, googleAds: googleAdsApi });
   const media = createMediaBuying({ db: o.db, secrets: o.secrets, connections, paid, fetchFn: o.assistantFetch });
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
