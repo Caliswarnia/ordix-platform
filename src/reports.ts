@@ -6,18 +6,20 @@ import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { Mailer } from './mail.ts';
 import type { Connections } from './connections.ts';
 import { shareOfVoice } from './keywords.ts';
+import { crossChannel, type ChannelInput } from './mediabuying.ts';
 import { Pdf, PAGE, wrap, textWidth } from './pdf.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export const SECTIONS = ['search', 'keywords', 'ai', 'local', 'site', 'backlinks', 'ads', 'social', 'alerts'] as const;
 export const SECTION_NAMES: Record<string, string> = { search: 'Search traffic', keywords: 'Keyword rankings', ai: 'AI search visibility', local: 'Local map rankings',
-  site: 'Site health', backlinks: 'Backlinks', ads: 'Paid ads (Meta)', social: 'Social posts', alerts: 'Notable changes' };
+  site: 'Site health', backlinks: 'Backlinks', ads: 'Paid ads', social: 'Social posts', alerts: 'Notable changes' };
 const fmt = (x: unknown, d = 0) => { const v = Number(x); return x === null || x === undefined || !Number.isFinite(v) ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d }); };
 const change = (cur: number | null | undefined, prev: number | null | undefined, lowerBetter = false) => {
   if (cur == null || prev == null || !Number.isFinite(Number(cur)) || !Number.isFinite(Number(prev))) return '';
   const d = Math.round((Number(cur) - Number(prev)) * 10) / 10; if (!d) return 'no change';
   return `${(lowerBetter ? d < 0 : d > 0) ? '▲' : '▼'} ${d > 0 ? '+' : ''}${fmt(d, Number.isInteger(d) ? 0 : 1)}`;
 };
+const PAID_CHANNELS = [{ key: 'google', name: 'Google Ads' }, { key: 'microsoft', name: 'Microsoft Advertising' }, { key: 'tiktok', name: 'TikTok' }, { key: 'linkedin', name: 'LinkedIn' }] as const;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const longDate = (s: string) => new Date(`${s}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
@@ -123,7 +125,14 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
     const out: Record<string, any> = {};
     const has = (s: string) => sections.includes(s);
     if (has('search')) { try { out.search = await o.connections.seoData(clientId); } catch (e) { out.search = { error: (e as Error).message }; } }
-    if (has('ads')) { try { out.ads = await o.connections.adsData(clientId); } catch (e) { out.ads = { error: (e as Error).message }; } }
+    if (has('ads')) {
+      try { out.ads = await o.connections.adsData(clientId); } catch (e) { out.ads = { error: (e as Error).message }; }
+      // The other ad channels (30 days each), side by side with Meta in the report.
+      const c = o.connections as any;
+      out.paid = {};
+      for (const [ch, fn] of [['google', 'googleAdsData'], ['microsoft', 'microsoftAdsData'], ['tiktok', 'tiktokAdsData'], ['linkedin', 'linkedInAdsData']] as const)
+        if (typeof c[fn] === 'function') { try { out.paid[ch] = await c[fn](clientId); } catch (e) { out.paid[ch] = { connected: true, error: (e as Error).message }; } }
+    }
     if (has('keywords')) out.keywords = q(`SELECT coalesce(json_agg(x), '[]') FROM (
         SELECT t.keyword, t.location, t.volume, e.position AS now, s.position AS before, e.rivals, e.ai_overview AS "aiOverview", e.ai_cited AS "aiCited", e.ai_mode_cited AS "aiModeCited", e.checked_on IS NOT NULL AS checked
         FROM tracked_keywords t
@@ -227,13 +236,41 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         doc.kpis([...(sm ? [{ label: 'Linking websites', value: fmt(sm.referringDomains) }, { label: 'Backlinks', value: fmt(sm.backlinks) }, { label: 'Authority (0–1000)', value: fmt(sm.authority) }] : []),
           { label: 'New linking sites', value: fmt(x.gained), sub: x.lost ? `${fmt(x.lost)} lost` : '' }, ...(x.won ? [{ label: 'Links won by outreach', value: fmt(x.won) }] : [])]);
       } else if (s === 'ads') {
-        if (!x?.connected) { none(x?.error ? `Meta ads couldn’t be read: ${x.error}` : 'A Meta ad account isn’t connected for this client.'); continue; }
-        if (x.error) { none(`Meta ads couldn’t be read: ${x.error}`); continue; }
-        const t = x.totals ?? {}, cur = x.currency ? ` ${x.currency}` : '';
-        doc.para(`Meta (Facebook and Instagram) ads, the last 28 days (through ${x.through}).`, { size: 9, color: '#666666' });
-        doc.kpis([{ label: 'Ad spend', value: `${fmt(t.spend, 2)}${cur}`, sub: change(t.spend, t.spendPrev) }, { label: 'Clicks', value: fmt(t.clicks) }, { label: 'Leads', value: fmt(t.leads) },
-          ...(t.roas ? [{ label: 'Return on ad spend', value: `${fmt(t.roas, 2)}x` }] : [])]);
-        doc.table(['Campaign', 'Spend', 'Clicks', 'Leads'], (x.campaigns ?? []).map((c: any) => [c.name, fmt(c.spend, 2), fmt(c.clicks), fmt(c.leads)]));
+        const paid: Record<string, any> = d.paid ?? {};
+        const others = PAID_CHANNELS.filter(c => paid[c.key]?.connected);
+        if (!x?.connected && !others.length) { none(x?.error ? `Meta ads couldn’t be read: ${x.error}` : 'No ad account is connected for this client.'); continue; }
+        // Every channel side by side first, when there's more than one.
+        const inputs: ChannelInput[] = [];
+        if (x?.connected) inputs.push({ channel: 'meta', name: 'Meta', account: x.account ?? null, error: x.error ?? null, days: 28, spend: x.totals?.spend ?? 0, clicks: x.totals?.clicks ?? 0,
+          impressions: x.totals?.impressions ?? 0, conversions: (x.totals?.leads ?? 0) + (x.totals?.purchases ?? 0), runningDaily: 0 });
+        for (const c of others) inputs.push({ channel: c.key, name: c.name, account: paid[c.key].account ?? null, error: paid[c.key].error ?? null, days: 30, spend: paid[c.key].totals?.cost ?? 0,
+          clicks: paid[c.key].totals?.clicks ?? 0, impressions: paid[c.key].totals?.impressions ?? 0, conversions: paid[c.key].totals?.conversions ?? 0, runningDaily: 0 });
+        if (inputs.length > 1) {
+          const cc = crossChannel(inputs);
+          doc.para('All ad channels side by side. Meta counts leads and purchases over 28 days; the others count their own conversions over 30 days.', { size: 9, color: '#666666' });
+          doc.table(['Channel', 'Spend', 'Per day', 'Clicks', 'Cost/click', 'Conversions', 'Cost/conv.'], cc.rows.map(r => r.error ? [r.name, 'couldn’t be read', '', '', '', '', '']
+            : [r.name + (cc.best === r.channel ? ' (cheapest)' : ''), fmt(r.spend, 2), fmt(r.perDay, 2), fmt(r.clicks), r.cpc == null ? '—' : fmt(r.cpc, 2), fmt(r.conversions, 1), r.cpa == null ? '—' : fmt(r.cpa, 2)]),
+            [CW * 0.25, CW * 0.13, CW * 0.11, CW * 0.11, CW * 0.12, CW * 0.14, CW * 0.14]);
+        }
+        if (x?.connected) {
+          if (x.error) none(`Meta ads couldn’t be read: ${x.error}`);
+          else {
+            const t = x.totals ?? {}, cur = x.currency ? ` ${x.currency}` : '';
+            doc.para(`Meta (Facebook and Instagram) ads, the last 28 days (through ${x.through}).`, { size: 9, color: '#666666' });
+            doc.kpis([{ label: 'Ad spend', value: `${fmt(t.spend, 2)}${cur}`, sub: change(t.spend, t.spendPrev) }, { label: 'Clicks', value: fmt(t.clicks) }, { label: 'Leads', value: fmt(t.leads) },
+              ...(t.roas ? [{ label: 'Return on ad spend', value: `${fmt(t.roas, 2)}x` }] : [])]);
+            doc.table(['Campaign', 'Spend', 'Clicks', 'Leads'], (x.campaigns ?? []).map((c: any) => [c.name, fmt(c.spend, 2), fmt(c.clicks), fmt(c.leads)]));
+          }
+        }
+        for (const c of others) {
+          const d = paid[c.key];
+          if (d.error) { none(`${c.name} couldn’t be read: ${d.error}`); continue; }
+          const t = d.totals ?? {}, cur = d.currency ? ` ${d.currency}` : '';
+          doc.para(`${c.name} ads, the last 30 days.`, { size: 9, color: '#666666' });
+          doc.kpis([{ label: 'Ad spend', value: `${fmt(t.cost, 2)}${cur}` }, { label: 'Clicks', value: fmt(t.clicks) }, { label: 'Conversions', value: fmt(t.conversions, 1) },
+            { label: 'Cost per conversion', value: t.conversions >= 1 ? fmt(t.cost / t.conversions, 2) : '—' }]);
+          doc.table(['Campaign', 'Spend', 'Clicks', 'Conversions'], (d.campaigns ?? []).slice(0, 15).map((r: any) => [r.name, fmt(r.cost, 2), fmt(r.clicks), fmt(r.conversions, 1)]));
+        }
       } else if (s === 'social') {
         if (!x?.length) { none('No posts were published in this period.'); continue; }
         const sum = (k: string) => x.reduce((a: number, p: any) => a + Number(p[k] ?? 0), 0);

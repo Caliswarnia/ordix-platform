@@ -136,3 +136,29 @@ test('schedules: at most 5 active, edit only, the hourly job runs each once and 
   assert.equal(sent.length, before + 1); assert.equal(sent.at(-1)!.to, 'boss@echelon.example'); assert.equal(sent.at(-1)!.attachments!.length, 1);
   assert.equal(query<string>(cfg, `SELECT to_json(next_run_at AT TIME ZONE 'UTC') FROM report_schedules WHERE id = '${ids[0]}';`), '2026-12-21T13:00:00');
 });
+
+test('the ads section puts every connected ad channel side by side, then each channel on its own', async () => {
+  psql(cfg, `UPDATE report_schedules SET sections = '{ads}', next_run_at = '2026-12-01T00:00:00Z' WHERE active;`);
+  const { createReports } = await import('../src/reports.ts');
+  const camp = (name: string, cost: number, conversions: number) => ({ name, cost, clicks: 100, impressions: 5000, conversions });
+  const connections = {
+    adsData: async () => ({ connected: true, account: 'Echelon (act_1)', through: '2026-12-13', currency: 'USD', totals: { spend: 560, clicks: 700, impressions: 70000, leads: 28, purchases: 0 }, campaigns: [{ name: 'Hiring: forklift', spend: 560, clicks: 700, leads: 28 }] }),
+    googleAdsData: async () => ({ connected: true, account: 'Echelon (123-456-7890)', currency: 'USD', totals: { cost: 900, clicks: 300, impressions: 6000, conversions: 9 }, campaigns: [camp('Phoenix search', 900, 9)] }),
+    microsoftAdsData: async () => ({ connected: false }),
+    tiktokAdsData: async () => ({ connected: true, account: 'Echelon TikTok', error: 'Reconnect this TikTok account' }),
+    linkedInAdsData: async () => { throw new Error('boom'); },
+  } as any;
+  const before = sent.length;
+  const r = createReports({ db: cfg, mailer, connections, siteScores: () => [], now: () => new Date('2026-12-14T13:05:00Z') });
+  assert.equal(await r.runDue(), 1);
+  assert.equal(sent.length, before + 1);
+  const pdf = sent.at(-1)!.attachments![0].data.toString('latin1');
+  assert.match(pdf, /All ad channels side by side/);
+  assert.match(pdf, /Meta \\\(cheapest\\\)/, "escaped parentheses in the PDF string");
+  assert.match(pdf, /Google Ads ads, the last 30 days/);
+  assert.match(pdf, /Phoenix search/);
+  assert.match(pdf, /100\.00/, 'Google cost per conversion');
+  assert.match(pdf, /Reconnect this TikTok account/);
+  assert.match(pdf, /LinkedIn couldn/);
+  assert.doesNotMatch(pdf, /Microsoft Advertising/, 'not connected, not listed');
+});
