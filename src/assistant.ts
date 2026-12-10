@@ -93,7 +93,7 @@ export function createAssistant(o: { db: DbConfig; secrets: SecretStore; connect
         return o.connections.list(m, c);
       }
       case 'seo_report': return o.connections.seo(m, c);
-      case 'paid_media': return { results: await o.connections.ads(m, c), google: await o.connections.googleAdsReport(m, c), microsoft: await o.connections.microsoftAdsReport(m, c), tiktok: await o.connections.tiktokAdsReport(m, c), builder: o.paid.overview(m, c) };
+      case 'paid_media': return { results: await o.connections.ads(m, c), google: await o.connections.googleAdsReport(m, c), microsoft: await o.connections.microsoftAdsReport(m, c), tiktok: await o.connections.tiktokAdsReport(m, c), linkedin: await o.connections.linkedInAdsReport(m, c), builder: o.paid.overview(m, c) };
       case 'media_buying': return o.media.overview(m, c);
       case 'propose_media_change': { const p = o.media.propose(m, c, input as unknown as Proposal, 'assistant'); return { queued: true, id: p.id, note: 'A person applies it in the client’s Media buying tab.' }; }
       case 'social': return { page: await o.connections.social(m, c), posts: o.social.overview(m, c) };

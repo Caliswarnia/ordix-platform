@@ -16,11 +16,13 @@ export class LinkedInError extends Error {
 }
 export interface LinkedInApp { clientId: string; clientSecret: string; redirectUri: string }
 export const LINKEDIN_SCOPES = ['w_organization_social', 'r_organization_social', 'rw_organization_admin'];
+/** Asked for only when Ordix's LinkedIn app has Advertising API access (LinkedIn refuses scopes an app wasn't granted). */
+export const LINKEDIN_AD_SCOPES = ['r_ads', 'rw_ads', 'r_ads_reporting'];
 export const LINKEDIN_VERSION = '202611';
 export const LINKEDIN_LIMIT = 3000;
 
-export function linkedInAuthUrl(app: LinkedInApp, state: string): string {
-  const p = new URLSearchParams({ response_type: 'code', client_id: app.clientId, redirect_uri: app.redirectUri, state, scope: LINKEDIN_SCOPES.join(' ') });
+export function linkedInAuthUrl(app: LinkedInApp, state: string, ads = false): string {
+  const p = new URLSearchParams({ response_type: 'code', client_id: app.clientId, redirect_uri: app.redirectUri, state, scope: [...LINKEDIN_SCOPES, ...(ads ? LINKEDIN_AD_SCOPES : [])].join(' ') });
   return `https://www.linkedin.com/oauth/v2/authorization?${p}`;
 }
 

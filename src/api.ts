@@ -36,6 +36,7 @@
 //   POST /api/media-rules/:id/on|off|remove                                                    ads: edit (on for one that acts: approve)
 //   POST /api/proposals/:id/apply|dismiss apply through the paid media builder, or dismiss   ads: edit
 //   GET  /api/clients/:id/google-ads      Google Ads results and search terms, last 30 days   ads: view
+//   GET  /api/clients/:id/linkedin-ads    LinkedIn Ads results, last 30 days   ads: view
 //   GET  /api/clients/:id/tiktok-ads      TikTok Ads results, last 30 days   ads: view
 //   GET  /api/clients/:id/microsoft-ads   Microsoft Advertising results and search terms, last 30 days   ads: view
 //   POST /api/paid/:id/negatives          { keywords } Google: add negative keywords        ads: edit
@@ -560,6 +561,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'google-ads' && parts.length === 4) return o.connections.googleAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'microsoft-ads' && parts.length === 4) return o.connections.microsoftAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'tiktok-ads' && parts.length === 4) return o.connections.tiktokAdsReport(m, clientId);
+      if (method === 'GET' && parts[3] === 'linkedin-ads' && parts.length === 4) return o.connections.linkedInAdsReport(m, clientId);
       if (method === 'POST' && parts[3] === 'guardrails' && parts.length === 4) return { guardrails: o.media.setGuardrails(m, clientId, await body(req)) };
       if (method === 'POST' && parts[3] === 'media-agent' && parts.length === 4) return o.media.runAgent(m, clientId);
       if (method === 'GET' && parts[3] === 'media-rules' && parts.length === 4) return o.rules.list(m, clientId);

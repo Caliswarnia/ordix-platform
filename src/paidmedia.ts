@@ -1,7 +1,7 @@
 // Paid media builder: draft a campaign step by step, then launch, pause, resume or change its budget on the
 // client's own ad account: Meta (Marketing API), Google Ads Search campaigns (060, googleads.ts) or Microsoft
 // Advertising Search campaigns (062, microsoftads.ts; built like Google's) or TikTok Traffic campaigns with a video ad
-// (063, tiktokads.ts).
+// (063, tiktokads.ts) or LinkedIn Sponsored Content campaigns (064, linkedinads.ts).
 //
 // Drafts are written as the member (row-level security: ads edit, the client must be reachable). Live actions
 // (launch, resume, budget) follow the agency's setting: 'immediate' runs them for anyone with ads edit;
@@ -14,13 +14,14 @@ import type { Connections } from './connections.ts';
 import { GoogleAdsError, GEO, type GoogleAds } from './googleads.ts';
 import { MicrosoftAdsError, COUNTRY_NAMES, type MicrosoftAds } from './microsoftads.ts';
 import { TikTokAdsError, type TikTokAds } from './tiktokads.ts';
+import { LinkedInAdsError, type LinkedInAds } from './linkedinads.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export type Action = 'launch' | 'resume' | 'budget';
 export type Guardrails = { dailyCap: number | null; monthlyCap: number | null; maxIncreasePct: number; alertPct: number; updatedBy: string; updatedAt: string };
 export const DAYS_A_MONTH = 30.4;
 export interface Campaign {
-  id: string; client_id: string; channel: 'meta' | 'google' | 'microsoft' | 'tiktok'; name: string; objective: string; special_category: string;
+  id: string; client_id: string; channel: 'meta' | 'google' | 'microsoft' | 'tiktok' | 'linkedin'; name: string; objective: string; special_category: string;
   countries: string[]; cities: string; age_min: number; age_max: number; daily_budget: number; start_date: string | null; end_date: string | null;
   page_id: string; headline: string; primary_text: string; link_url: string; image_url: string; call_to_action: string;
   status: string; pending: { action: Action; budget?: number; prev: string } | null; ad_account: string;
@@ -52,13 +53,13 @@ export function listOf(x: unknown, commas: boolean): string[] {
   return [...new Set(raw.map(v => v.replace(/\s+/g, ' ').trim()).filter(Boolean))];
 }
 const pgArray = (a: string[]) => '{' + a.map(v => '"' + v.replace(/["\\]/g, '') + '"').join(',') + '}';
-const ACCOUNT = { meta: 'meta_ad_account', google: 'google_ads_account', microsoft: 'microsoft_ads_account', tiktok: 'tiktok_ad_account' } as const;
-const PLATFORM = { meta: 'Meta', google: 'Google Ads', microsoft: 'Microsoft Advertising', tiktok: 'TikTok Ads' } as const;
+const ACCOUNT = { meta: 'meta_ad_account', google: 'google_ads_account', microsoft: 'microsoft_ads_account', tiktok: 'tiktok_ad_account', linkedin: 'linkedin_ad_account' } as const;
+const PLATFORM = { meta: 'Meta', google: 'Google Ads', microsoft: 'Microsoft Advertising', tiktok: 'TikTok Ads', linkedin: 'LinkedIn Campaign Manager' } as const;
 /** An ad platform error as the app's error, keeping the platform's own message. */
-const platformError = (e: unknown) => e instanceof GoogleAdsError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof MetaError
+const platformError = (e: unknown) => e instanceof GoogleAdsError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof MetaError
   ? new AuthError(e.status === 429 ? 429 : e.status === 409 ? 409 : 502, e.message) : e;
 
-export function createPaidMedia(o: { db: DbConfig; connections: Connections; meta: Meta; googleAds?: GoogleAds; microsoftAds?: MicrosoftAds; tiktokAds?: TikTokAds }) {
+export function createPaidMedia(o: { db: DbConfig; connections: Connections; meta: Meta; googleAds?: GoogleAds; microsoftAds?: MicrosoftAds; tiktokAds?: TikTokAds; linkedInAds?: LinkedInAds }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   /** System write with the member as the actor, after the access checks have passed. */
@@ -88,6 +89,11 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     const gacct = o.connections.selected(clientId, ['google_ads_account'])[0] ?? null;
     const macct = o.connections.selected(clientId, ['microsoft_ads_account'])[0] ?? null;
     const tacct = o.connections.selected(clientId, ['tiktok_ad_account'])[0] ?? null;
+    const lacct = o.connections.selected(clientId, ['linkedin_ad_account'])[0] ?? null;
+    const liPages = q<{ id: string; label: string }[]>(`
+      SELECT coalesce(json_agg(DISTINCT jsonb_build_object('id', p.external_id, 'label', p.label)), '[]')
+      FROM connection_properties p JOIN connections c ON c.id = p.connection_id
+      WHERE p.client_id = :'c'::uuid AND p.kind = 'linkedin_page' AND c.status <> 'disconnected';`, { c: clientId });
     const pages = q<{ id: string; label: string }[]>(`
       SELECT coalesce(json_agg(DISTINCT jsonb_build_object('id', p.external_id, 'label', p.label)), '[]')
       FROM connection_properties p JOIN connections c ON c.id = p.connection_id
@@ -95,6 +101,7 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     return { ...d, adAccount: acct ? { label: acct.label, status: acct.status } : null, googleAccount: gacct ? { label: gacct.label, status: gacct.status } : null,
              microsoftAccount: macct ? { label: macct.label, status: macct.status } : null, microsoftReady: !!o.microsoftAds?.configured,
              tiktokAccount: tacct ? { label: tacct.label, status: tacct.status } : null,
+             linkedInAccount: lacct ? { label: lacct.label, status: lacct.status } : null, linkedInReady: !!o.linkedInAds, linkedInPages: liPages,
              countries: Object.keys(GEO), pages,
              objectives: Object.entries(OBJECTIVES).map(([key, v]) => ({ key, label: v.label })) };
   }
@@ -111,7 +118,7 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
       } else v[k] = x == null ? '' : String(x).trim().slice(0, k === 'primary_text' ? 2000 : 255);
     }
     if (!v.name) throw new AuthError(400, 'Give the campaign a name');
-    const channel = ['google', 'microsoft', 'tiktok'].includes(String(input.channel)) ? String(input.channel) : 'meta';
+    const channel = ['google', 'microsoft', 'tiktok', 'linkedin'].includes(String(input.channel)) ? String(input.channel) : 'meta';
     const who = channel === 'microsoft' ? 'Microsoft' : 'Google';
     const kw = listOf(input.keywords, true).map(k => k.toLowerCase()), neg = listOf(input.negatives, true).map(k => k.toLowerCase());
     const heads = listOf(input.headlines, false), descs = listOf(input.descriptions, false);
@@ -121,6 +128,11 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
       if (v.primary_text.length > 100) throw new AuthError(400, 'TikTok ad text can be up to 100 characters');
       if (v.display_name.length > 40) throw new AuthError(400, 'The name shown on the ad can be up to 40 characters');
       v.special_category = 'none'; v.page_id = ''; v.objective = 'traffic';
+    }
+    if (channel === 'linkedin') {
+      if (v.primary_text.length > 600) throw new AuthError(400, 'Keep LinkedIn intro text to 600 characters (LinkedIn cuts it after about 150 in the feed)');
+      if (v.headline.length > 200) throw new AuthError(400, 'LinkedIn headlines can be up to 200 characters');
+      v.special_category = 'none'; v.objective = 'traffic';
     }
     if (channel === 'google' || channel === 'microsoft') {
       if (kw.length > 200 || kw.some(k => k.length > 80 || k.split(' ').length > 10)) throw new AuthError(400, 'Use up to 200 keywords, each up to 80 characters and 10 words');
@@ -158,13 +170,16 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
   }
 
   function readyToLaunch(c: Campaign) {
-    const missing = c.channel === 'tiktok'
+    const missing = c.channel === 'linkedin'
+      ? [!c.page_id && 'the company page', !c.link_url && 'a website link', !c.primary_text && 'the intro text', !c.headline && 'a headline'].filter(Boolean)
+      : c.channel === 'tiktok'
       ? [!c.video_url && 'a video', !c.link_url && 'a website link', !c.primary_text && 'the ad text', !c.display_name && 'the name shown on the ad'].filter(Boolean)
       : c.channel !== 'meta'
       ? [!c.link_url && 'a website link', !c.keywords.length && 'keywords', c.headlines.length < 3 && 'at least 3 headlines', c.descriptions.length < 2 && 'at least 2 descriptions'].filter(Boolean)
       : [!c.page_id && 'a Facebook Page', !c.link_url && 'a website link', !c.primary_text && 'the ad text', !c.headline && 'a headline'].filter(Boolean);
     if (missing.length) throw new AuthError(400, `Add ${missing.join(', ')} before launching`);
     if (c.channel === 'google' && !o.googleAds) throw new AuthError(409, 'Google Ads isn’t set up on this server');
+    if (c.channel === 'linkedin' && !o.linkedInAds) throw new AuthError(409, 'LinkedIn Ads isn’t set up on this server yet (Ordix’s LinkedIn app needs Advertising API access)');
     if (c.channel === 'tiktok' && !o.tiktokAds) throw new AuthError(409, 'TikTok Ads isn’t set up on this server');
     if (c.channel === 'microsoft' && !o.microsoftAds?.configured) throw new AuthError(409, 'Microsoft Advertising isn’t set up on this server yet (it needs a developer token)');
   }
@@ -229,6 +244,27 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     }
   }
 
+  /** Creates the LinkedIn campaign group, campaign (draft), sponsored post and creative, resuming where an earlier attempt stopped, then switches it on. */
+  async function runLaunchLinkedIn(actor: string, c: Campaign): Promise<Campaign> {
+    const acct = account(c, false), li = o.linkedInAds!;
+    if (c.ad_account && c.ad_account !== acct.ext && c.ext_campaign) throw new AuthError(409, 'This campaign was started in another ad account; copy it into a new draft');
+    sys(actor, c.id, `status = 'launching', pending = NULL, error = NULL`);
+    try {
+      const token = await o.connections.accessToken(acct.conn), ad = acct.ext;
+      let cur = c;
+      if (!cur.ext_budget) cur = sys(actor, c.id, `ext_budget = :'x', ad_account = :'a'`, { x: await li.createCampaignGroup(token, ad, c.name), a: ad });
+      if (!cur.ext_campaign) cur = sys(actor, c.id, `ext_campaign = :'x'`, { x: await li.createCampaign(token, ad, cur.ext_budget!, { name: c.name, countries: c.countries, budget: Number(c.daily_budget), org: c.page_id }) });
+      if (!cur.ext_creative) cur = sys(actor, c.id, `ext_creative = :'x'`, { x: await li.createPost(token, ad, c.page_id, { text: c.primary_text, url: c.link_url, title: c.headline, imageUrl: c.image_url || null }) });
+      if (!cur.ext_ad) cur = sys(actor, c.id, `ext_ad = :'x'`, { x: await li.createCreative(token, ad, cur.ext_campaign!, cur.ext_creative!) });
+      await li.setStatus(token, ad, cur.ext_campaign!, true);
+      return sys(actor, c.id, `status = 'active', launched_at = coalesce(launched_at, now())`);
+    } catch (e) {
+      const msg = e instanceof LinkedInAdsError || e instanceof AuthError ? e.message : 'Launch failed. Try again.';
+      sys(actor, c.id, `status = 'failed', error = :'e'`, { e: msg });
+      throw new AuthError(e instanceof LinkedInAdsError && (e.status === 429 || e.status === 409) ? e.status : 502, msg);
+    }
+  }
+
   /** Creates the TikTok campaign, ad group (switched off) and video ad, resuming where an earlier attempt stopped, then switches them on. */
   async function runLaunchTikTok(actor: string, c: Campaign): Promise<Campaign> {
     const acct = account(c, false), tt = o.tiktokAds!;
@@ -264,6 +300,7 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (c.channel === 'google') return runLaunchGoogle(actor, c);
     if (c.channel === 'microsoft') return runLaunchMicrosoft(actor, c);
     if (c.channel === 'tiktok') return runLaunchTikTok(actor, c);
+    if (c.channel === 'linkedin') return runLaunchLinkedIn(actor, c);
     const acct = o.connections.selected(c.client_id, ['meta_ad_account'])[0];
     if (!acct) throw new AuthError(409, 'Choose this client’s Meta ad account in Connected accounts first');
     if (c.ad_account && c.ad_account !== acct.ext && c.ext_campaign) throw new AuthError(409, 'This campaign was started in another ad account; copy it into a new draft');
@@ -304,6 +341,13 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (action === 'launch') return runLaunch(actor, c);
     const acct = account(c, true);
     const token = await o.connections.accessToken(acct.conn);
+    if (c.channel === 'linkedin') {
+      try {
+        if (action === 'resume') { await o.linkedInAds!.setStatus(token, acct.ext, c.ext_campaign!, true); return sys(actor, c.id, `status = 'active', pending = NULL`); }
+        await o.linkedInAds!.setBudget(token, acct.ext, c.ext_campaign!, budget!);
+      } catch (e) { throw platformError(e); }
+      return sys(actor, c.id, `daily_budget = :'b'::numeric, status = :'s', pending = NULL`, { b: String(budget), s: c.pending?.prev ?? c.status });
+    }
     if (c.channel === 'tiktok') {
       try {
         if (action === 'resume') { await o.tiktokAds!.setStatus(token, acct.ext, c.ext_campaign!, c.ext_adset!, true); return sys(actor, c.id, `status = 'active', pending = NULL`); }
@@ -396,6 +440,8 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (camp.channel === 'google') {
       try { await o.googleAds!.setStatus(token, acct.ext, camp.ext_campaign!, false); }
       catch (e) { if (e instanceof GoogleAdsError) throw new AuthError(502, e.message); throw e; }
+    } else if (camp.channel === 'linkedin') {
+      try { await o.linkedInAds!.setStatus(token, acct.ext, camp.ext_campaign!, false); } catch (e) { throw platformError(e); }
     } else if (camp.channel === 'tiktok') {
       try { await o.tiktokAds!.setStatus(token, acct.ext, camp.ext_campaign!, camp.ext_adset!, false); } catch (e) { throw platformError(e); }
     } else if (camp.channel === 'microsoft') {
@@ -412,7 +458,7 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
   }
   async function negativesAs(actor: string, camp: Campaign, input: unknown): Promise<Campaign> {
     const id = camp.id;
-    if (camp.channel === 'meta' || camp.channel === 'tiktok') throw new AuthError(409, 'Negative keywords are for Google and Microsoft campaigns');
+    if (camp.channel !== 'google' && camp.channel !== 'microsoft') throw new AuthError(409, 'Negative keywords are for Google and Microsoft campaigns');
     const list = listOf(input, true).map(k => k.toLowerCase()).filter(k => !camp.negatives.includes(k));
     if (!list.length) throw new AuthError(400, 'Enter negative keywords that aren’t on this campaign yet');
     if (list.length > 50 || list.some(k => k.length > 80)) throw new AuthError(400, 'Add up to 50 negative keywords at a time, each up to 80 characters');

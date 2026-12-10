@@ -9,6 +9,7 @@ import { metaAuthUrl, MetaError, type Meta } from './meta.ts';
 import { xAuthUrl, pkcePair, createX, XError, type X } from './x.ts';
 import { linkedInAuthUrl, createLinkedIn, LinkedInError, type LinkedIn } from './linkedin.ts';
 import { microsoftAuthUrl, MicrosoftAdsError, type MicrosoftAds } from './microsoftads.ts';
+import { LinkedInAdsError, type LinkedInAds } from './linkedinads.ts';
 import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
@@ -23,7 +24,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -42,6 +43,7 @@ export interface ConnectionsConfig {
   tiktokAds?: TikTokAds;
   x?: X;
   linkedIn?: LinkedIn;
+  linkedInAds?: LinkedInAds;   // LinkedIn Ads (064): only when Ordix's LinkedIn app has Advertising API access
   publicUrl: string;   // e.g. https://app.ordixit.com
   now?: () => Date;
 }
@@ -87,7 +89,7 @@ export function createConnections(o: ConnectionsConfig) {
       q(`UPDATE oauth_states SET pkce_verifier = :'v' WHERE state_sha256 = :'s' AND used_at IS NULL; SELECT 'null'::json;`, { v: pk.verifier, s: sha(state) });
       return xAuthUrl(app, state, pk.challenge);
     }
-    if (p === 'linkedin') return linkedInAuthUrl(app, state);
+    if (p === 'linkedin') return linkedInAuthUrl(app, state, !!o.linkedInAds);
     if (p === 'microsoft') return microsoftAuthUrl(app, state);
     if (p === 'tiktok') return tiktokAuthUrl(app, state);
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
@@ -109,6 +111,7 @@ export function createConnections(o: ConnectionsConfig) {
     let xUser: { id: string; username: string; name: string } | null = null;
     let liPages: { id: string; label: string }[] = [];
     let ttAccounts: { id: string; label: string }[] = [];
+    let liAds: { id: string; label: string }[] = [];
     try {
       if (p === 'google') {
         const t = await o.google.exchangeCode(app, code);
@@ -131,6 +134,7 @@ export function createConnections(o: ConnectionsConfig) {
       } else if (p === 'linkedin') {
         const t = await li.exchangeCode(app, code);
         liPages = await li.pages(t.accessToken);
+        if (o.linkedInAds && t.scopes.includes('rw_ads')) liAds = await o.linkedInAds.accounts(t.accessToken).catch(() => []);
         if (!liPages.length) throw new Error('This LinkedIn login isn’t an admin of any company page. Connect with a page admin’s login.');
         expiresAt = new Date(now().getTime() + t.expiresIn * 1000).toISOString();
         const refreshExpiresAt = t.refreshToken && t.refreshExpiresIn ? new Date(now().getTime() + t.refreshExpiresIn * 1000).toISOString() : null;
@@ -156,7 +160,7 @@ export function createConnections(o: ConnectionsConfig) {
     tokens.set(connectionId, { token: access, until: Date.now() + Math.min(ttl - 120, 3600) * 1000 });
 
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
-      : p === 'linkedin' ? liPages.map(x => ({ ...x, kind: 'linkedin_page' }))
+      : p === 'linkedin' ? [...liPages.map(x => ({ ...x, kind: 'linkedin_page' })), ...liAds.map(x => ({ ...x, kind: 'linkedin_ad_account' }))]
       : p === 'tiktok' ? ttAccounts.map(x => ({ ...x, kind: 'tiktok_ad_account' }))
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
@@ -542,6 +546,22 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** LinkedIn Ads results for the last 30 days (Media buying). */
+  async function linkedInAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return linkedInAdsData(clientId); }
+  async function linkedInAdsData(clientId: string): Promise<Record<string, any>> {
+    const acct = selected(clientId, ['linkedin_ad_account'])[0];
+    if (!acct || !o.linkedInAds) return { connected: false };
+    try {
+      return await cached(`liads|${clientId}|${acct.ext}`, async () => {
+        if (acct.status !== 'connected') throw new LinkedInAdsError(409, 'Reconnect this LinkedIn account', true);
+        return { connected: true, account: acct.label, ...(await o.linkedInAds!.report(await accessToken(acct.conn), acct.ext)) };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, account: acct.label, error: (e as Error).message, reconnect: (e as LinkedInAdsError).reconnect };
+      throw e;
+    }
+  }
+
   /** TikTok Ads results for the last 30 days (TikTok tab, Media buying). */
   async function tiktokAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return tiktokAdsData(clientId); }
   async function tiktokAdsData(clientId: string): Promise<Record<string, any>> {
@@ -622,6 +642,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;
