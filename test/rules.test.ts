@@ -204,3 +204,19 @@ test('rules can be switched off and removed', async () => {
   assert.throws(() => psql(cfg, `UPDATE media_rules SET removed = false WHERE id = '${raiseRule}';`), /can’t come back/);
   assert.equal((await other('POST', `/api/media-rules/${pauseRule}/off`, {})).status, 404);
 });
+
+test('the cross-channel suggestion moves budget from Meta (spending without leads) to Google in one click', async () => {
+  const before = { forklift: camp(forklift).daily_budget, phoenix: camp(phoenix).daily_budget };
+  const s = (await buyer('GET', `/api/clients/${echelon}/media-buying`)).data.channels.suggestion;
+  assert.deepEqual([s.from, s.to, s.canApply], ['meta', 'google', true], JSON.stringify(s));
+  assert.equal(s.amount, Math.max(1, Math.round(before.forklift * 0.25)));
+  assert.equal((await buyer('POST', `/api/clients/${echelon}/media-buying/move`, { from: 'meta', to: 'google', amount: s.amount + 1 })).status, 409, 'a stale suggestion isn’t applied');
+  const r = await buyer('POST', `/api/clients/${echelon}/media-buying/move`, { from: 'meta', to: 'google', amount: s.amount });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.changes.map((c: any) => [c.campaign, c.outcome]), [['Hiring: forklift', 'done'], ['Phoenix search', 'done']], JSON.stringify(r.data));
+  // The guardrails let Phoenix rise 10% in one change (2.40), so the move is capped there instead of half-applied.
+  assert.equal(r.data.moved, 2.4);
+  assert.match(r.data.capped, /Moved 2.40 of 5.00: the guardrails allow raising a budget by 10%/);
+  assert.equal(camp(forklift).daily_budget, 17.6);
+  assert.equal(camp(phoenix).daily_budget, 26.4);
+});

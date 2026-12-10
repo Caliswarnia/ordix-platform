@@ -1413,7 +1413,7 @@
         var cell = function (v, f) { return v == null ? '<span class="muted">—</span>' : f(v); };
         html += '<div class="card"><div class="card-h"><h3>All channels</h3><span class="small muted">' + two(ch.totalPerDay) + ' a day across ' + ch.rows.filter(function (x) { return !x.error; }).length + ' channels</span></div>' +
           (ch.suggestion ? '<div class="card-b"><p><b>Suggestion: move about ' + two(ch.suggestion.amount) + ' a day from ' + esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.from; }).name) + ' to ' +
-            esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.to; }).name) + '.</b> <span class="small muted">' + esc(ch.suggestion.reason) + ' Change the campaigns’ budgets below; the guardrails still apply.</span></p></div>' : '') +
+            esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.to; }).name) + '.</b> <span class="small muted">' + esc(ch.suggestion.reason) + '</span>' + (d.edit && ch.suggestion.canApply ? ' <button class="btn btn-s btn-p" id="cc-move">Move it</button>' : ' <span class="small muted">' + (ch.suggestion.canApply ? '' : 'Launch a campaign on ' + esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.to; }).name) + ' to move budget to it. ') + 'Budget changes keep the guardrails and approvals.</span>') + '</p><div id="cc-out" class="small"></div></div>' : '') +
           '<div class="tw"><table><thead><tr><th>Channel</th><th>Spend</th><th>Per day</th><th>Share</th><th>Clicks</th><th>Click rate</th><th>Cost per click</th><th>Conversions</th><th>Cost per conversion</th><th>Running budgets</th></tr></thead><tbody>' +
           ch.rows.map(function (x) {
             if (x.error) return '<tr><td><b>' + esc(x.name) + '</b></td><td colspan="9" class="small err">' + esc(x.error) + '</td></tr>';
@@ -1477,6 +1477,18 @@
       $('panel').innerHTML = html;
       loadRules(clientId, two);
 
+      if ($('cc-move')) $('cc-move').addEventListener('click', function () {
+        var sg = d.channels.suggestion, btn = this;
+        if (!confirm('Move about ' + two(sg.amount) + ' a day? Running campaigns on one channel get lower budgets and those on the other get the same amount more.')) return;
+        btn.disabled = true;
+        api('POST', '/api/clients/' + clientId + '/media-buying/move', { from: sg.from, to: sg.to, amount: sg.amount }).then(function (x) {
+          if (x.status !== 200) { $('cc-out').innerHTML = '<span class="err">' + esc(x.data.error) + '</span>'; btn.disabled = false; return; }
+          var word = { done: 'changed', waiting: 'sent for approval', refused: 'not changed' };
+          $('cc-out').innerHTML = x.data.changes.map(function (c) { return '<div>' + esc(c.campaign) + ': ' + two(c.from) + ' → ' + two(c.to) + ' a day, ' + word[c.outcome] + (c.error ? ' <span class="err">(' + esc(c.error) + ')</span>' : '') + '</div>'; }).join('');
+          if (x.data.capped) $('cc-out').innerHTML += '<div class="muted">' + esc(x.data.capped) + '</div>';
+          toast('Moved ' + two(x.data.moved) + ' a day');
+        });
+      });
       if ($('mg-save')) $('mg-save').addEventListener('click', function () {
         api('POST', '/api/clients/' + clientId + '/guardrails', { dailyCap: $('mg-d').value, monthlyCap: $('mg-m').value, maxIncreasePct: Number($('mg-i').value), alertPct: Number($('mg-a').value) }).then(function (x) {
           if (x.status !== 200) { $('mg-err').textContent = x.data.error; return; }

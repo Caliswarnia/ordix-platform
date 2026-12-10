@@ -77,7 +77,7 @@ export function crossChannel(list: ChannelInput[]) {
     runningDaily: r2(c.runningDaily) }));
   const measured = live.filter(c => c.conversions >= MIN_CONVERSIONS).map(c => ({ ...c, cpa: c.spend / c.conversions })).sort((a, b) => a.cpa - b.cpa);
   const best = measured[0];
-  let suggestion: { from: string; to: string; amount: number; reason: string } | null = null;
+  let suggestion: { from: string; to: string; amount: number; reason: string; canApply: boolean } | null = null;
   if (best) {
     // The worst: spending at least two of the best channel's conversions with none, else the dearest measured one at 1.5× or more.
     const dry = live.filter(c => c.channel !== best.channel && c.conversions < 1 && c.spend >= 2 * best.cpa && c.runningDaily > 0).sort((a, b) => b.spend - a.spend)[0];
@@ -85,7 +85,7 @@ export function crossChannel(list: ChannelInput[]) {
     const from = dry ?? dear;
     if (from) {
       const amount = Math.max(1, Math.round(from.runningDaily * 0.25));
-      suggestion = { from: from.channel, to: best.channel, amount,
+      suggestion = { from: from.channel, to: best.channel, amount, canApply: best.runningDaily > 0,
         reason: dry ? `${from.name} spent ${r2(from.spend)} in ${from.days} days with no conversions, while ${best.name} gets them for ${r2(best.cpa)} each.`
           : `${from.name} pays ${r2(from.spend / from.conversions)} per conversion, ${Math.round(((from.spend / from.conversions) / best.cpa) * 10) / 10}× what ${best.name} pays (${r2(best.cpa)}).` };
     }
@@ -179,6 +179,43 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
       tiktok: tiktok.connected ? { account: tiktok.account, error: tiktok.error ?? null, totals: tiktok.totals ?? null, campaigns: tiktok.campaigns ?? [] } : null,
       microsoft: microsoft.connected ? { account: microsoft.account, error: microsoft.error ?? null, totals: microsoft.totals ?? null, campaigns: microsoft.campaigns ?? [], searchTerms: microsoft.searchTerms ?? [] } : null,
       campaigns: campaigns(clientId).map(c => ({ id: c.id, name: c.name, channel: c.channel, status: c.status, dailyBudget: Number(c.daily_budget), extCampaign: c.ext_campaign, negatives: c.negatives })) };
+  }
+
+  /** Applies the cross-channel suggestion: lowers the running campaigns on one channel and raises those on the other by
+   *  the same daily amount, split by their current budgets. Each change goes through the usual budget change (approval
+   *  first when the agency asks for it, guardrails checked), lowering first so caps leave room for the raises. */
+  async function moveBudget(m: Member, clientId: string, b: Record<string, unknown>) {
+    need(m, clientId, 'edit');
+    const s = (await overview(m, clientId)).channels.suggestion;
+    if (!s || s.from !== b.from || s.to !== b.to || s.amount !== Number(b.amount)) throw new AuthError(409, 'The numbers have changed since this page loaded. Look at the suggestion again.');
+    const running = (ch: string) => campaigns(clientId).filter(c => c.channel === ch && c.status === 'active');
+    const from = running(s.from), to = running(s.to);
+    if (!from.length || !to.length) throw new AuthError(409, `There are no running ${!from.length ? LABEL[s.from] : LABEL[s.to]} campaigns in ${BRAND} to move budget ${!from.length ? 'from' : 'to'}`);
+    const split = (list: Campaign[], total: number) => {
+      const sum = list.reduce((t, c) => t + Number(c.daily_budget), 0);
+      let left = total;
+      return list.map((c, i) => { const part = i === list.length - 1 ? r2(left) : r2(total * Number(c.daily_budget) / sum); left -= part; return { c, part }; });
+    };
+    // Plan the whole move first: no more than the lowered campaigns can give (budgets stay at 1 or more) or the raised
+    // ones may take in one change under the guardrails. The total stays the same, so the caps hold once the lowering runs.
+    const g = o.paid.guardrails(clientId);
+    const canGive = from.reduce((t, c) => t + Number(c.daily_budget) - 1, 0);
+    const canTake = g ? to.reduce((t, c) => t + Math.floor(Number(c.daily_budget) * g.maxIncreasePct) / 100, 0) : Infinity;
+    const move = r2(Math.min(s.amount, canGive, canTake));
+    if (move < 1) throw new AuthError(409, 'The guardrails leave no room to move budget between these channels right now');
+    const plan = [...split(from, move).map(({ c, part }) => ({ c, next: r2(Number(c.daily_budget) - part) })),
+                  ...split(to, move).map(({ c, part }) => ({ c, next: r2(Number(c.daily_budget) + part) }))].filter(x => x.next !== Number(x.c.daily_budget));
+    const changes: { campaign: string; channel: string; from: number; to: number; outcome: 'done' | 'waiting' | 'refused'; error?: string }[] = [];
+    for (const x of plan) {   // lowering first, so the caps leave room for the raises
+      try {
+        const r = await o.paid.live(m, x.c.id, 'budget', x.next);
+        changes.push({ campaign: x.c.name, channel: x.c.channel, from: Number(x.c.daily_budget), to: x.next, outcome: r.waiting ? 'waiting' : 'done' });
+      } catch (e) {
+        if (!(e instanceof AuthError)) throw e;
+        changes.push({ campaign: x.c.name, channel: x.c.channel, from: Number(x.c.daily_budget), to: x.next, outcome: 'refused', error: e.message });
+      }
+    }
+    return { changes, moved: move, capped: move < s.amount ? `Moved ${move.toFixed(2)} of ${s.amount.toFixed(2)}: ${move === r2(canTake) ? `the guardrails allow raising a budget by ${g!.maxIncreasePct}% in one change` : 'the lowered campaigns can’t go below 1 a day'}.` : null };
   }
 
   /** Approve access (or the agency owner): set or clear the client's guardrails. */
@@ -366,6 +403,6 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     return invalid(clientId, p, campaigns(clientId)) ?? (save(actor, clientId, p, 'rule'), null);
   }
 
-  return { overview, setGuardrails, keywordAnalysis, propose, runAgent, apply, dismiss, queue };
+  return { overview, moveBudget, setGuardrails, keywordAnalysis, propose, runAgent, apply, dismiss, queue };
 }
 export type MediaBuying = ReturnType<typeof createMediaBuying>;

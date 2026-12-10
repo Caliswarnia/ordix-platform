@@ -28,6 +28,7 @@
 //   POST /api/paid/:id/pause              always at once                                 ads: edit
 //   POST /api/paid/:id/approve|reject     the waiting live action                        ads: approve
 //   GET  /api/clients/:id/media-buying    guardrails, pacing, AI media buyer proposals, paid keyword analysis   ads: view
+//   POST /api/clients/:id/media-buying/move {from, to, amount}   applies the cross-channel budget suggestion   ads: edit
 //   POST /api/clients/:id/guardrails      { dailyCap, monthlyCap, maxIncreasePct, alertPct }   ads: approve (or owner)
 //   POST /api/clients/:id/media-agent     run the AI media buyer (proposals only; 10 a day)   ads: edit
 //   GET  /api/clients/:id/media-rules     rules and what they did                              ads: view
@@ -558,6 +559,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.social.upload(m, clientId, typeof b.data === 'string' ? b.data : '', str(b, 'name'));
       }
       if (method === 'GET' && parts[3] === 'media-buying' && parts.length === 4) return o.media.overview(m, clientId);
+      if (method === 'POST' && parts[3] === 'media-buying' && parts[4] === 'move' && parts.length === 5) return o.media.moveBudget(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'google-ads' && parts.length === 4) return o.connections.googleAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'microsoft-ads' && parts.length === 4) return o.connections.microsoftAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'tiktok-ads' && parts.length === 4) return o.connections.tiktokAdsReport(m, clientId);
