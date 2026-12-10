@@ -14,13 +14,14 @@ import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
 import { tiktokLoginUrl, createTikTok, TikTokError, type TikTok } from './tiktok.ts';
 import { YouTubeError, type YouTube } from './youtube.ts';
 import { createBluesky, BlueskyError, type Bluesky } from './bluesky.ts';
+import { pinterestAuthUrl, createPinterest, PinterestError, type Pinterest } from './pinterest.ts';
 import { threadsAuthUrl, createThreads, ThreadsError, type Threads } from './threads.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok' | 'tiktok_social' | 'threads' | 'bluesky';
-export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok', 'tiktok_social', 'threads', 'bluesky'];
-const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok', tiktok_social: 'TikTok', threads: 'Threads', bluesky: 'Bluesky' };
+export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok' | 'tiktok_social' | 'threads' | 'bluesky' | 'pinterest';
+export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok', 'tiktok_social', 'threads', 'bluesky', 'pinterest'];
+const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok', tiktok_social: 'TikTok', threads: 'Threads', bluesky: 'Bluesky', pinterest: 'Pinterest' };
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
@@ -28,7 +29,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError || e instanceof PinterestError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -49,6 +50,7 @@ export interface ConnectionsConfig {
   tiktok?: TikTok;
   youtube?: YouTube;   // YouTube posting (068): channels listed on the Google connection
   bluesky?: Bluesky;   // Bluesky posting (070): handle + app password, no developer app
+  pinterest?: Pinterest; pinterestApp?: { clientId: string; clientSecret: string };   // Pinterest posting (073): PINTEREST_APP_ID / PINTEREST_APP_SECRET
   threads?: Threads; threadsApp?: { clientId: string; clientSecret: string };   // Threads posting (069): the Meta app's Threads app id and secret
   x?: X;
   linkedIn?: LinkedIn;
@@ -71,6 +73,7 @@ export function createConnections(o: ConnectionsConfig) {
   const tt = o.tiktok ?? createTikTok();
   const th = o.threads ?? createThreads();
   const bs = o.bluesky ?? createBluesky();
+  const pi = o.pinterest ?? createPinterest();
   const bsSessions = new Map<string, { server: string; did: string; handle: string; accessJwt: string; until: number }>();
   const refreshing = new Map<string, Promise<string>>();   // X refresh tokens rotate: one refresh per connection at a time
 
@@ -79,7 +82,7 @@ export function createConnections(o: ConnectionsConfig) {
     const own = q<{ clientId: string; secretRef: string } | null>(
       `SELECT json_build_object('clientId', app_client_id, 'secretRef', secret_ref) FROM oauth_apps WHERE agency_id = :'a'::uuid AND provider = :'p';`, { a: agencyId, p });
     if (own) return { clientId: own.clientId, clientSecret: o.secrets.get(own.secretRef), redirectUri: redirectUri(p), viaAgency: true };
-    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : p === 'tiktok' ? o.tiktokApp : p === 'tiktok_social' ? o.tiktokSocialApp : p === 'threads' ? o.threadsApp : o.linkedInApp;
+    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : p === 'tiktok' ? o.tiktokApp : p === 'tiktok_social' ? o.tiktokSocialApp : p === 'threads' ? o.threadsApp : p === 'pinterest' ? o.pinterestApp : o.linkedInApp;
     if (!ours) throw new AuthError(503, `${NAMES[p]} connections aren’t set up yet`);
     return { ...ours, redirectUri: redirectUri(p), viaAgency: false };
   }
@@ -107,6 +110,7 @@ export function createConnections(o: ConnectionsConfig) {
     if (p === 'tiktok') return tiktokAuthUrl(app, state);
     if (p === 'tiktok_social') return tiktokLoginUrl(app, state);
     if (p === 'threads') return threadsAuthUrl(app, state);
+    if (p === 'pinterest') return pinterestAuthUrl(app, state);
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
   }
 
@@ -130,6 +134,7 @@ export function createConnections(o: ConnectionsConfig) {
     let ttUser: { id: string; name: string } | null = null;
     let thUser: { id: string; username: string } | null = null;
     let bsUser: { did: string; handle: string } | null = null;
+    let piBoards: { id: string; label: string }[] = [];
     try {
       if (p === 'google') {
         const t = await o.google.exchangeCode(app, code);
@@ -156,6 +161,16 @@ export function createConnections(o: ConnectionsConfig) {
         secret = JSON.stringify({ server: t.server, did: t.did, handle: t.handle, refreshJwt: t.refreshJwt, identifier: id.trim().replace(/^@/, ''), appPassword: pw.trim() });
         access = t.accessJwt; ttl = 5400; scopes = []; email = `Bluesky: @${t.handle}`.slice(0, 200);
         bsSessions.set('pending', { server: t.server, did: t.did, handle: t.handle, accessJwt: t.accessJwt, until: Date.now() + 5400_000 });
+      } else if (p === 'pinterest') {
+        // Pinterest access tokens last about 30 days; the refresh token (about a year) gets new ones (accessToken).
+        const t = await pi.exchangeCode(app, code);
+        piBoards = await pi.boards(t.accessToken);
+        if (!piBoards.length) throw new Error('This Pinterest account has no boards. Make a board in Pinterest, then connect again.');
+        expiresAt = new Date(now().getTime() + t.expiresIn * 1000).toISOString();
+        const refreshExpiresAt = t.refreshToken && t.refreshExpiresIn ? new Date(now().getTime() + t.refreshExpiresIn * 1000).toISOString() : null;
+        secret = JSON.stringify({ accessToken: t.accessToken, expiresAt, refreshToken: t.refreshToken, refreshExpiresAt });
+        access = t.accessToken; ttl = t.expiresIn; scopes = ['boards:read', 'pins:read', 'pins:write', 'user_accounts:read'];
+        email = `Pinterest: ${t.user.username}`.slice(0, 200);
       } else if (p === 'threads') {
         // Threads tokens last 60 days and are refreshed before they lapse (accessToken).
         const t = await th.exchangeCode(app, code);
@@ -203,6 +218,7 @@ export function createConnections(o: ConnectionsConfig) {
       : p === 'tiktok_social' ? [{ id: ttUser!.id, label: ttUser!.name, kind: 'tiktok_account' }]
       : p === 'bluesky' ? [{ id: bsUser!.did, label: `@${bsUser!.handle}`, kind: 'bluesky_account' }]
       : p === 'threads' ? [{ id: thUser!.id, label: `@${thUser!.username}`, kind: 'threads_account' }]
+      : p === 'pinterest' ? piBoards.map(x => ({ ...x, kind: 'pinterest_board' }))
       : p === 'tiktok' ? ttAccounts.map(x => ({ ...x, kind: 'tiktok_ad_account' }))
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
@@ -275,6 +291,36 @@ export function createConnections(o: ConnectionsConfig) {
     if (c.provider === 'tiktok') {
       tokens.set(connectionId, { token: stored.accessToken, until: Date.now() + 3600_000 });
       return stored.accessToken;
+    }
+    if (c.provider === 'pinterest') {
+      if (Date.parse(stored.expiresAt) > now().getTime() + 600_000) {
+        tokens.set(connectionId, { token: stored.accessToken, until: Math.min(Date.parse(stored.expiresAt) - 600_000, Date.now() + 3600_000) });
+        return stored.accessToken;
+      }
+      if (!stored.refreshToken || (stored.refreshExpiresAt && Date.parse(stored.refreshExpiresAt) <= now().getTime())) {
+        markReconnect(connectionId); throw new PinterestError(401, 'Pinterest sign-in expired. Reconnect Pinterest.', true);
+      }
+      const busy = refreshing.get(connectionId);
+      if (busy) return busy;
+      const run = (async () => {
+        try {
+          const r = await pi.refresh(appFor(c.agencyId, 'pinterest'), stored.refreshToken);
+          const expiresAt = new Date(now().getTime() + r.expiresIn * 1000).toISOString();
+          const ref = o.secrets.put(JSON.stringify({ accessToken: r.accessToken, expiresAt, refreshToken: r.refreshToken ?? stored.refreshToken,
+            refreshExpiresAt: r.refreshToken && r.refreshExpiresIn ? new Date(now().getTime() + r.refreshExpiresIn * 1000).toISOString() : stored.refreshExpiresAt ?? null }));
+          const swapped = q<boolean>(`BEGIN; SELECT set_config('app.actor', 'system:token-refresh', true) \\g /dev/null
+            UPDATE connections SET token_ref = :'new', token_expires_at = :'exp'::timestamptz WHERE id = :'c'::uuid AND token_ref = :'old' AND status = 'connected' RETURNING to_json(true); COMMIT;`,
+            { new: ref, exp: expiresAt, c: connectionId, old: c.ref! });
+          if (swapped) o.secrets.delete(c.ref!); else o.secrets.delete(ref);
+          tokens.set(connectionId, { token: r.accessToken, until: Date.now() + 3600_000 });
+          return r.accessToken;
+        } catch (e) {
+          if (e instanceof PinterestError && e.reconnect) markReconnect(connectionId);
+          throw e;
+        } finally { refreshing.delete(connectionId); }
+      })();
+      refreshing.set(connectionId, run);
+      return run;
     }
     if (c.provider === 'linkedin') {
       if (Date.parse(stored.expiresAt) > now().getTime() + 600_000) {
@@ -454,6 +500,7 @@ export function createConnections(o: ConnectionsConfig) {
       if (provider === 'meta') await o.meta.revoke(stored.accessToken);
       else if (provider === 'linkedin') await li.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'linkedin'), stored.accessToken);
       else if (provider === 'bluesky') { /* the person deletes the app password in Bluesky, Settings, Privacy and security, App passwords */ }
+      else if (provider === 'pinterest') { /* the person removes the app in Pinterest, Settings, Security and logins, Apps */ }
       else if (provider === 'threads') { /* Threads has no revoke call; the person removes the app in Threads, Settings, Account, Website permissions */ }
       else if (provider === 'tiktok' || provider === 'tiktok_social') { /* TikTok has no revoke call; the advertiser removes the app in TikTok Ads Manager */ }
       else if (provider === 'microsoft') { /* Microsoft has no revoke call; the person removes the app in their Microsoft account */ }

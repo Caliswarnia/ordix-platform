@@ -26,6 +26,7 @@ import { createTikTokAds, type TikTokAds } from './tiktokads.ts';
 import { createTikTok, type TikTok } from './tiktok.ts';
 import { createYouTube, type YouTube } from './youtube.ts';
 import { createThreads, type Threads } from './threads.ts';
+import { createPinterest, type Pinterest } from './pinterest.ts';
 import { createBluesky, type Bluesky } from './bluesky.ts';
 import { createLinkedInAds, type LinkedInAds } from './linkedinads.ts';
 import { createMediaBuying } from './mediabuying.ts';
@@ -78,6 +79,7 @@ const STATIC: Record<string, [string, string]> = {
   '/oauth/tiktok/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth/tiktok_social/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth/threads/callback': ['oauth.html', 'text/html; charset=utf-8'],
+  '/oauth/pinterest/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth.js': ['oauth.js', 'text/javascript; charset=utf-8'],
   '/review.js': ['review.js', 'text/javascript; charset=utf-8'],
 };
@@ -103,6 +105,7 @@ export interface AppOptions {
   youtube?: YouTube;
   bluesky?: Bluesky;
   threads?: Threads; threadsApp?: { clientId: string; clientSecret: string };   // Threads posting (069): THREADS_APP_ID / THREADS_APP_SECRET
+  pinterest?: Pinterest; pinterestApp?: { clientId: string; clientSecret: string };   // Pinterest posting (073): PINTEREST_APP_ID / PINTEREST_APP_SECRET
   tiktok?: TikTok; tiktokSocialApp?: { clientId: string; clientSecret: string };   // TikTok posting: Login Kit app (client key, secret)
   tiktokAds?: TikTokAds; tiktokApp?: { clientId: string; clientSecret: string };   // TikTok API for Business app (app id, secret)
   googleApp?: { clientId: string; clientSecret: string }; // Ordix's own Google OAuth app
@@ -155,8 +158,9 @@ export function createAppServer(o: AppOptions): Server {
   const tiktokApi = o.tiktok ?? createTikTok();
   const youtubeApi = o.youtube ?? createYouTube();
   const threadsApi = o.threads ?? createThreads();
+  const pinterestApi = o.pinterest ?? createPinterest();
   const blueskyApi = o.bluesky ?? createBluesky();
-  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, tiktok: tiktokApi, tiktokSocialApp: o.tiktokSocialApp, youtube: youtubeApi, threads: threadsApi, threadsApp: o.threadsApp, bluesky: blueskyApi, meta: metaApi,
+  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, tiktok: tiktokApi, tiktokSocialApp: o.tiktokSocialApp, youtube: youtubeApi, threads: threadsApi, threadsApp: o.threadsApp, pinterest: pinterestApi, pinterestApp: o.pinterestApp, bluesky: blueskyApi, meta: metaApi,
     googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi, linkedInApp: o.linkedInApp, linkedIn: o.linkedIn, linkedInAds: o.linkedInAds,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
@@ -175,7 +179,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { rules.tick().catch(e => console.error(e)); };
     setTimeout(tick, 25 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
+  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, pinterest: pinterestApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   if (o.socialSchedule) {
@@ -367,7 +371,7 @@ export function createAppServer(o: AppOptions): Server {
       }
       // The provider sends the browser back to /oauth/<provider>/callback (a page that needs no session, because
       // SameSite=Strict cookies aren't sent on that cross-site return); its script then posts here, same-site.
-      const fin = path.match(/^\/oauth\/(google|meta|x|linkedin|microsoft|tiktok|tiktok_social|threads)\/finish$/);
+      const fin = path.match(/^\/oauth\/(google|meta|x|linkedin|microsoft|tiktok|tiktok_social|threads|pinterest)\/finish$/);
       if (fin && req.method === 'POST') {
         if (req.headers['x-requested-with'] !== 'ordix') throw new AuthError(403, 'Missing request header');
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e4) throw new AuthError(413, 'Request too large'); }
@@ -427,11 +431,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.TIKTOK_CLIENT_KEY, clientSecret: process.env.TIKTOK_CLIENT_SECRET } : undefined;
   const threadsApp = process.env.THREADS_APP_ID && process.env.THREADS_APP_SECRET
     ? { clientId: process.env.THREADS_APP_ID, clientSecret: process.env.THREADS_APP_SECRET } : undefined;
+  const pinterestApp = process.env.PINTEREST_APP_ID && process.env.PINTEREST_APP_SECRET
+    ? { clientId: process.env.PINTEREST_APP_ID, clientSecret: process.env.PINTEREST_APP_SECRET } : undefined;
   const xApp = process.env.X_CLIENT_ID && process.env.X_CLIENT_SECRET
     ? { clientId: process.env.X_CLIENT_ID, clientSecret: process.env.X_CLIENT_SECRET } : undefined;
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
-  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, microsoftApp, tiktokApp, tiktokSocialApp, threadsApp, microsoftAds: createMicrosoftAds({ developerToken: process.env.MICROSOFT_ADS_DEVELOPER_TOKEN || undefined }), linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined),
+  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, microsoftApp, tiktokApp, tiktokSocialApp, threadsApp, pinterestApp, microsoftAds: createMicrosoftAds({ developerToken: process.env.MICROSOFT_ADS_DEVELOPER_TOKEN || undefined }), linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined),
     linkedInAds: process.env.LINKEDIN_ADS === '1' ? createLinkedInAds(fetch, process.env.LINKEDIN_API_VERSION || undefined) : undefined, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', mediaRulesSchedule: process.env.MEDIA_RULES_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`${BRAND} at http://127.0.0.1:${port}`));
