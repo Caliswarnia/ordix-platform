@@ -159,7 +159,7 @@ test('edits run in the background as new copies; a trimmed copy’s project poin
   assert.match(fx.headers.get('content-disposition') ?? '', /attachment; filename=".*\.fcpxml"/);
   assert.match(fx.data, new RegExp(`src="${new URL(src.url).pathname.split('/').pop()}"`), 'points at the original file');
   assert.match(fx.data, /<asset-clip [^>]*start="45045\/30000s" duration="225225\/30000s"/);   // 1.5 s in, 7.5 s long at 29.97
-  assert.match(fx.data, /<event name="One Health – Echelon Staffing Solutions">/);
+  assert.match(fx.data, /<event name="Ordix – Echelon Staffing Solutions">/);
   assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'video_files';`) >= 5);
 });
 

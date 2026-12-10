@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   var root = document.getElementById('root');
-  var BRAND = (document.querySelector('meta[name="brand"]') || {}).content || 'One Health';  // product name, set by the server (BRAND_NAME)
+  var BRAND = (document.querySelector('meta[name="brand"]') || {}).content || 'Ordix';  // product name, set by the server (BRAND_NAME)
   // Light or dark: dark unless this browser chose light with the top bar switch.
   var THEME_KEY = 'ordix-theme';
   function theme() { try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }

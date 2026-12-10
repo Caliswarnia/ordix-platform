@@ -104,7 +104,7 @@ test('cleaning removes scripts, handlers, forms, frames and javascript: links', 
 test('with no key anywhere it says what to do; the agency’s Claude key (Ask Ordix) is the fallback', async () => {
   let r = await owner('POST', `/api/clients/${echelon}/studio/generate`, { kind: 'landing_page', brief: 'Warehouse temp staff for Dallas employers this week' });
   assert.equal(r.status, 409);
-  assert.match(r.data.error, /Ask One Health/);
+  assert.match(r.data.error, /Ask Ordix/);
   assert.equal((await owner('POST', '/api/assistant/key', { key: CLAUDE_KEY })).status, 200);
   const o = (await owner('GET', `/api/clients/${echelon}/studio`)).data;
   assert.equal(o.ai, null); assert.equal(o.fallback, true);

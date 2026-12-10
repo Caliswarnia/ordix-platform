@@ -170,7 +170,7 @@ test('approve-first agencies need SEO approve to publish; Google refusing is exp
   refuse = true;
   posts.push({ name: `${LOC}/localPosts/force-refetch`, summary: 'x' });
   const r = await owner('POST', g('/reviews/r3/reply/delete'), {});
-  assert.equal(r.status, 502); assert.match(r.data.error, /approved One Health for the Business Profile APIs/);
+  assert.equal(r.status, 502); assert.match(r.data.error, /approved Ordix for the Business Profile APIs/);
   refuse = false;
 });
 

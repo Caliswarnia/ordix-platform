@@ -136,7 +136,7 @@ test('with no AI it says what to set up; with the agency’s Claude key it write
   for (const k of ['title_short', 'desc_missing', 'img_alt', 'schema_home']) assert.ok(fixOf(o, k), `audit finds ${k}`);
   let r = await seo('GET', `/api/clients/${echelon}/site/ai`);
   assert.equal(r.status, 200); assert.equal(r.data.ai, null); assert.equal(r.data.aiDrafts, false);
-  assert.match((await seo('POST', `/api/clients/${echelon}/site/ai/write`, {})).data.error, /Ask One Health/);
+  assert.match((await seo('POST', `/api/clients/${echelon}/site/ai/write`, {})).data.error, /Ask Ordix/);
   assert.equal((await owner('POST', '/api/assistant/key', { key: 'sk-ant-' + 'k'.repeat(30) })).status, 200);
   assert.deepEqual((await seo('GET', `/api/clients/${echelon}/site/ai`)).data.ai, { name: 'Claude', own: false });
 

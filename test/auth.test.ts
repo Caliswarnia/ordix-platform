@@ -87,7 +87,7 @@ test('first sign-in sets up the authenticator, then requires a new password', as
   const c = client();
   const r = await c.call('POST', '/auth/sign-in', { email: 'DANA@Brightline.example', password: passwords[email] });
   assert.equal(r.data.next, 'enroll');
-  assert.match(r.data.otpauth, /^otpauth:\/\/totp\/One%20Health%3Adana%40brightline\.example\?secret=[A-Z2-7]+&issuer=One%20Health/);
+  assert.match(r.data.otpauth, /^otpauth:\/\/totp\/Ordix%3Adana%40brightline\.example\?secret=[A-Z2-7]+&issuer=Ordix/);
   secrets[email] = r.data.secret;
   assert.equal((await c.call('POST', '/auth/verify', { challenge: r.data.challenge, code: '000000' })).status, 401);
   const v = await c.call('POST', '/auth/verify', { challenge: r.data.challenge, code: codeFor(r.data.secret) });
@@ -186,11 +186,13 @@ test('every attempt is kept, the log can’t be changed, and members can’t rea
   assert.ok(!audit.includes('scrypt$'), 'password hashes never reach the audit log');
 });
 
-test('the product name (BRAND_NAME, default One Health) is what people see; the page carries it for app.js', async () => {
+test('the product name (BRAND_NAME, default Ordix) is what people see; the page carries it for app.js', async () => {
   const { BRAND } = await import('../src/brand.ts');
-  assert.equal(BRAND, process.env.BRAND_NAME?.trim() || 'One Health');
+  assert.equal(BRAND, process.env.BRAND_NAME?.trim() || 'Ordix');
   const html = readFileSync(new URL('../public/app.html', import.meta.url), 'utf8');
   assert.match(html, /<meta name="brand" content="">/, 'the server fills this tag in');
   const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(js.split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n'), /Ordix(?!\w)/, 'no hard-coded old name in what the browser shows');
+  // The name appears once, as the fallback of `var BRAND`; everything the browser shows uses BRAND, so BRAND_NAME renames it all.
+  const shown = js.split('\n').filter(l => !/^\s*\/\//.test(l) && !/^\s*var BRAND = /.test(l)).join('\n');
+  assert.doesNotMatch(shown, /Ordix(?!\w)|One Health/, 'no hard-coded product name in what the browser shows');
 });

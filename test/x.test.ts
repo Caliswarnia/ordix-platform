@@ -147,7 +147,7 @@ test('posting to X: text with a link, and an image uploaded in Ordix; the 280-ch
   const r0 = await owner('POST', `/api/posts/${long.data.id}/submit`, {});
   assert.match(r0.data.error, /up to 280 characters.*285/);
   const ext = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['x'], message: 'Hiring', image_url: 'https://cdn.example/x.png' });
-  assert.match((await owner('POST', `/api/posts/${ext.data.id}/submit`, {})).data.error, /upload the image in One Health/);
+  assert.match((await owner('POST', `/api/posts/${ext.data.id}/submit`, {})).data.error, /upload the image in Ordix/);
 
   calls.length = 0;
   const d = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['x'], message: 'We’re hiring forklift operators in Columbus.', link_url: 'https://echelonstaffingsolutions.com/jobs/', image_url: up.data.url });
