@@ -4,6 +4,11 @@
   'use strict';
   var root = document.getElementById('root');
   var BRAND = (document.querySelector('meta[name="brand"]') || {}).content || 'One Health';  // product name, set by the server (BRAND_NAME)
+  // Light or dark: dark unless this browser chose light with the top bar switch.
+  var THEME_KEY = 'ordix-theme';
+  function theme() { try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }
+  function applyTheme(t) { if (t === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); }
+  applyTheme(theme());
   var S = null;           // /api/session
   var clients = [];
   var route = { page: 'overview', client: null, tab: 'seo' };
@@ -178,12 +183,21 @@
     var initials = (S.person.fullName || S.person.email || '?').trim().split(/\s+/).map(function (p) { return p.charAt(0); }).slice(0, 2).join('').toUpperCase();
     root.innerHTML = '<header class="topbar"><div class="topbar-in"><div class="brand"><span class="brand-mark">' + esc((S.agency.name || 'A').trim().charAt(0).toUpperCase()) +
       '</span><span>' + esc(S.agency.name) + '</span></div><span class="spacer"></span>' +
+      '<button class="theme-btn" id="theme" aria-label="' + (theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode') + '" title="' + (theme() === 'dark' ? 'Light mode' : 'Dark mode') + '">' + (theme() === 'dark' ? '\u2600' : '\u263E') + '</button>' +
       '<button class="ask-btn" id="ask-open" aria-haspopup="dialog" aria-controls="ask"><span class="ask-spark" aria-hidden="true">\u2726</span>Ask ' + BRAND + '</button>' +
       (isClient ? '' : '<button class="btn btn-s" data-page="overview">Dashboard</button>') +
       '<div class="acct"><button class="acct-btn" id="acct" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">' + esc(initials) + '</button>' +
       '<div class="acct-menu" id="acct-menu" role="menu" hidden>' + menu + '</div></div></div></header>' +
       '<div class="shell"><nav class="rail" aria-label="Sections">' + nav + '</nav><main class="main" id="main">' + billingNotice() + inner + '</main></div>';
     $('ask-open').addEventListener('click', function () { openAsk(); });
+    $('theme').addEventListener('click', function () {
+      var next = theme() === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* private mode: this page only */ }
+      applyTheme(next);
+      this.textContent = next === 'dark' ? '\u2600' : '\u263E';
+      this.setAttribute('aria-label', next === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+      this.title = next === 'dark' ? 'Light mode' : 'Dark mode';
+    });
     var acct = $('acct'), acctMenu = $('acct-menu');
     function closeMenu() { acctMenu.hidden = true; acct.setAttribute('aria-expanded', 'false'); }
     acct.addEventListener('click', function (e) { e.stopPropagation(); acctMenu.hidden = !acctMenu.hidden; acct.setAttribute('aria-expanded', String(!acctMenu.hidden)); });

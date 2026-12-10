@@ -1,16 +1,17 @@
 /* Ordix app. Layout: top bar (agency brand, workspace, person) + left rail + main canvas; sign-in is a centered card.
    --accent is the agency's brand color, set at runtime (white-label). */
-:root {
-  --bg: #F3F5F8; --surface: #FFFFFF; --surface-2: #EEF1F5; --ink: #111827; --muted: #5A6779; --line: #DCE2EA;
-  --accent: #0A7A6A; --accent-ink: #FFFFFF;
-  --good: #1B7F4B; --good-soft: #DFF3E7; --warn: #A15C00; --warn-soft: #FBEBD2; --bad: #B4322A; --bad-soft: #F9DFDB; --info: #2557C9; --info-soft: #DEE7FA;
-  --display: "Familjen Grotesk", "Helvetica Neue", Arial, sans-serif; --body: "IBM Plex Sans", "Segoe UI", Arial, sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) { :root {
+:root {  /* dark by default; the top bar switch sets data-theme="light" (remembered per browser) */
   --bg: #0B1018; --surface: #121924; --surface-2: #19222F; --ink: #E6EBF2; --muted: #9AA7B8; --line: #253142;
   --good: #4FC285; --good-soft: #12301F; --warn: #F0A93A; --warn-soft: #33240C; --bad: #F07A6C; --bad-soft: #3A1915; --info: #7FA3F5; --info-soft: #16244A;
-  color-scheme: dark; } }
+  color-scheme: dark;
+  --accent: #0A7A6A; --accent-ink: #FFFFFF;
+  --display: "Familjen Grotesk", "Helvetica Neue", Arial, sans-serif; --body: "IBM Plex Sans", "Segoe UI", Arial, sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+:root[data-theme="light"] {
+  --bg: #F3F5F8; --surface: #FFFFFF; --surface-2: #EEF1F5; --ink: #111827; --muted: #5A6779; --line: #DCE2EA;
+  --good: #1B7F4B; --good-soft: #DFF3E7; --warn: #A15C00; --warn-soft: #FBEBD2; --bad: #B4322A; --bad-soft: #F9DFDB; --info: #2557C9; --info-soft: #DEE7FA;
+  color-scheme: light;
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--body); -webkit-font-smoothing: antialiased; }
@@ -182,6 +183,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 label.row { gap: 8px; padding: 4px 0; cursor: pointer; }
 #panel { display: grid; gap: 20px; }
 /* Ask Ordix: header button and the assistant panel */
+.theme-btn { min-height: 34px; min-width: 34px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); cursor: pointer; font-size: 16px; line-height: 1; }
+.theme-btn:hover { border-color: var(--muted); }
 .ask-btn { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 14px; border-radius: 999px; border: 0; cursor: pointer; font: 600 14px var(--body);
   color: #fff; background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #6E3FA8)); box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 35%, transparent); }
 .ask-btn:hover { filter: brightness(1.08); }
