@@ -17,6 +17,7 @@ import { createGoogle, type FetchFn } from '../src/google.ts';
 import { createSocial, tagLink, cleanLabels } from '../src/social.ts';
 import { createConnections } from '../src/connections.ts';
 import { query } from '../src/db.ts';
+import type { Mail } from '../src/mail.ts';
 import { freshDb, psql } from './helpers.ts';
 
 const { cfg, drop } = freshDb('social');
@@ -249,6 +250,41 @@ test('approve first: posts from someone without approve access wait; an approver
   await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
   assert.throws(() => psql(cfg, `DELETE FROM social_posts WHERE id = '${x.id}';`), 'posts are never deleted');
   assert.equal((await other('POST', `/api/posts/${x.id}/submit`, {})).status, 404);
+});
+
+test('emails: approvers hear about waiting posts, the maker hears when the scheduler couldn’t publish; never twice', async () => {
+  const mail: Mail[] = [];
+  const mk = (enabled: boolean) => createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' }), meta, mediaDir, publicUrl: 'https://app.ordixit.com',
+    mailer: { enabled, async send(m) { mail.push(m); } } });
+  await mk(false).notify();                                                  // earlier posts: marked, not emailed
+  const social = mk(true);
+  assert.equal(await social.notify(), 0);
+  const bad = (await owner('POST', `/api/clients/${echelon}/posts`, { page_id: '333', networks: ['instagram'], message: 'Manual', image_url: 'https://app.ordixit.com/media/c.jpg' })).data;
+  assert.equal((await owner('POST', `/api/posts/${bad.id}/submit`, {})).data.post.status, 'failed');
+  assert.equal(await social.notify(), 0, 'no email when the person saw the failure themselves');
+
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  for (const t of ['Weekend shifts', 'Referral bonus']) {
+    const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: t })).data;
+    assert.equal((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.waiting, true);
+  }
+  await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+  assert.equal(await social.notify(), 1);
+  assert.deepEqual(mail.map(m => [m.to, m.subject]), [['owner@ordix.example', 'Echelon Staffing Solutions: 2 posts waiting for your approval']]);
+  assert.match(mail[0].text, /Weekend shifts[\s\S]*Referral bonus[\s\S]*tab=social/);
+  assert.equal(await social.notify(), 0, 'never twice');
+
+  const f = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '333', networks: ['instagram'], message: 'Night shift <b>', image_url: 'https://app.ordixit.com/media/c.jpg', scheduled_at: later() })).data;
+  assert.equal((await buyer('POST', `/api/posts/${f.id}/submit`, {})).data.post.status, 'scheduled');
+  psql(cfg, `UPDATE social_posts SET scheduled_at = now() - interval '1 minute' WHERE id = '${f.id}';`);
+  assert.equal(await social.runDue(), 1);
+  assert.equal(await social.notify(), 1);
+  const last = mail.at(-1)!;
+  assert.deepEqual([last.to, last.subject], ['max@ordix.example', 'Echelon Staffing Solutions: 1 scheduled post didn’t fully publish']);
+  assert.match(last.text, /instagram: .*Instagram/);
+  assert.match(last.html, /Night shift &lt;b&gt;/);
+  assert.equal(await social.notify(), 0);
 });
 
 test('likes, comments and shares of published posts are read back, then not again until due', async () => {

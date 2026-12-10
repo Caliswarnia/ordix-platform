@@ -18,6 +18,7 @@ import { GoogleError, type Google } from './google.ts';
 import { gbpError } from './gbp.ts';
 import type { Connections } from './connections.ts';
 import { BRAND } from './brand.ts';
+import type { Mailer } from './mail.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Network = 'facebook' | 'instagram' | 'x' | 'linkedin' | 'google';
@@ -111,7 +112,7 @@ export function tagLink(url: string, network: Network, campaign: string): string
   return u.toString();
 }
 
-export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; mediaDir: string; publicUrl: string; now?: () => Date }) {
+export function createSocial(o: { db: DbConfig; connections: Connections; meta: Meta; x?: X; linkedIn?: LinkedIn; google?: Google; mediaDir: string; publicUrl: string; now?: () => Date; mailer?: Mailer }) {
   const now = o.now ?? (() => new Date());
   const x = o.x ?? createX();
   const li = o.linkedIn ?? createLinkedIn();
@@ -356,6 +357,49 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return due?.length ?? 0;
   }
 
+
+  /** Emails about posts: to people with Social approve when posts wait for them, and to whoever made a post when the
+   *  scheduler couldn't publish it (or, for posts made by Ordix itself, to the client's Social editors). Posts are
+   *  marked first, so a notice is never sent twice; with email off they're only marked. One email per person, client and kind. */
+  async function notify(): Promise<number> {
+    const claimed = q<unknown[]>(`BEGIN; SELECT set_config('app.actor', 'system:notices', true) \\g /dev/null
+      WITH a AS (UPDATE social_posts SET approval_notified_at = now() WHERE approval_notified_at IS NULL AND status = 'waiting_approval'
+                 RETURNING id, client_id, 'approval' AS kind, message, scheduled_at, created_by, results, created_at),
+           f AS (UPDATE social_posts SET failure_notified_at = now() WHERE failure_notified_at IS NULL AND status IN ('failed', 'partly_published')
+                 RETURNING id, client_id, 'failure' AS kind, message, scheduled_at, created_by, results, created_at)
+      SELECT coalesce(json_agg(x), '[]') FROM (SELECT * FROM a UNION ALL SELECT * FROM f) x; COMMIT;`) ?? [];
+    if (!claimed.length || !o.mailer?.enabled) return 0;
+    type Notice = { email: string; clientId: string; client: string; agency: string; replyTo: string | null; kind: 'approval' | 'failure'; posts: { message: string; at: string | null; results: Post['results'] }[] };
+    const due = q<Notice[]>(`
+      SELECT coalesce(json_agg(x), '[]') FROM (
+        SELECT pe.email, c.id AS "clientId", c.name AS client, a.name AS agency, a.email_sender AS "replyTo", n.kind,
+          json_agg(json_build_object('message', n.message, 'at', n.scheduled_at, 'results', n.results) ORDER BY coalesce(n.scheduled_at, n.created_at), n.created_at) AS posts
+        FROM json_to_recordset(:'n'::json) AS n(id uuid, client_id uuid, kind text, message text, scheduled_at timestamptz, created_by text, results jsonb, created_at timestamptz)
+        JOIN clients c ON c.id = n.client_id AND c.archived_at IS NULL JOIN agencies a ON a.id = c.agency_id AND a.status = 'active'
+        JOIN memberships m ON m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id)
+        JOIN people pe ON pe.id = m.person_id
+        WHERE (n.kind = 'approval' AND has_access(m.id, 'social', 'approve'))
+           OR (n.kind = 'failure' AND has_access(m.id, 'social', 'view') AND (pe.email = lower(n.created_by)
+               OR (has_access(m.id, 'social', 'edit') AND NOT EXISTS (SELECT 1 FROM people p2 JOIN memberships m2 ON m2.person_id = p2.id AND m2.active AND m2.agency_id = c.agency_id
+                     AND (m2.client_id IS NULL OR m2.client_id = c.id) WHERE p2.email = lower(n.created_by)))))
+        GROUP BY pe.email, c.id, c.name, a.name, a.email_sender, n.kind) x;`, { n: JSON.stringify(claimed) }) ?? [];
+    const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+    const short = (t: string) => (t || '(image only)').replace(/\s+/g, ' ').slice(0, 140) + ((t || '').length > 140 ? '…' : '');
+    let sent = 0;
+    for (const d of due) {
+      const link = `${o.publicUrl.replace(/\/$/, '')}/?client=${d.clientId}&tab=social`, n = d.posts.length, many = n === 1 ? '' : 's';
+      const subject = d.kind === 'approval' ? `${d.client}: ${n} post${many} waiting for your approval` : `${d.client}: ${n} scheduled post${many} didn’t fully publish`;
+      const errs = (p: Notice['posts'][number]) => Object.entries(p.results ?? {}).filter(([, r]) => r?.error).map(([k, r]) => `${k}: ${r!.error}`);
+      const lines = d.posts.map(p => `• ${short(p.message)}` + (d.kind === 'failure' ? errs(p).map(e => `\n    ${e}`).join('') : ''));
+      const text = `${subject}\n\n${lines.join('\n')}\n\n${d.kind === 'approval' ? 'Approve or reject them' : 'Fix and send them again'} in ${d.agency}: ${link}`;
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(d.client)}</h2><p style="color:#555">${esc(subject.slice(d.client.length + 2))}</p><ul style="padding-left:18px">` +
+        d.posts.map(p => `<li>${esc(short(p.message))}` + (d.kind === 'failure' ? errs(p).map(e => `<br><span style="color:#b42318">${esc(e)}</span>`).join('') : '') + '</li>').join('') +
+        `</ul><p><a href="${esc(link)}">${d.kind === 'approval' ? 'Approve or reject them' : 'Fix and send them again'} in ${esc(d.agency)}</a></p></div>`;
+      try { await o.mailer.send({ to: d.email, subject, text, html, fromName: d.agency, replyTo: d.replyTo }); sent++; }
+      catch (e) { console.error('social notice', d.kind, (e as Error).message); }
+    }
+    return sent;
+  }
 
   /** Many posts at once from a CSV (columns: date, time, networks, text, link, image, page). Every row is checked
    *  first; nothing is created unless all rows are fine and `go` is set. Each row then becomes a post scheduled
@@ -731,6 +775,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       { actor: m.email, id: post.id, l: JSON.stringify(labels) });
   }
 
-  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, library, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { overview, saveDraft, submit, decide, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

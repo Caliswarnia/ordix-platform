@@ -132,8 +132,8 @@
         route = { page: 'billing' }; history.replaceState(null, '', '/');
         if (back.get('billing') === 'done') setTimeout(function () { toast('Thanks. Your subscription is being set up; this page updates in a moment.'); }, 200);
       }
-      if (back.get('tab') === 'alerts' && clients.some(function (x) { return x.id === back.get('client'); })) {
-        route = { page: 'client', client: back.get('client'), tab: 'alerts' }; history.replaceState(null, '', '/');
+      if ((back.get('tab') === 'alerts' || back.get('tab') === 'social') && clients.some(function (x) { return x.id === back.get('client'); })) {
+        route = { page: 'client', client: back.get('client'), tab: back.get('tab') }; history.replaceState(null, '', '/');
       }
       if (back.get('connected') && back.get('client')) {
         route = { page: 'client', client: back.get('client'), tab: 'accounts' };
