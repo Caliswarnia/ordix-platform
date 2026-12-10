@@ -1249,8 +1249,8 @@
       if (!$('panel') || route.client !== clientId) return;
       var edit = can('accounts', 'edit');
       var list = r.status === 200 ? r.data : [];
-      var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google or Meta directly; no passwords are shared. ' + BRAND + ' reads the data for the dashboards and only makes changes someone starts in ' + BRAND + ', such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
-        (edit ? '<div class="row"><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button><button class="btn btn-p" data-connect="linkedin">Connect LinkedIn</button><button class="btn btn-p" data-connect="microsoft">Connect Microsoft Advertising</button><button class="btn btn-p" data-connect="tiktok">Connect TikTok Ads</button><button class="btn btn-p" data-connect="tiktok_social">Connect TikTok (posting)</button><button class="btn btn-p" data-connect="threads">Connect Threads</button><button class="btn btn-p" data-connect="bluesky">Connect Bluesky</button></div><div id="bs-form" hidden></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
+      var head = '<div class="notice"><b>Connect this client\u2019s accounts</b><span class="muted">The account owner signs in to Google, Meta and the social networks directly, so no passwords are shared. GitHub, WordPress, Webflow and Bluesky use a token or app password made just for ' + BRAND + ', which can be deleted at any time. ' + BRAND + ' reads the data for the dashboards and only makes changes someone starts in ' + BRAND + ', such as launching a campaign or publishing a post; every change is in the activity log.</span>' +
+        (edit ? '<div class="row"><button class="btn btn-p" data-site="github">Connect GitHub</button><button class="btn btn-p" data-site="wordpress">Connect WordPress</button><button class="btn btn-p" data-site="webflow">Connect Webflow</button><button class="btn btn-p" data-connect="google">Connect Google</button><button class="btn btn-p" data-connect="meta">Connect Meta (Facebook, Instagram)</button><button class="btn btn-p" data-connect="x">Connect X</button><button class="btn btn-p" data-connect="linkedin">Connect LinkedIn</button><button class="btn btn-p" data-connect="microsoft">Connect Microsoft Advertising</button><button class="btn btn-p" data-connect="tiktok">Connect TikTok Ads</button><button class="btn btn-p" data-connect="tiktok_social">Connect TikTok (posting)</button><button class="btn btn-p" data-connect="threads">Connect Threads</button><button class="btn btn-p" data-connect="bluesky">Connect Bluesky</button></div><div id="bs-form" hidden></div>' : '<span class="muted small">Ask someone with edit access to Connected accounts to connect them.</span>') + '</div>';
       var cards = list.map(function (c) {
         var daysLeft = c.expiresAt ? Math.floor((Date.parse(c.expiresAt) - Date.now()) / 864e5) : null;
         var st = c.status !== 'connected' ? '<span class="pill p-warn">Sign-in expired</span>'
@@ -1273,10 +1273,12 @@
           '<p class="muted small">Connected by ' + esc(c.connectedBy) + ' \u00b7 ' + esc(when(c.connectedAt)) + (c.agencyApp ? ' \u00b7 using your agency\u2019s own app' : '') +
           (c.expiresAt ? ' \u00b7 ' + (c.provider === 'linkedin' ? 'LinkedIn' : 'Meta') + ' asks for a fresh sign-in every 60 days; this one lasts until ' + esc(new Date(c.expiresAt).toLocaleDateString([], { month: 'short', day: 'numeric' })) : '') + '</p></div></div>';
       }).join('');
-      $('panel').innerHTML = head + cards + '<div id="cms-card"></div><div id="repo-card"></div>';
+      // The website's own connections (GitHub repository, WordPress or Webflow) come first, then the sign-in accounts.
+      $('panel').innerHTML = head + '<div id="repo-card"></div><div id="cms-card"></div>' + cards;
       loadCms(clientId, edit);
       loadRepo(clientId, edit);
       root.querySelectorAll('[data-connect]').forEach(function (b) { b.addEventListener('click', function () { connect(b.dataset.connect); }); });
+      root.querySelectorAll('[data-site]').forEach(function (b) { b.addEventListener('click', function () { openSiteForm(b.dataset.site); }); });
       root.querySelectorAll('[data-prop]').forEach(function (i) {
         i.addEventListener('change', function () { api('POST', '/api/properties/' + i.dataset.prop + '/select', {}).then(function (r) { toast(r.status === 200 ? 'Dashboards will use this one' : r.data.error); }); });
       });
@@ -1287,6 +1289,19 @@
         });
       });
     });
+  }
+
+  /** The GitHub, WordPress and Webflow buttons: show that card's form (WordPress and Webflow share one card). */
+  function openSiteForm(kind) {
+    var card = $(kind === 'github' ? 'repo-card' : 'cms-card'); if (!card) return;
+    if (kind !== 'github') {
+      var radio = card.querySelector('[name="cms-p"][value="' + kind + '"]');
+      if (radio && !radio.checked) { radio.checked = true; radio.dispatchEvent(new Event('change')); }
+    }
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    var first = card.querySelector(kind === 'github' ? '#repo-r' : kind === 'webflow' ? '#cms-t' : '#cms-n');
+    if (first) first.focus({ preventScroll: true });
+    else toast(kind === 'github' ? 'A repository is already connected; disconnect it first to change it' : 'A website platform is already connected; disconnect it first to change it');
   }
 
   // The website's GitHub repository: approved site fixes go there as pull requests (never merged by Ordix).
