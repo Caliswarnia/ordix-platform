@@ -13,8 +13,9 @@ import type { PaidMedia, Campaign } from './paidmedia.ts';
 import type { MediaBuying } from './mediabuying.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Rule = { id: string; agency_id: string; client_id: string; name: string; channel: 'any' | 'meta' | 'google'; metric: string; threshold: number;
+export type Rule = { id: string; agency_id: string; client_id: string; name: string; channel: 'any' | 'meta' | 'google' | 'microsoft'; metric: string; threshold: number;
   action: 'pause' | 'lower_budget' | 'raise_budget' | 'block_terms' | 'flag'; change_pct: number | null; mode: 'act' | 'propose'; cooldown_days: number; enabled: boolean };
+type Data = { meta?: Record<string, any>; google?: Record<string, any>; microsoft?: Record<string, any> };
 type Stats = { spend: number; conversions: number; clicks: number; period: string };
 
 export const METRICS: Record<string, string> = {
@@ -22,7 +23,7 @@ export const METRICS: Record<string, string> = {
   cost_per_conversion_above: 'Cost per conversion above this',
   cost_per_conversion_below: 'Cost per conversion below this (at least 3 conversions)',
   cost_per_click_above: 'Cost per click above this (at least 10 clicks)',
-  search_term_no_conversions: 'Google search term spent at least this with no conversions',
+  search_term_no_conversions: 'A search term (Google or Microsoft) spent at least this with no conversions',
 };
 const ACTIONS = ['pause', 'lower_budget', 'raise_budget', 'block_terms', 'flag'];
 const two = (n: number) => n.toFixed(2);
@@ -59,7 +60,8 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     const name = String(b.name ?? '').trim(), channel = String(b.channel ?? 'any'), metric = String(b.metric ?? ''), action = String(b.action ?? ''), mode = String(b.mode ?? 'propose');
     const threshold = Number(b.threshold), pct = b.change_pct === '' || b.change_pct == null ? null : Number(b.change_pct), cooldown = b.cooldown_days === '' || b.cooldown_days == null ? 7 : Number(b.cooldown_days);
     if (!name || name.length > 120) throw new AuthError(400, 'Give the rule a name (up to 120 characters)');
-    if (!['any', 'meta', 'google'].includes(channel)) throw new AuthError(400, 'Choose which campaigns: all, Meta or Google');
+    if (!['any', 'meta', 'google', 'microsoft'].includes(channel)) throw new AuthError(400, 'Choose which campaigns: all, Meta, Google or Microsoft');
+    if (metric === 'search_term_no_conversions' && channel === 'meta') throw new AuthError(400, 'Search terms are for Google and Microsoft campaigns');
     if (!METRICS[metric]) throw new AuthError(400, 'Choose a condition');
     if (!ACTIONS.includes(action)) throw new AuthError(400, 'Choose what the rule does');
     if (mode !== 'act' && mode !== 'propose') throw new AuthError(400, 'Choose whether the rule acts or proposes');
@@ -72,7 +74,7 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     if (metric === 'cost_per_conversion_below' && !['raise_budget', 'flag'].includes(action)) throw new AuthError(400, 'A low cost per conversion can raise the budget or flag the campaign');
     if (action === 'raise_budget' && metric !== 'cost_per_conversion_below') throw new AuthError(400, 'Only a low cost per conversion can raise a budget');
     if ((mode === 'act' || old?.mode === 'act') && !r.approve) throw new AuthError(403, 'Only someone with Paid media approve access can set a rule that acts by itself; choose Propose');
-    const v = { actor: m.email, c: clientId, id, name, channel: metric === 'search_term_no_conversions' ? 'google' : channel, metric, action, mode, t: String(Math.round(threshold * 100) / 100), p: budgetAction ? String(pct) : '', cd: String(cooldown) };
+    const v = { actor: m.email, c: clientId, id, name, channel, metric, action, mode, t: String(Math.round(threshold * 100) / 100), p: budgetAction ? String(pct) : '', cd: String(cooldown) };
     try {
       return q<unknown>(id ? `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
           UPDATE media_rules SET name = :'name', channel = :'channel', metric = :'metric', threshold = :'t'::numeric, action = :'action', change_pct = nullif(:'p', '')::int,
@@ -106,7 +108,7 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
       AND outcome <> 'failed' AND created_at > now() - make_interval(days => :'d'::int)));`, { r: x.id, c: campaignId, d: String(x.cooldown_days) });
 
   /** Checks one rule against the client's running campaigns and does (or proposes) what it says. */
-  async function check(x: Rule, runBy: string, data: { meta?: Record<string, any>; google?: Record<string, any> }) {
+  async function check(x: Rule, runBy: string, data: Data) {
     const actor = `rule “${x.name}”`;
     const camps = q<Campaign[]>(`SELECT coalesce(json_agg(to_json(p)), '[]') FROM paid_campaigns p WHERE client_id = :'c'::uuid AND status = 'active' AND ext_campaign IS NOT NULL
       AND (:'ch' = 'any' OR channel = :'ch');`, { c: x.client_id, ch: x.channel });
@@ -114,7 +116,7 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     for (const c of camps) {
       const stats = await numbers(c, data);
       if (!stats) continue;
-      if (x.metric === 'search_term_no_conversions') { did += await blockTerms(x, c, actor, runBy, data.google); continue; }
+      if (x.metric === 'search_term_no_conversions') { if (c.channel !== 'meta') did += await blockTerms(x, c, actor, runBy, c.channel === 'microsoft' ? data.microsoft : data.google); continue; }
       const cpa = stats.conversions > 0 ? stats.spend / stats.conversions : null, cpc = stats.clicks > 0 ? stats.spend / stats.clicks : null;
       const t = x.threshold;
       const hit = x.metric === 'spend_no_conversions' ? stats.spend >= t && stats.conversions === 0
@@ -151,7 +153,12 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     return did;
   }
 
-  async function numbers(c: Campaign, data: { meta?: Record<string, any>; google?: Record<string, any> }): Promise<Stats | null> {
+  async function numbers(c: Campaign, data: Data): Promise<Stats | null> {
+    if (c.channel === 'microsoft') {
+      const ms = data.microsoft ??= await o.connections.microsoftAdsData(c.client_id);
+      const row = ms.connected && !ms.error ? (ms.campaigns ?? []).find((r: any) => r.id === c.ext_campaign) : null;
+      return row ? { spend: row.cost, conversions: row.conversions, clicks: row.clicks, period: 'last 30 days' } : null;
+    }
     if (c.channel === 'google') {
       const g = data.google ??= await o.connections.googleAdsData(c.client_id);
       const row = g.connected && !g.error ? (g.campaigns ?? []).find((r: any) => r.resourceName === c.ext_campaign) : null;
@@ -195,7 +202,7 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
   async function tick() {
     const due = q<{ id: string; client_id: string }[]>(`SELECT coalesce(json_agg(json_build_object('id', id, 'client_id', client_id) ORDER BY client_id), '[]') FROM media_rules
       WHERE enabled AND NOT removed AND (last_run_at IS NULL OR last_run_at < now() - interval '20 hours');`);
-    const data: Record<string, { meta?: Record<string, any>; google?: Record<string, any> }> = {};
+    const data: Record<string, Data> = {};
     for (const d of due) {
       try { await check(rule(d.id)!, 'schedule', data[d.client_id] ??= {}); } catch (e) { console.error('media rule', d.id, e); }
       stamp(d.id);

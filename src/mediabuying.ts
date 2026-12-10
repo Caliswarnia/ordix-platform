@@ -47,11 +47,11 @@ export const PLAN_TOOL: Anthropic.Beta.BetaTool = {
 
 const SYSTEM = `You are the media buyer in ${BRAND}, a marketing platform agencies use for their clients. You review one client's paid media and propose actions.
 
-You get the client's campaigns (with ids, channel, status and daily budgets), recent Meta and Google Ads results (with the Google search terms that triggered ads), the spend guardrails and keyword numbers. Propose only what the data supports, most valuable first, at most 8. Kinds:
+You get the client's campaigns (with ids, channel, status and daily budgets), recent Meta, Google Ads and Microsoft Advertising results (with the Google and Microsoft search terms that triggered ads), the spend guardrails and keyword numbers. Propose only what the data supports, most valuable first, at most 8. Kinds:
 - pause: a running campaign that is wasting money (spend without results).
 - resume: a paused campaign worth running again.
 - budget: a new daily budget for an active or paused campaign. Stay inside the guardrails: never above the most one change may raise it, and keep the total of running daily budgets under the daily cap and the monthly cap divided by ${DAYS_A_MONTH}. Lowering is always allowed.
-- negatives: search terms to block on a Google campaign (from the Google search terms: spend with no conversions and clearly off-topic or job-seeker/free/DIY intent the client doesn't want).
+- negatives: search terms to block on a Google or Microsoft campaign (from that platform's search terms: spend with no conversions and clearly off-topic or job-seeker/free/DIY intent the client doesn't want).
 - keywords: search keywords worth buying, from the keyword numbers (high searches, reasonable cost per click, where the client doesn't already rank near the top organically).
 - note: anything else a person should know or do (tracking, creative, landing page), with no change attached.
 
@@ -110,9 +110,12 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     let google: Record<string, any> = { connected: false };
     try { google = await o.connections.googleAdsReport(m, clientId); } catch (e) { if (!(e instanceof AuthError)) throw e; }
     const googleSpend = google.connected && !google.error ? Math.round(google.totals.cost * 100) / 100 : null;
+    let microsoft: Record<string, any> = { connected: false };
+    try { microsoft = await o.connections.microsoftAdsReport(m, clientId); } catch (e) { if (!(e instanceof AuthError)) throw e; }
+    const microsoftSpend = microsoft.connected && !microsoft.error ? Math.round(microsoft.totals.cost * 100) / 100 : null;
     const spend28 = results.totals?.spend ?? null;
     const capUse = (v: number, cap: number | null | undefined) => cap ? Math.round(v / cap * 1000) / 10 : null;
-    const pacing = { dailyBudgets: daily, monthlyRunRate: Math.round(daily * DAYS_A_MONTH * 100) / 100, spend28, googleSpend30: googleSpend, currency: results.currency ?? google.currency ?? null,
+    const pacing = { dailyBudgets: daily, monthlyRunRate: Math.round(daily * DAYS_A_MONTH * 100) / 100, spend28, googleSpend30: googleSpend, microsoftSpend30: microsoftSpend, currency: results.currency ?? google.currency ?? microsoft.currency ?? null,
       dailyCapUse: capUse(daily, g?.dailyCap), monthlyCapUse: capUse(daily * DAYS_A_MONTH, g?.monthlyCap), spend28CapUse: spend28 != null ? capUse(spend28, g?.monthlyCap) : null };
     const alert = g && [pacing.dailyCapUse, pacing.monthlyCapUse, pacing.spend28CapUse].some(x => x != null && x >= g.alertPct);
     const aiReady = q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM agency_assistant_keys k JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid));`, { c: clientId });
@@ -121,6 +124,7 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     return { edit: r.edit, setGuardrails: r.approve || r.owner, guardrails: g, pacing, alert: !!alert, aiReady, runs,
       proposals: proposals(clientId), keywords: keywordAnalysis(clientId, g?.monthlyCap ?? null),
       google: google.connected ? { account: google.account, error: google.error ?? null, totals: google.totals ?? null, campaigns: google.campaigns ?? [], searchTerms: google.searchTerms ?? [] } : null,
+      microsoft: microsoft.connected ? { account: microsoft.account, error: microsoft.error ?? null, totals: microsoft.totals ?? null, campaigns: microsoft.campaigns ?? [], searchTerms: microsoft.searchTerms ?? [] } : null,
       campaigns: campaigns(clientId).map(c => ({ id: c.id, name: c.name, channel: c.channel, status: c.status, dailyBudget: Number(c.daily_budget), extCampaign: c.ext_campaign, negatives: c.negatives })) };
   }
 
@@ -163,7 +167,7 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     if (!c) return 'not one of this client’s campaigns';
     if (p.kind === 'negatives') {
       const k = (p.keywords ?? []).map(x => String(x).toLowerCase().trim()).filter(Boolean);
-      if (c.channel !== 'google') return 'negative keywords are for Google campaigns';
+      if (c.channel === 'meta') return 'negative keywords are for Google and Microsoft campaigns';
       return k.length && k.length <= 50 && k.every(x => x.length <= 80 && !/[\x00-\x1f]/.test(x)) ? null : 'negatives: 1 to 50, each up to 80 characters';
     }
     if (p.kind === 'pause') return c.status === 'active' ? null : 'only a running campaign can be paused';
@@ -207,10 +211,11 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     try { results = await o.connections.ads(m, clientId); } catch { /* shown as missing */ }
     const brief = {
       client: q<string>(`SELECT to_json(name) FROM clients WHERE id = :'c'::uuid;`, { c: clientId }),
-      campaigns: camps.map(c => ({ id: c.id, channel: c.channel, google_resource: c.ext_campaign, keywords: c.keywords, negatives: c.negatives, name: c.name, status: c.status, objective: c.objective, daily_budget: Number(c.daily_budget), launched_at: c.launched_at, countries: c.countries })),
+      campaigns: camps.map(c => ({ id: c.id, channel: c.channel, platform_campaign_id: c.ext_campaign, keywords: c.keywords, negatives: c.negatives, name: c.name, status: c.status, objective: c.objective, daily_budget: Number(c.daily_budget), launched_at: c.launched_at, countries: c.countries })),
       guardrails: g ? { daily_cap: g.dailyCap, monthly_cap: g.monthlyCap, most_one_change_raises_a_budget_pct: g.maxIncreasePct } : 'none set',
       running_daily_budgets: r.dailyBudgets, monthly_run_rate: r.monthlyRunRate,
       meta_results_last_28_days: results.connected ? (results.error ? { error: results.error } : { currency: results.currency, totals: results.totals, top_campaigns: results.campaigns, weekly_spend: results.weeks }) : 'Meta ad account not connected',
+      microsoft_advertising_last_30_days: view.microsoft ? (view.microsoft.error ? { error: view.microsoft.error } : { totals: view.microsoft.totals, campaigns: view.microsoft.campaigns, search_terms: view.microsoft.searchTerms.slice(0, 60) }) : 'Microsoft Advertising account not connected',
       google_ads_last_30_days: view.google ? (view.google.error ? { error: view.google.error } : { totals: view.google.totals, campaigns: view.google.campaigns, search_terms: view.google.searchTerms.slice(0, 60) }) : 'Google Ads account not connected',
       keywords: { assumed_ad_click_rate: AD_CTR, list: view.keywords.keywords.slice(0, 40) },
       open_proposals: (view.proposals as any[]).filter(p => p.status === 'proposed').map(p => p.title),

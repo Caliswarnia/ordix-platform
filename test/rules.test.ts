@@ -148,7 +148,7 @@ test('rules are checked when saved, and only an approver (or the owner) sets one
   pauseRule = (await owner('POST', `/api/clients/${echelon}/media-rules`, rule({ name: 'Stop waste', metric: 'spend_no_conversions', threshold: 300, action: 'pause', mode: 'act' }))).data.id;
   blockRule = (await owner('POST', `/api/clients/${echelon}/media-rules`, rule({ name: 'Block junk searches', metric: 'search_term_no_conversions', threshold: 50, action: 'block_terms', mode: 'act' }))).data.id;
   assert.ok(pauseRule && blockRule);
-  assert.equal(query<string>(cfg, `SELECT to_json(channel) FROM media_rules WHERE id = '${blockRule}';`), 'google', 'search term rules are Google rules');
+  assert.match(await bad({ channel: 'meta', metric: 'search_term_no_conversions', action: 'block_terms' }), /Google and Microsoft/, 'search terms aren’t a Meta thing');
   assert.equal((await buyer('POST', `/api/clients/${echelon}/media-rules`, { ...rule({ name: 'Stop waste 2', metric: 'spend_no_conversions', threshold: 300, action: 'pause' }), id: pauseRule })).status, 403, 'an editor can’t change a rule that acts');
   assert.equal((await other('GET', `/api/clients/${echelon}/media-rules`)).status, 403, 'another agency can’t see them');
   assert.throws(() => psql(cfg, `DELETE FROM media_rules WHERE id = '${pauseRule}';`));

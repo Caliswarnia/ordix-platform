@@ -1,4 +1,4 @@
-// Connected accounts: starting a provider sign-in (Google, Meta, X or LinkedIn), finishing it, keeping tokens usable,
+// Connected accounts: starting a provider sign-in (Google, Meta, X, LinkedIn or Microsoft), finishing it, keeping tokens usable,
 // reading dashboard data and disconnecting. Tokens and app secrets live only in the secret store.
 import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
@@ -8,12 +8,13 @@ import { GoogleAdsError, type GoogleAds } from './googleads.ts';
 import { metaAuthUrl, MetaError, type Meta } from './meta.ts';
 import { xAuthUrl, pkcePair, createX, XError, type X } from './x.ts';
 import { linkedInAuthUrl, createLinkedIn, LinkedInError, type LinkedIn } from './linkedin.ts';
+import { microsoftAuthUrl, MicrosoftAdsError, type MicrosoftAds } from './microsoftads.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Provider = 'google' | 'meta' | 'x' | 'linkedin';
-export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin'];
-const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn' };
+export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft';
+export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft'];
+const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft' };
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
@@ -21,7 +22,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -34,6 +35,8 @@ export interface ConnectionsConfig {
   metaApp?: { clientId: string; clientSecret: string };
   xApp?: { clientId: string; clientSecret: string };
   linkedInApp?: { clientId: string; clientSecret: string };
+  microsoftApp?: { clientId: string; clientSecret: string };
+  microsoftAds?: MicrosoftAds;
   x?: X;
   linkedIn?: LinkedIn;
   publicUrl: string;   // e.g. https://app.ordixit.com
@@ -58,7 +61,7 @@ export function createConnections(o: ConnectionsConfig) {
     const own = q<{ clientId: string; secretRef: string } | null>(
       `SELECT json_build_object('clientId', app_client_id, 'secretRef', secret_ref) FROM oauth_apps WHERE agency_id = :'a'::uuid AND provider = :'p';`, { a: agencyId, p });
     if (own) return { clientId: own.clientId, clientSecret: o.secrets.get(own.secretRef), redirectUri: redirectUri(p), viaAgency: true };
-    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : o.linkedInApp;
+    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : o.linkedInApp;
     if (!ours) throw new AuthError(503, `${NAMES[p]} connections aren’t set up yet`);
     return { ...ours, redirectUri: redirectUri(p), viaAgency: false };
   }
@@ -70,6 +73,7 @@ export function createConnections(o: ConnectionsConfig) {
 
   /** Step 1: a signed-in member asks to connect a client's account; returns where to send their browser. */
   function start(m: Member, clientId: string, p: Provider): string {
+    if (p === 'microsoft' && !o.microsoftAds?.configured) throw new AuthError(503, 'Microsoft Advertising isn’t set up on this server yet (it needs a developer token)');
     const state = randomBytes(24).toString('base64url');
     try { asMember(o.db, m.workspace.membershipId, m.email, `SELECT begin_connection(:'c'::uuid, :'p', :'s'); SELECT 'null'::json;`, { c: clientId, p, s: sha(state) }); }
     catch (e) { throw new AuthError(403, dbMessage(e, 'You can’t connect accounts for this client')); }
@@ -81,6 +85,7 @@ export function createConnections(o: ConnectionsConfig) {
       return xAuthUrl(app, state, pk.challenge);
     }
     if (p === 'linkedin') return linkedInAuthUrl(app, state);
+    if (p === 'microsoft') return microsoftAuthUrl(app, state);
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
   }
 
@@ -108,6 +113,10 @@ export function createConnections(o: ConnectionsConfig) {
         const t = await x.exchangeCode(app, code, s.verifier);
         xUser = t.user;
         secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; email = `@${t.user.username}`; scopes = t.scopes;
+      } else if (p === 'microsoft') {
+        const t = await o.microsoftAds!.exchangeCode(app, code);
+        if (!t.refreshToken) throw new Error('Microsoft didn’t allow staying signed in. Connect again and accept.');
+        secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; email = t.email; scopes = t.scopes;
       } else if (p === 'linkedin') {
         const t = await li.exchangeCode(app, code);
         liPages = await li.pages(t.accessToken);
@@ -137,6 +146,7 @@ export function createConnections(o: ConnectionsConfig) {
 
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
       : p === 'linkedin' ? liPages.map(x => ({ ...x, kind: 'linkedin_page' }))
+      : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
       ? (await Promise.all([o.google.searchConsoleSites(access).catch(() => []), o.google.analyticsProperties(access).catch(() => []), o.google.gbpLocations(access).catch(() => []),
             o.googleAds && scopes.includes('https://www.googleapis.com/auth/adwords') ? o.googleAds.accounts(access).catch(() => []) : Promise.resolve([])]))
@@ -197,6 +207,30 @@ export function createConnections(o: ConnectionsConfig) {
         if (e instanceof LinkedInError && e.reconnect) markReconnect(connectionId);
         throw e;
       }
+    }
+    if (c.provider === 'microsoft') {
+      const busy = refreshing.get(connectionId);
+      if (busy) return busy;
+      const run = (async () => {
+        try {
+          const r = await o.microsoftAds!.refresh(appFor(c.agencyId, 'microsoft'), stored.refreshToken);
+          // Microsoft hands out a new refresh token each time; keep the newest.
+          if (r.refreshToken && r.refreshToken !== stored.refreshToken) {
+            const ref = o.secrets.put(JSON.stringify({ refreshToken: r.refreshToken }));
+            const swapped = q<boolean>(`BEGIN; SELECT set_config('app.actor', 'system:token-refresh', true) \\g /dev/null
+              UPDATE connections SET token_ref = :'new' WHERE id = :'c'::uuid AND token_ref = :'old' AND status = 'connected' RETURNING to_json(true); COMMIT;`,
+              { new: ref, c: connectionId, old: c.ref! });
+            if (swapped) o.secrets.delete(c.ref!); else o.secrets.delete(ref);
+          }
+          tokens.set(connectionId, { token: r.accessToken, until: Date.now() + (Math.min(r.expiresIn, 3600) - 120) * 1000 });
+          return r.accessToken;
+        } catch (e) {
+          if (e instanceof MicrosoftAdsError && e.reconnect) markReconnect(connectionId);
+          throw e;
+        } finally { refreshing.delete(connectionId); }
+      })();
+      refreshing.set(connectionId, run);
+      return run;
     }
     if (c.provider === 'x') {
       const busy = refreshing.get(connectionId);
@@ -263,6 +297,7 @@ export function createConnections(o: ConnectionsConfig) {
       const stored = JSON.parse(o.secrets.get(ref));
       if (provider === 'meta') await o.meta.revoke(stored.accessToken);
       else if (provider === 'linkedin') await li.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'linkedin'), stored.accessToken);
+      else if (provider === 'microsoft') { /* Microsoft has no revoke call; the person removes the app in their Microsoft account */ }
       else if (provider === 'x') await x.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'x'), stored.refreshToken);
       else await o.google.revoke(stored.refreshToken);
     } catch { /* the token is deleted either way */ }
@@ -490,6 +525,22 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Microsoft Advertising results for the last 30 days, with search terms (Media buying, SEO paid). */
+  async function microsoftAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return microsoftAdsData(clientId); }
+  async function microsoftAdsData(clientId: string): Promise<Record<string, any>> {
+    const acct = selected(clientId, ['microsoft_ads_account'])[0];
+    if (!acct || !o.microsoftAds) return { connected: false };
+    try {
+      return await cached(`msads|${clientId}|${acct.ext}`, async () => {
+        if (acct.status !== 'connected') throw new MicrosoftAdsError(409, 'Reconnect this Microsoft account', true);
+        return { connected: true, account: acct.label, ...(await o.microsoftAds!.report(await accessToken(acct.conn), acct.ext)) };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, account: acct.label, error: (e as Error).message, reconnect: (e as MicrosoftAdsError).reconnect };
+      throw e;
+    }
+  }
+
   /** The Social tab: the selected Facebook Page's followers and recent posts. */
   async function social(m: Member, clientId: string) {
     allowed(m, clientId, 'social');
@@ -537,6 +588,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

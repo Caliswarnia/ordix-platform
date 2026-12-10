@@ -1,5 +1,6 @@
 // Paid media builder: draft a campaign step by step, then launch, pause, resume or change its budget on the
-// client's own ad account: Meta (Marketing API) or Google Ads Search campaigns (060, googleads.ts).
+// client's own ad account: Meta (Marketing API), Google Ads Search campaigns (060, googleads.ts) or Microsoft
+// Advertising Search campaigns (062, microsoftads.ts; built like Google's).
 //
 // Drafts are written as the member (row-level security: ads edit, the client must be reachable). Live actions
 // (launch, resume, budget) follow the agency's setting: 'immediate' runs them for anyone with ads edit;
@@ -10,13 +11,14 @@ import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, OBJECTIVES, type Meta } from './meta.ts';
 import type { Connections } from './connections.ts';
 import { GoogleAdsError, GEO, type GoogleAds } from './googleads.ts';
+import { MicrosoftAdsError, COUNTRY_NAMES, type MicrosoftAds } from './microsoftads.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 export type Action = 'launch' | 'resume' | 'budget';
 export type Guardrails = { dailyCap: number | null; monthlyCap: number | null; maxIncreasePct: number; alertPct: number; updatedBy: string; updatedAt: string };
 export const DAYS_A_MONTH = 30.4;
 export interface Campaign {
-  id: string; client_id: string; channel: 'meta' | 'google'; name: string; objective: string; special_category: string;
+  id: string; client_id: string; channel: 'meta' | 'google' | 'microsoft'; name: string; objective: string; special_category: string;
   countries: string[]; cities: string; age_min: number; age_max: number; daily_budget: number; start_date: string | null; end_date: string | null;
   page_id: string; headline: string; primary_text: string; link_url: string; image_url: string; call_to_action: string;
   status: string; pending: { action: Action; budget?: number; prev: string } | null; ad_account: string;
@@ -48,9 +50,13 @@ export function listOf(x: unknown, commas: boolean): string[] {
   return [...new Set(raw.map(v => v.replace(/\s+/g, ' ').trim()).filter(Boolean))];
 }
 const pgArray = (a: string[]) => '{' + a.map(v => '"' + v.replace(/["\\]/g, '') + '"').join(',') + '}';
-const ACCOUNT = { meta: 'meta_ad_account', google: 'google_ads_account' } as const;
+const ACCOUNT = { meta: 'meta_ad_account', google: 'google_ads_account', microsoft: 'microsoft_ads_account' } as const;
+const PLATFORM = { meta: 'Meta', google: 'Google Ads', microsoft: 'Microsoft Advertising' } as const;
+/** An ad platform error as the app's error, keeping the platform's own message. */
+const platformError = (e: unknown) => e instanceof GoogleAdsError || e instanceof MicrosoftAdsError || e instanceof MetaError
+  ? new AuthError(e.status === 429 ? 429 : e.status === 409 ? 409 : 502, e.message) : e;
 
-export function createPaidMedia(o: { db: DbConfig; connections: Connections; meta: Meta; googleAds?: GoogleAds }) {
+export function createPaidMedia(o: { db: DbConfig; connections: Connections; meta: Meta; googleAds?: GoogleAds; microsoftAds?: MicrosoftAds }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   /** System write with the member as the actor, after the access checks have passed. */
@@ -78,11 +84,13 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (!d.ok) throw new AuthError(403, 'Your role doesn’t include paid media for this client');
     const acct = o.connections.selected(clientId, ['meta_ad_account'])[0] ?? null;
     const gacct = o.connections.selected(clientId, ['google_ads_account'])[0] ?? null;
+    const macct = o.connections.selected(clientId, ['microsoft_ads_account'])[0] ?? null;
     const pages = q<{ id: string; label: string }[]>(`
       SELECT coalesce(json_agg(DISTINCT jsonb_build_object('id', p.external_id, 'label', p.label)), '[]')
       FROM connection_properties p JOIN connections c ON c.id = p.connection_id
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     return { ...d, adAccount: acct ? { label: acct.label, status: acct.status } : null, googleAccount: gacct ? { label: gacct.label, status: gacct.status } : null,
+             microsoftAccount: macct ? { label: macct.label, status: macct.status } : null, microsoftReady: !!o.microsoftAds?.configured,
              countries: Object.keys(GEO), pages,
              objectives: Object.entries(OBJECTIVES).map(([key, v]) => ({ key, label: v.label })) };
   }
@@ -99,19 +107,21 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
       } else v[k] = x == null ? '' : String(x).trim().slice(0, k === 'primary_text' ? 2000 : 255);
     }
     if (!v.name) throw new AuthError(400, 'Give the campaign a name');
-    const channel = input.channel === 'google' ? 'google' : 'meta';
+    const channel = input.channel === 'google' || input.channel === 'microsoft' ? input.channel : 'meta';
+    const who = channel === 'microsoft' ? 'Microsoft' : 'Google';
     const kw = listOf(input.keywords, true).map(k => k.toLowerCase()), neg = listOf(input.negatives, true).map(k => k.toLowerCase());
     const heads = listOf(input.headlines, false), descs = listOf(input.descriptions, false);
     const mt = ['broad', 'phrase', 'exact'].includes(String(input.match_type)) ? String(input.match_type) : 'phrase';
     const cpc = input.max_cpc === '' || input.max_cpc == null ? '' : String(Number(input.max_cpc));
-    if (channel === 'google') {
+    if (channel !== 'meta') {
       if (kw.length > 200 || kw.some(k => k.length > 80 || k.split(' ').length > 10)) throw new AuthError(400, 'Use up to 200 keywords, each up to 80 characters and 10 words');
       if (neg.length > 500 || neg.some(k => k.length > 80)) throw new AuthError(400, 'Use up to 500 negative keywords, each up to 80 characters');
-      if (heads.length > 15 || heads.some(h => h.length > 30)) throw new AuthError(400, 'Google allows up to 15 headlines of up to 30 characters');
-      if (descs.length > 4 || descs.some(h => h.length > 90)) throw new AuthError(400, 'Google allows up to 4 descriptions of up to 90 characters');
+      if (heads.length > 15 || heads.some(h => h.length > 30)) throw new AuthError(400, `${who} allows up to 15 headlines of up to 30 characters`);
+      if (descs.length > 4 || descs.some(h => h.length > 90)) throw new AuthError(400, `${who} allows up to 4 descriptions of up to 90 characters`);
       if (cpc && !(Number(cpc) >= 0.01 && Number(cpc) <= 1000)) throw new AuthError(400, 'Set the most to pay per click between 0.01 and 1,000, or leave it empty');
-      const bad = v.countries.slice(1, -1).split(',').filter(c => !GEO[c]);
-      if (bad.length) throw new AuthError(400, `Google campaigns can target ${Object.keys(GEO).join(', ')} for now (not ${bad.join(', ')})`);
+      const known = channel === 'microsoft' ? COUNTRY_NAMES : GEO;
+      const bad = v.countries.slice(1, -1).split(',').filter(c => !(c in known));
+      if (bad.length) throw new AuthError(400, `${who} campaigns can target ${Object.keys(known).join(', ')} for now (not ${bad.join(', ')})`);
       v.special_category = 'none'; v.page_id = ''; v.objective = 'traffic';
     }
     Object.assign(v, { keywords: pgArray(kw), negatives: pgArray(neg), headlines: pgArray(heads), descriptions: pgArray(descs), match_type: mt, max_cpc: cpc, channel });
@@ -138,18 +148,19 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
   }
 
   function readyToLaunch(c: Campaign) {
-    const missing = c.channel === 'google'
+    const missing = c.channel !== 'meta'
       ? [!c.link_url && 'a website link', !c.keywords.length && 'keywords', c.headlines.length < 3 && 'at least 3 headlines', c.descriptions.length < 2 && 'at least 2 descriptions'].filter(Boolean)
       : [!c.page_id && 'a Facebook Page', !c.link_url && 'a website link', !c.primary_text && 'the ad text', !c.headline && 'a headline'].filter(Boolean);
     if (missing.length) throw new AuthError(400, `Add ${missing.join(', ')} before launching`);
     if (c.channel === 'google' && !o.googleAds) throw new AuthError(409, 'Google Ads isn’t set up on this server');
+    if (c.channel === 'microsoft' && !o.microsoftAds?.configured) throw new AuthError(409, 'Microsoft Advertising isn’t set up on this server yet (it needs a developer token)');
   }
   /** The client's selected ad account for the campaign's channel, checked against where the campaign already runs. */
   function account(c: Campaign, launched: boolean) {
     const acct = o.connections.selected(c.client_id, [ACCOUNT[c.channel]])[0];
-    const where = c.channel === 'google' ? 'Google Ads' : 'Meta Ads Manager';
+    const where = c.channel === 'meta' ? 'Meta Ads Manager' : PLATFORM[c.channel];
     if (!acct) throw new AuthError(409, launched ? `The ad account this campaign runs in is no longer connected; change it in ${where}`
-      : `Choose this client’s ${c.channel === 'google' ? 'Google Ads account' : 'Meta ad account'} in Connected accounts first`);
+      : `Choose this client’s ${c.channel === 'meta' ? 'Meta ad account' : PLATFORM[c.channel] + ' account'} in Connected accounts first`);
     if (launched && acct.ext !== c.ad_account) throw new AuthError(409, `The ad account this campaign runs in is no longer connected; change it in ${where}`);
     return acct;
   }
@@ -180,10 +191,36 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     }
   }
 
+  /** Creates the Microsoft Search campaign piece by piece (resuming where an earlier attempt stopped), then switches it on. */
+  async function runLaunchMicrosoft(actor: string, c: Campaign): Promise<Campaign> {
+    const acct = account(c, false), ms = o.microsoftAds!;
+    if (c.ad_account && c.ad_account !== acct.ext && c.ext_campaign) throw new AuthError(409, 'This campaign was started in another ad account; copy it into a new draft');
+    sys(actor, c.id, `status = 'launching', pending = NULL, error = NULL`);
+    try {
+      const token = await o.connections.accessToken(acct.conn), ext = acct.ext;
+      let cur = c;
+      const step = (name: string) => cur.google_steps.includes(name);
+      const done = (name: string) => (cur = sys(actor, c.id, `google_steps = array_append(google_steps, :'step')`, { step: name }));
+      if (!cur.ext_campaign) cur = sys(actor, c.id, `ext_campaign = :'x', ad_account = :'a'`, { x: await ms.createCampaign(token, ext, { name: c.name, budget: Number(c.daily_budget), maxCpc: c.max_cpc == null ? null : Number(c.max_cpc) }), a: ext });
+      if (!step('targeting')) { await ms.targetCampaign(token, ext, cur.ext_campaign!, c.countries); done('targeting'); }
+      if (!step('negatives')) { await ms.addNegatives(token, ext, cur.ext_campaign!, c.negatives); done('negatives'); }
+      if (!cur.ext_adset) cur = sys(actor, c.id, `ext_adset = :'x'`, { x: await ms.createAdGroup(token, ext, cur.ext_campaign!, `${c.name} · ad group`) });
+      if (!step('keywords')) { await ms.addKeywords(token, ext, cur.ext_adset!, c.keywords, c.match_type); done('keywords'); }
+      if (!cur.ext_ad) cur = sys(actor, c.id, `ext_ad = :'x'`, { x: await ms.createAd(token, ext, cur.ext_adset!, { finalUrl: c.link_url, headlines: c.headlines, descriptions: c.descriptions }) });
+      await ms.setStatus(token, ext, cur.ext_campaign!, true);
+      return sys(actor, c.id, `status = 'active', launched_at = coalesce(launched_at, now())`);
+    } catch (e) {
+      const msg = e instanceof MicrosoftAdsError || e instanceof AuthError ? e.message : 'Launch failed. Try again.';
+      sys(actor, c.id, `status = 'failed', error = :'e'`, { e: msg });
+      throw new AuthError(e instanceof MicrosoftAdsError && (e.status === 429 || e.status === 409) ? e.status : 502, msg);
+    }
+  }
+
   /** Creates everything on Meta (resuming where an earlier attempt stopped), then switches it on. */
   async function runLaunch(actor: string, c: Campaign): Promise<Campaign> {
     readyToLaunch(c);
     if (c.channel === 'google') return runLaunchGoogle(actor, c);
+    if (c.channel === 'microsoft') return runLaunchMicrosoft(actor, c);
     const acct = o.connections.selected(c.client_id, ['meta_ad_account'])[0];
     if (!acct) throw new AuthError(409, 'Choose this client’s Meta ad account in Connected accounts first');
     if (c.ad_account && c.ad_account !== acct.ext && c.ext_campaign) throw new AuthError(409, 'This campaign was started in another ad account; copy it into a new draft');
@@ -224,6 +261,13 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (action === 'launch') return runLaunch(actor, c);
     const acct = account(c, true);
     const token = await o.connections.accessToken(acct.conn);
+    if (c.channel === 'microsoft') {
+      try {
+        if (action === 'resume') { await o.microsoftAds!.setStatus(token, acct.ext, c.ext_campaign!, true); return sys(actor, c.id, `status = 'active', pending = NULL`); }
+        await o.microsoftAds!.setBudget(token, acct.ext, c.ext_campaign!, budget!);
+      } catch (e) { throw platformError(e); }
+      return sys(actor, c.id, `daily_budget = :'b'::numeric, status = :'s', pending = NULL`, { b: String(budget), s: c.pending?.prev ?? c.status });
+    }
     if (c.channel === 'google') {
       try {
         if (action === 'resume') { await o.googleAds!.setStatus(token, acct.ext, c.ext_campaign!, true); return sys(actor, c.id, `status = 'active', pending = NULL`); }
@@ -302,6 +346,8 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     if (camp.channel === 'google') {
       try { await o.googleAds!.setStatus(token, acct.ext, camp.ext_campaign!, false); }
       catch (e) { if (e instanceof GoogleAdsError) throw new AuthError(502, e.message); throw e; }
+    } else if (camp.channel === 'microsoft') {
+      try { await o.microsoftAds!.setStatus(token, acct.ext, camp.ext_campaign!, false); } catch (e) { throw platformError(e); }
     } else await o.meta.setStatus(token, camp.ext_campaign!, false);
     return sys(actor, camp.id, `status = 'paused'`);
   }
@@ -314,7 +360,7 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
   }
   async function negativesAs(actor: string, camp: Campaign, input: unknown): Promise<Campaign> {
     const id = camp.id;
-    if (camp.channel !== 'google') throw new AuthError(409, 'Negative keywords are for Google campaigns');
+    if (camp.channel === 'meta') throw new AuthError(409, 'Negative keywords are for Google and Microsoft campaigns');
     const list = listOf(input, true).map(k => k.toLowerCase()).filter(k => !camp.negatives.includes(k));
     if (!list.length) throw new AuthError(400, 'Enter negative keywords that aren’t on this campaign yet');
     if (list.length > 50 || list.some(k => k.length > 80)) throw new AuthError(400, 'Add up to 50 negative keywords at a time, each up to 80 characters');
@@ -324,8 +370,11 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     }
     if (!['active', 'paused'].includes(camp.status)) throw new AuthError(409, `This campaign is ${camp.status.replace('_', ' ')}`);
     const acct = account(camp, true);
-    try { await o.googleAds!.addNegatives(await o.connections.accessToken(acct.conn), acct.ext, camp.ext_campaign, list); }
-    catch (e) { if (e instanceof GoogleAdsError) throw new AuthError(e.status === 429 ? 429 : 502, e.message); throw e; }
+    try {
+      const tok = await o.connections.accessToken(acct.conn);
+      if (camp.channel === 'microsoft') await o.microsoftAds!.addNegatives(tok, acct.ext, camp.ext_campaign, list);
+      else await o.googleAds!.addNegatives(tok, acct.ext, camp.ext_campaign, list);
+    } catch (e) { throw e instanceof GoogleAdsError ? new AuthError(e.status === 429 ? 429 : 502, e.message) : platformError(e); }
     return sys(actor, id, `negatives = negatives || :'n'::text[]`, { n: pgArray(list) });
   }
 
