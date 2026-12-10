@@ -172,7 +172,7 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     if (!['active', 'paused'].includes(c.status)) return 'only an active or paused campaign’s budget can change';
     return o.paid.blocked(c, 'budget', Math.round(p.budget * 100) / 100);
   }
-  function save(actor: string, clientId: string, p: Proposal, source: 'agent' | 'assistant') {
+  function save(actor: string, clientId: string, p: Proposal, source: 'agent' | 'assistant' | 'rule') {
     const camp = ['pause', 'resume', 'budget', 'negatives'].includes(p.kind) ? p.campaign_id : '';
     const kw = p.kind === 'keywords' || p.kind === 'negatives' ? [...new Set(p.keywords.map(x => String(x).toLowerCase().trim()).filter(Boolean))] : [];
     return q<{ id: string }>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
@@ -299,6 +299,12 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
     return { status: 'dismissed' };
   }
 
-  return { overview, setGuardrails, keywordAnalysis, propose, runAgent, apply, dismiss };
+  /** Rules (061) queue proposals as themselves; the same checks as the media buyer's. */
+  function queue(actor: string, clientId: string, p: Proposal): string | null {
+    expire(clientId);
+    return invalid(clientId, p, campaigns(clientId)) ?? (save(actor, clientId, p, 'rule'), null);
+  }
+
+  return { overview, setGuardrails, keywordAnalysis, propose, runAgent, apply, dismiss, queue };
 }
 export type MediaBuying = ReturnType<typeof createMediaBuying>;

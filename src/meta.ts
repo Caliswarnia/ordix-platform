@@ -264,7 +264,7 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
         get(`${adAccountId}/insights`, token, { fields: 'spend,date_start,date_stop', time_range: JSON.stringify({ since, until }), time_increment: '7' }),
         get(`${adAccountId}/insights`, token, { fields, time_range: JSON.stringify({ since: addDays(until, -27), until }) }),
         get(`${adAccountId}/insights`, token, { fields: 'spend', time_range: JSON.stringify({ since: prevSince, until: prevUntil }) }),
-        get(`${adAccountId}/insights`, token, { level: 'campaign', fields: 'campaign_name,spend,clicks,actions,purchase_roas', time_range: JSON.stringify({ since: addDays(until, -27), until }), sort: 'spend_descending', limit: '10' }),
+        get(`${adAccountId}/insights`, token, { level: 'campaign', fields: 'campaign_id,campaign_name,spend,clicks,actions,purchase_roas', time_range: JSON.stringify({ since: addDays(until, -27), until }), sort: 'spend_descending', limit: '10' }),
       ]);
       const t = total.data?.[0] ?? {};
       const spend = Number(t.spend ?? 0);
@@ -275,8 +275,8 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
         totals: { spend, spendPrev: Number(prev.data?.[0]?.spend ?? 0), impressions: Number(t.impressions ?? 0), clicks: Number(t.clicks ?? 0),
           leads: actionTotal(t.actions, LEAD_TYPES), purchases: actionTotal(t.actions, PURCHASE_TYPES), purchaseValue,
           roas: spend > 0 && purchaseValue > 0 ? purchaseValue / spend : null },
-        campaigns: (campaigns.data ?? []).map((c: { campaign_name: string; spend: string; clicks: string; actions?: { action_type: string; value: string }[] }) =>
-          ({ name: c.campaign_name, spend: Number(c.spend ?? 0), clicks: Number(c.clicks ?? 0), leads: actionTotal(c.actions, LEAD_TYPES) })),
+        campaigns: (campaigns.data ?? []).map((c: { campaign_id?: string; campaign_name: string; spend: string; clicks: string; actions?: { action_type: string; value: string }[] }) =>
+          ({ ...(c.campaign_id ? { id: c.campaign_id } : {}), name: c.campaign_name, spend: Number(c.spend ?? 0), clicks: Number(c.clicks ?? 0), leads: actionTotal(c.actions, LEAD_TYPES) })),
       };
     },
   };

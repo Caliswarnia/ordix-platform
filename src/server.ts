@@ -22,6 +22,7 @@ import { createLinkedIn, type LinkedIn } from './linkedin.ts';
 import { createPaidMedia } from './paidmedia.ts';
 import { createGoogleAds, type GoogleAds } from './googleads.ts';
 import { createMediaBuying } from './mediabuying.ts';
+import { createMediaRules } from './mediarules.ts';
 import { createSocial } from './social.ts';
 import { createSiteHealth } from './sitehealth.ts';
 import { createAssistant } from './assistant.ts';
@@ -106,6 +107,7 @@ export interface AppOptions {
   alertsSchedule?: boolean;                               // hourly alert checks and email digests (off in tests)
   mailer?: Mailer;                                        // outgoing email (Amazon SES); tests pass a fake
   localSchedule?: boolean;                                // weekly map-pack grid scans for local keywords (off in tests)
+  mediaRulesSchedule?: boolean;                           // hourly: media buying rules due their daily check (off in tests)
   rankSchedule?: boolean;                                 // daily rank checks for tracked keywords (off in tests)
   opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/GoDaddy/AWS calls for the ops agent and agency infrastructure (tests pass a fake)
   assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)
@@ -140,6 +142,12 @@ export function createAppServer(o: AppOptions): Server {
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
   const paid = createPaidMedia({ db: o.db, connections, meta: metaApi, googleAds: googleAdsApi });
   const media = createMediaBuying({ db: o.db, secrets: o.secrets, connections, paid, fetchFn: o.assistantFetch });
+  const rules = createMediaRules({ db: o.db, connections, paid, media });
+  if (o.mediaRulesSchedule) {
+    // Hourly: media buying rules that are on and haven't been checked for about a day.
+    const tick = () => { rules.tick().catch(e => console.error(e)); };
+    setTimeout(tick, 25 * 60_000).unref(); setInterval(tick, 3600_000).unref();
+  }
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   if (o.socialSchedule) {
@@ -223,7 +231,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
 
@@ -370,6 +378,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
   createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined), aiSchedule: process.env.AI_SCHEDULE !== '0',
-    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
+    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', mediaRulesSchedule: process.env.MEDIA_RULES_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`${BRAND} at http://127.0.0.1:${port}`));
 }

@@ -1426,6 +1426,8 @@
       d.campaigns.forEach(function (c) { if (c.channel === 'google' && c.extCampaign && (c.status === 'active' || c.status === 'paused') && d.edit) mine[c.extCampaign] = c; });
       html += googleResults(d.google ? Object.assign({ connected: true, currency: p.currency }, d.google) : null, mine);
 
+      html += '<div id="mr"></div>';
+
       // Paid keyword analysis
       var k = d.keywords, verdict = { 'paid opportunity': 'p-good', 'support organic': 'p-info', 'ranks organically': '', 'no data': '' };
       html += '<div class="card"><div class="card-h"><h3>Paid keyword analysis</h3><span class="small muted">From the client’s tracked keywords</span></div><div class="card-b"><p class="muted small">Estimates assume ' + Math.round(k.ctr * 100) + '% of a keyword’s monthly searches click a top ad, at its average cost per click. Keywords where the client already ranks in the top 3 organically are lower priority for paid.' +
@@ -1436,6 +1438,7 @@
       }).join('') + '</tbody></table></div>';
       html += '</div>';
       $('panel').innerHTML = html;
+      loadRules(clientId, two);
 
       if ($('mg-save')) $('mg-save').addEventListener('click', function () {
         api('POST', '/api/clients/' + clientId + '/guardrails', { dailyCap: $('mg-d').value, monthlyCap: $('mg-m').value, maxIncreasePct: Number($('mg-i').value), alertPct: Number($('mg-a').value) }).then(function (x) {
@@ -1464,6 +1467,101 @@
       }); });
     });
   }
+  // Rules (061): conditions checked once a day that act (set by approvers) or propose; what they did.
+  var RULE_ACT = { pause: 'Pause the campaign', lower_budget: 'Lower its daily budget', raise_budget: 'Raise its daily budget', block_terms: 'Block those search terms', flag: 'Flag it for a person' };
+  var RULE_OUT = { done: ['Done', 'p-good'], proposed: ['Proposed', 'p-info'], waiting_approval: ['Waiting for approval', 'p-warn'], blocked: ['Stopped by guardrails', 'p-warn'], failed: ['Failed', 'p-bad'] };
+  var ruleForm = null;
+  function loadRules(clientId, two) {
+    api('GET', '/api/clients/' + clientId + '/media-rules').then(function (r) {
+      if (!$('mr') || route.client !== clientId || r.status !== 200) return;
+      var d = r.data;
+      if (ruleForm && ruleForm.clientId !== clientId) ruleForm = null;
+      var what = function (x) {
+        return esc(d.metrics[x.metric]) + ': <b>' + two(x.threshold) + '</b> → ' + esc(RULE_ACT[x.action]) + (x.change_pct ? ' by ' + x.change_pct + '%' : '') +
+          ' <span class="small muted">(' + (x.channel === 'any' ? 'all campaigns' : x.channel === 'meta' ? 'Meta campaigns' : 'Google campaigns') + ', at most once every ' + x.cooldown_days + ' days per campaign)</span>';
+      };
+      var html = '<div class="card"><div class="card-h"><h3>Rules</h3><div class="row">' +
+        (d.edit && d.rules.length ? '<button class="btn btn-s" id="mr-run">Run now</button>' : '') + (d.edit ? '<button class="btn btn-s btn-p" id="mr-new">New rule</button>' : '') + '</div></div>' +
+        '<div class="card-b"><p class="muted small">Rules check running campaigns once a day against the last 30 days of Google Ads and 28 days of Meta numbers (conversions on Meta are leads). A rule that acts makes the change itself and is set by someone with Paid media approve access; a rule that proposes adds it to the media buyer’s proposals. Both stay inside the spend guardrails.</p></div>';
+      if (ruleForm) html += ruleFormHtml(d);
+      if (!d.rules.length && !ruleForm) html += '<div class="empty"><b>No rules yet</b><span>For example: pause a campaign that spent 300 with no conversions, or block Google search terms that spent 50 without converting.</span></div>';
+      else if (d.rules.length) html += '<div class="tw"><table><thead><tr><th>Rule</th><th>When and what</th><th>Mode</th><th></th></tr></thead><tbody>' + d.rules.map(function (x) {
+        return '<tr><td><b>' + esc(x.name) + '</b><div class="small muted">' + (x.last_run_at ? 'Checked ' + esc(new Date(x.last_run_at).toLocaleString()) : 'Not checked yet') + '</div></td><td>' + what(x) + '</td>' +
+          '<td><span class="pill ' + (x.mode === 'act' ? 'p-warn' : 'p-info') + '">' + (x.mode === 'act' ? 'Acts' : 'Proposes') + '</span>' + (x.enabled ? '' : ' <span class="pill">Off</span>') + '</td><td><div class="row">' +
+          (d.edit ? '<button class="btn btn-s" data-mr="' + (x.enabled ? 'off' : 'on') + '" data-id="' + x.id + '">' + (x.enabled ? 'Turn off' : 'Turn on') + '</button>' +
+            (x.mode !== 'act' || d.approve ? '<button class="btn btn-s" data-mr-edit="' + x.id + '">Edit</button>' : '') +
+            '<button class="btn btn-s" data-mr="remove" data-id="' + x.id + '">Remove</button>' : '') + '</div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+      if (d.runs.length) html += '<div class="card-b"><h4>What rules did</h4><ul class="log">' + d.runs.map(function (x) {
+        var o = RULE_OUT[x.outcome] || [x.outcome, ''];
+        return '<li><span class="small muted">' + esc(new Date(x.at).toLocaleString()) + '</span><span><span class="pill ' + o[1] + '">' + o[0] + '</span> <b>' + esc(x.rule) + '</b>' + (x.campaign ? ' · ' + esc(x.campaign) : '') +
+          '<br><span class="small">' + esc(x.detail) + '</span>' + (x.terms.length ? '<br><span class="small muted">' + x.terms.map(esc).join(', ') + '</span>' : '') + '</span></li>';
+      }).join('') + '</ul></div>';
+      $('mr').innerHTML = html + '</div>';
+
+      if ($('mr-new')) $('mr-new').addEventListener('click', function () {
+        ruleForm = { clientId: clientId, name: '', channel: 'any', metric: 'spend_no_conversions', threshold: 300, action: 'pause', change_pct: 20, mode: 'propose', cooldown_days: 7 };
+        loadRules(clientId, two);
+      });
+      if ($('mr-run')) $('mr-run').addEventListener('click', function () {
+        var b = this; b.disabled = true; b.textContent = 'Checking…';
+        api('POST', '/api/clients/' + clientId + '/media-rules/run', {}).then(function (x) {
+          toast(x.status === 200 ? (x.data.hits ? x.data.hits + ' thing' + (x.data.hits === 1 ? '' : 's') + ' found; see What rules did' : 'Checked ' + x.data.rules + ' rules; nothing to do') : x.data.error);
+          loadMedia(); loadPaid();
+        });
+      });
+      $('mr').querySelectorAll('[data-mr]').forEach(function (b) { b.addEventListener('click', function () {
+        if (b.dataset.mr === 'remove' && !confirm('Remove this rule? Its history stays.')) return;
+        api('POST', '/api/media-rules/' + b.dataset.id + '/' + b.dataset.mr, {}).then(function (x) { if (x.status !== 200) toast(x.data.error); loadRules(clientId, two); });
+      }); });
+      $('mr').querySelectorAll('[data-mr-edit]').forEach(function (b) { b.addEventListener('click', function () {
+        var x = d.rules.find(function (y) { return y.id === b.dataset.mrEdit; });
+        ruleForm = Object.assign({}, x, { clientId: clientId, change_pct: x.change_pct || 20 });
+        loadRules(clientId, two);
+      }); });
+      if (ruleForm) wireRuleForm(clientId, two, d);
+    });
+  }
+  function ruleFormHtml(d) {
+    var f = ruleForm;
+    var sel = function (id, list, cur) { return '<select id="mrf-' + id + '">' + list.map(function (o) { return '<option value="' + o[0] + '"' + (String(cur) === String(o[0]) ? ' selected' : '') + (o[2] ? ' disabled' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>'; };
+    var fld = function (id, label, html) { return '<div class="field"><label for="mrf-' + id + '">' + esc(label) + '</label>' + html + '</div>'; };
+    return '<form id="mrf" class="card-b" novalidate><div class="form-grid">' +
+      fld('name', 'Rule name', '<input id="mrf-name" maxlength="120" value="' + esc(f.name) + '">') +
+      fld('channel', 'Campaigns', sel('channel', [['any', 'All running campaigns'], ['meta', 'Meta campaigns'], ['google', 'Google campaigns']], f.channel)) +
+      fld('metric', 'When', sel('metric', Object.keys(d.metrics).map(function (k) { return [k, d.metrics[k]]; }), f.metric)) +
+      fld('threshold', 'Amount (account currency)', '<input id="mrf-threshold" type="number" min="0.01" step="0.01" value="' + esc(f.threshold) + '">') +
+      fld('action', 'Then', sel('action', Object.keys(RULE_ACT).map(function (k) { return [k, RULE_ACT[k]]; }), f.action)) +
+      fld('change_pct', 'Budget change (%)', '<input id="mrf-change_pct" type="number" min="1" max="100" value="' + esc(f.change_pct) + '">') +
+      fld('mode', 'How', sel('mode', [['propose', 'Propose it for a person to apply'], ['act', 'Do it right away' + (d.approve ? '' : ' (needs approve access)'), !d.approve]], f.mode)) +
+      fld('cooldown_days', 'Wait between actions on a campaign (days)', '<input id="mrf-cooldown_days" type="number" min="1" max="90" value="' + esc(f.cooldown_days) + '">') +
+      '</div><p class="err" id="mrf-err"></p><div class="row"><button type="button" class="btn" id="mrf-cancel">Cancel</button><button class="btn btn-p" type="submit">' + (f.id ? 'Save rule' : 'Add rule') + '</button></div></form>';
+  }
+  function wireRuleForm(clientId, two, d) {
+    var sync = function () {
+      var m = $('mrf-metric').value, a = $('mrf-action');
+      if (m === 'search_term_no_conversions') { a.value = 'block_terms'; $('mrf-channel').value = 'google'; }
+      else if (a.value === 'block_terms') a.value = m === 'cost_per_conversion_below' ? 'raise_budget' : 'pause';
+      if (m === 'cost_per_conversion_below' && ['pause', 'lower_budget'].indexOf(a.value) >= 0) a.value = 'raise_budget';
+      if (m !== 'cost_per_conversion_below' && a.value === 'raise_budget') a.value = 'pause';
+      $('mrf-change_pct').disabled = ['lower_budget', 'raise_budget'].indexOf(a.value) < 0;
+    };
+    $('mrf-metric').addEventListener('change', sync); $('mrf-action').addEventListener('change', sync); sync();
+    $('mrf-name').focus();
+    $('mrf-cancel').addEventListener('click', function () { ruleForm = null; loadRules(clientId, two); });
+    $('mrf').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var b = { id: ruleForm.id };
+      ['name', 'channel', 'metric', 'threshold', 'action', 'change_pct', 'mode', 'cooldown_days'].forEach(function (k) { b[k] = $('mrf-' + k).value; });
+      b.threshold = Number(b.threshold); b.cooldown_days = Number(b.cooldown_days);
+      b.change_pct = ['lower_budget', 'raise_budget'].indexOf(b.action) >= 0 ? Number(b.change_pct) : null;
+      api('POST', '/api/clients/' + clientId + '/media-rules', b).then(function (x) {
+        if (x.status !== 200) { $('mrf-err').textContent = x.data.error; return; }
+        toast('Rule saved'); ruleForm = null; loadRules(clientId, two);
+      });
+    });
+  }
+
   function loadAds() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/ads').then(function (r) {

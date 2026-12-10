@@ -294,33 +294,52 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
   async function pause(m: Member, id: string): Promise<Campaign> {
     const { edit, camp } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow changing paid media');
+    return pauseAs(m.email, camp);
+  }
+  async function pauseAs(actor: string, camp: Campaign): Promise<Campaign> {
     if (camp.status !== 'active') throw new AuthError(409, 'Only a running campaign can be paused');
     const acct = account(camp, true), token = await o.connections.accessToken(acct.conn);
     if (camp.channel === 'google') {
       try { await o.googleAds!.setStatus(token, acct.ext, camp.ext_campaign!, false); }
       catch (e) { if (e instanceof GoogleAdsError) throw new AuthError(502, e.message); throw e; }
     } else await o.meta.setStatus(token, camp.ext_campaign!, false);
-    return sys(m.email, id, `status = 'paused'`);
+    return sys(actor, camp.id, `status = 'paused'`);
   }
 
   /** Google: adds negative keywords to a launched campaign (a cost-saving action, so it runs at once for ads edit). */
   async function addNegatives(m: Member, id: string, input: unknown): Promise<Campaign> {
     const { edit, camp } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow changing paid media');
+    return negativesAs(m.email, camp, input);
+  }
+  async function negativesAs(actor: string, camp: Campaign, input: unknown): Promise<Campaign> {
+    const id = camp.id;
     if (camp.channel !== 'google') throw new AuthError(409, 'Negative keywords are for Google campaigns');
     const list = listOf(input, true).map(k => k.toLowerCase()).filter(k => !camp.negatives.includes(k));
     if (!list.length) throw new AuthError(400, 'Enter negative keywords that aren’t on this campaign yet');
     if (list.length > 50 || list.some(k => k.length > 80)) throw new AuthError(400, 'Add up to 50 negative keywords at a time, each up to 80 characters');
     if (camp.negatives.length + list.length > 500) throw new AuthError(400, 'A campaign can have up to 500 negative keywords here');
     if (!camp.ext_campaign) {   // not launched yet: they go in with the launch
-      return sys(m.email, id, `negatives = negatives || :'n'::text[]`, { n: pgArray(list) });
+      return sys(actor, id, `negatives = negatives || :'n'::text[]`, { n: pgArray(list) });
     }
     if (!['active', 'paused'].includes(camp.status)) throw new AuthError(409, `This campaign is ${camp.status.replace('_', ' ')}`);
     const acct = account(camp, true);
     try { await o.googleAds!.addNegatives(await o.connections.accessToken(acct.conn), acct.ext, camp.ext_campaign, list); }
     catch (e) { if (e instanceof GoogleAdsError) throw new AuthError(e.status === 429 ? 429 : 502, e.message); throw e; }
-    return sys(m.email, id, `negatives = negatives || :'n'::text[]`, { n: pgArray(list) });
+    return sys(actor, id, `negatives = negatives || :'n'::text[]`, { n: pgArray(list) });
   }
+
+  /** Rules (061) acting unattended: a rule that acts was set by an approver, so its changes run as approved; the
+   *  guardrails still apply (run() checks them). The actor names the rule in the audit log. */
+  const unattended = {
+    campaign: (id: string) => q<Campaign | null>(`SELECT to_json(p) FROM paid_campaigns p WHERE id = :'id'::uuid;`, { id }),
+    pause: (actor: string, c: Campaign) => pauseAs(actor, c),
+    budget: (actor: string, c: Campaign, budget: number) => {
+      if (!['active', 'paused'].includes(c.status)) throw new AuthError(409, `This campaign is ${c.status.replace('_', ' ')}`);
+      return run(actor, c, 'budget', budget);
+    },
+    negatives: (actor: string, c: Campaign, terms: string[]) => negativesAs(actor, c, terms),
+  };
 
   function setMode(m: Member, mode: string): void {
     if (mode !== 'immediate' && mode !== 'approve_first') throw new AuthError(400, 'Choose immediate or approve_first');
@@ -328,6 +347,6 @@ export function createPaidMedia(o: { db: DbConfig; connections: Connections; met
     catch (e) { throw new AuthError(403, dbMessage(e, 'Only the agency owner can change this')); }
   }
 
-  return { overview, saveDraft, live, decide, pause, addNegatives, setMode, guardrails, committed, blocked, context };
+  return { overview, saveDraft, live, decide, pause, addNegatives, setMode, guardrails, committed, blocked, context, unattended };
 }
 export type PaidMedia = ReturnType<typeof createPaidMedia>;
