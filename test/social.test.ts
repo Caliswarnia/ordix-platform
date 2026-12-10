@@ -354,3 +354,51 @@ test('comments inbox: comments on published posts (not the Page’s own), replie
     assert.equal((await owner('GET', `/api/clients/${echelon}/social-comments`)).data.items.find((c: any) => c.id === rest.id).open, false);
   }
 });
+
+test('client approval links: approvers share a private link; the client approves or asks for changes without signing in', async () => {
+  assert.equal((await buyer('POST', `/api/clients/${echelon}/review-links`, { label: 'Dana' })).status, 403, 'needs Social approve');
+  assert.equal((await other('GET', `/api/clients/${echelon}/review-links`)).status, 403);
+  const made = (await owner('POST', `/api/clients/${echelon}/review-links`, { label: 'Dana at Echelon' })).data;
+  const token = String(made.url).match(/^https:\/\/app\.ordixit\.com\/review\/([A-Za-z0-9_-]{43})$/)![1];
+  assert.ok(!JSON.stringify(query<unknown>(cfg, `SELECT to_json(l) FROM social_review_links l WHERE id = '${made.id}';`)).includes(token), 'only the hash is stored');
+  const listed = (await owner('GET', `/api/clients/${echelon}/review-links`)).data;
+  assert.deepEqual([listed.links[0].label, listed.links[0].active, listed.canMake], ['Dana at Echelon', true, true]);
+
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  const a = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Open house Friday', scheduled_at: later() })).data;
+  const b = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Old logo post' })).data;
+  for (const p of [a, b]) assert.equal((await buyer('POST', `/api/posts/${p.id}/submit`, {})).data.waiting, true);
+
+  const anon = client();
+  const page = await anon('GET', `/review/${token}`);
+  assert.equal(page.status, 200); assert.match(page.data, /review\.js/);
+  assert.equal((await fetch(`${base}/api/review/${token}`)).status, 403, 'needs the request header');
+  const v = (await anon('GET', `/api/review/${token}`)).data;
+  assert.deepEqual([v.agency, v.client], ['Ordix', 'Echelon Staffing Solutions']);
+  assert.deepEqual(v.posts.filter((p: any) => p.id === a.id || p.id === b.id).map((p: any) => [p.message, p.networks]), [['Open house Friday', ['Facebook']], ['Old logo post', ['Facebook']]]);
+
+  assert.match((await anon('POST', `/api/review/${token}/posts/${a.id}`, { decision: 'approved', name: ' ' })).data.error, /Enter your name/);
+  assert.match((await anon('POST', `/api/review/${token}/posts/${b.id}`, { decision: 'changes', name: 'Dana' })).data.error, /what should change/);
+  assert.deepEqual((await anon('POST', `/api/review/${token}/posts/${a.id}`, { decision: 'approved', name: 'Dana' })).data, { status: 'scheduled' });
+  assert.deepEqual((await anon('POST', `/api/review/${token}/posts/${b.id}`, { decision: 'changes', name: 'Dana', comment: 'Use the new logo' })).data, { status: 'draft' });
+  assert.equal((await anon('POST', `/api/review/${token}/posts/${a.id}`, { decision: 'approved', name: 'Dana' })).status, 409, 'decided once');
+
+  const ov = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts;
+  assert.equal(ov.find((p: any) => p.id === b.id).review_note, 'Dana: Use the new logo');
+  assert.equal(query<string>(cfg, `SELECT to_json(actor) FROM audit_log WHERE entity = 'social_posts' AND entity_id = '${a.id}' ORDER BY id DESC LIMIT 1;`), 'review link: Dana');
+  assert.deepEqual(query<string[][]>(cfg, `SELECT json_agg(json_build_array(decision, reviewer, comment) ORDER BY decided_at) FROM social_review_decisions;`),
+    [['approved', 'Dana', ''], ['changes', 'Dana', 'Use the new logo']]);
+  const recent = (await anon('GET', `/api/review/${token}`)).data;
+  assert.deepEqual([recent.posts.some((p: any) => p.id === a.id || p.id === b.id), recent.recent.length], [false, 2]);
+
+  await buyer('POST', `/api/posts/${b.id}/submit`, {});
+  assert.equal(query<string | null>(cfg, `SELECT to_json(review_note) FROM social_posts WHERE id = '${b.id}';`), null, 'cleared when sent for approval again');
+
+  assert.equal((await other('POST', `/api/review-links/${made.id}/remove`, {})).status, 404);
+  assert.equal((await owner('POST', `/api/review-links/${made.id}/remove`, {})).status, 200);
+  assert.match((await anon('GET', `/api/review/${token}`)).data.error, /expired or was removed/);
+  assert.equal((await anon('POST', `/api/review/${token}/posts/${b.id}`, { decision: 'approved', name: 'Dana' })).status, 404);
+  assert.equal((await anon('GET', `/api/review/${'x'.repeat(43)}`)).status, 404);
+  assert.throws(() => psql(cfg, `DELETE FROM social_review_decisions;`), 'answers are kept');
+  await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+});

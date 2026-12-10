@@ -501,6 +501,17 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     return publish(m.email, post);
   }
 
+  /** A decision made through a client approval link (review.ts has already checked the link): approve works like
+   *  Approve in the app; asking for changes sends the post back to drafts with the client's comment on it. */
+  async function decideFromLink(actor: string, id: string, ok: boolean, note: string): Promise<Post> {
+    const post = q<Post | null>(`SELECT to_json(p) FROM social_posts p WHERE id = :'id'::uuid;`, { id });
+    if (!post) throw new AuthError(404, 'Post not found');
+    if (post.status !== 'waiting_approval') throw new AuthError(409, 'This post was already decided or changed. Reload the page.');
+    if (!ok) return sys(actor, id, `status = 'draft', review_note = nullif(:'note', '')`, { note: note.slice(0, 2200) });
+    if (future(post)) return sys(actor, id, `status = 'scheduled'`);
+    return publish(actor, post);
+  }
+
   /** Takes a scheduled or waiting post back to a draft. */
   function unschedule(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
@@ -1012,6 +1023,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     catch (e) { if (e instanceof TikTokError) throw new AuthError(e.status === 401 ? 409 : e.status, e.message); throw e; }
   }
 
-  return { overview, saveDraft, tiktokCreator, checkTikTok, submit, decide, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { overview, saveDraft, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

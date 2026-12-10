@@ -2436,12 +2436,13 @@
       if (labelRows.length) html += '<div class="card"><div class="card-h"><h3>Labels, last 30 days</h3></div><div class="tw"><table><thead><tr><th>Label</th><th>Posts</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Per post</th></tr></thead><tbody>' +
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
-      html += '<div id="pq"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="prl"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
       loadQueue(clientId, d.edit);
       loadFeeds(clientId, d);
+      loadReviewLinks(clientId);
       renderLinkTracking(clientId, d);
     });
   }
@@ -2485,6 +2486,41 @@
   }
   // Blog feeds: each new item of the client's RSS or Atom feed becomes a draft here.
   var feedForm = false;
+  // Client approval links: a private page where the client approves posts waiting for approval or asks for changes.
+  var reviewNew = null;
+  function loadReviewLinks(clientId) {
+    api('GET', '/api/clients/' + clientId + '/review-links').then(function (r) {
+      var box = $('prl'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data;
+      var html = '<div class="card"><div class="card-h"><h3>Client approval links</h3>' + (d.canMake ? '<button class="btn btn-s" id="prl-new">Make a link</button>' : '') + '</div><div class="card-b">' +
+        '<p class="small muted">Send the client a private link: they see the posts waiting for approval, with previews, and approve each one or ask for changes, without signing in. A link lasts 14 days; remove it to stop it sooner.</p>';
+      if (reviewNew && reviewNew.clientId === clientId) html += '<div class="notice small"><b>Copy this link now; it isn’t shown again.</b><div class="row"><input id="prl-url" readonly value="' + esc(reviewNew.url) + '"><button class="btn btn-s btn-p" id="prl-copy">Copy</button></div></div>';
+      if (d.links.length) html += '<div class="tw"><table><thead><tr><th>Link</th><th>Made</th><th>Lasts until</th><th>Answers</th><th></th></tr></thead><tbody>' + d.links.map(function (l) {
+        return '<tr><td>' + esc(l.label || 'Approval link') + (l.lastUsedAt ? '<div class="small muted">Last opened ' + esc(when(l.lastUsedAt)) + '</div>' : '') + '</td><td class="small">' + esc(when(l.createdAt)) + '<div class="muted">' + esc(l.createdBy) + '</div></td>' +
+          '<td class="small">' + (l.revokedAt ? 'Removed' : l.active ? esc(when(l.expiresAt)) : 'Expired') + '</td><td>' + num(l.answers) + '</td><td>' + (l.active && d.canMake ? '<button class="btn btn-s" data-prlr="' + l.id + '">Remove</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+      else html += '<p class="small muted">No links yet.</p>';
+      box.innerHTML = html + '</div></div>';
+      if ($('prl-new')) $('prl-new').addEventListener('click', function () {
+        var label = prompt('A name for this link (for example, who it’s for):', '') ;
+        if (label === null) return;
+        api('POST', '/api/clients/' + clientId + '/review-links', { label: label }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error);
+          reviewNew = { clientId: clientId, url: x.data.url }; loadReviewLinks(clientId);
+        });
+      });
+      if ($('prl-copy')) $('prl-copy').addEventListener('click', function () {
+        var u = $('prl-url'); u.select();
+        (navigator.clipboard ? navigator.clipboard.writeText(u.value) : Promise.reject()).then(function () { toast('Link copied'); }, function () { toast('Select the link and copy it'); });
+      });
+      box.querySelectorAll('[data-prlr]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm remove'; b.classList.add('btn-p'); return; }
+          api('POST', '/api/review-links/' + b.dataset.prlr + '/remove', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error); reviewNew = null; toast('Link removed; it no longer works'); loadReviewLinks(clientId); });
+        });
+      });
+    });
+  }
   function loadFeeds(clientId, pd) {
     api('GET', '/api/clients/' + clientId + '/feeds').then(function (r) {
       var box = $('pf'); if (!box || route.client !== clientId || r.status !== 200) return;
@@ -2591,7 +2627,7 @@
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : x.pending ? '<span class="small muted">' + esc(netName(n)) + ': processing</span>' : ''; }).join(' ');
         var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ');
-        return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
+        return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }

@@ -270,3 +270,11 @@ details.cluster table { margin-top: 8px; }
 .tabs-pin { position: sticky; top: var(--topbar-h, 60px); z-index: 15; min-width: 0; background: var(--bg, var(--surface)); margin: 0 -2px; padding: 0 2px; }
 .tabs-pin .tabs { background: inherit; }
 .tabs-pin .subtabs { margin-top: 8px; margin-bottom: 8px; }
+
+/* Client approval page (/review/<token>) */
+.review { max-width: 680px; margin: 0 auto; padding: 32px 16px 64px; }
+.review-h { margin-bottom: 16px; }
+.review-h h1 { font-size: 1.5rem; margin: 0 0 6px; }
+.review .card { margin-bottom: 16px; }
+.review-text { white-space: pre-wrap; }
+.review-media { display: block; max-width: 100%; max-height: 420px; border-radius: 8px; margin: 8px 0; }
