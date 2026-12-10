@@ -61,7 +61,8 @@ Never invent numbers or campaign ids. If there is too little data, say so in the
 export type ChannelInput = { channel: string; name: string; account: string | null; error: string | null; days: number;
   spend: number; clicks: number; impressions: number; conversions: number; runningDaily: number };
 const LABEL: Record<string, string> = { meta: 'Meta', google: 'Google Ads', microsoft: 'Microsoft Advertising', tiktok: 'TikTok', linkedin: 'LinkedIn' };
-export const MIN_CONVERSIONS = 3;   // fewer than this and a cost per conversion is too noisy to compare
+export const MIN_CONVERSIONS = 3;
+export const MOVE_WAIT_DAYS = 7;   // after a budget move, no new one for this long (the 28/30-day numbers need time)   // fewer than this and a cost per conversion is too noisy to compare
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Every connected ad channel side by side (spend per day, cost per click and per conversion, share of spend), and,
@@ -169,10 +170,16 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
       if (d.connected) inputs.push({ channel: ch, name: LABEL[ch], account: d.account ?? null, error: d.error ?? null, days: 30, spend: d.totals?.cost ?? 0,
         clicks: d.totals?.clicks ?? 0, impressions: d.totals?.impressions ?? 0, conversions: d.totals?.conversions ?? 0, runningDaily: running(ch) });
     const channels = crossChannel(inputs);
+    // After a move, the numbers behind the suggestion stay the same for weeks: no new move for MOVE_WAIT_DAYS.
+    const lastMove = q<{ from: string; to: string; amount: number; at: string; by: string } | null>(`SELECT json_build_object('from', from_channel, 'to', to_channel, 'amount', amount, 'at', moved_at, 'by', moved_by)
+      FROM budget_moves WHERE client_id = :'c'::uuid ORDER BY moved_at DESC LIMIT 1;`, { c: clientId });
+    const waitUntil = lastMove ? new Date(Date.parse(lastMove.at) + MOVE_WAIT_DAYS * 86400_000).toISOString() : null;
+    const resting = !!waitUntil && Date.parse(waitUntil) > Date.now();
+    const channelsView = { ...channels, lastMove, ...(channels.suggestion && resting ? { suggestion: { ...channels.suggestion, canApply: false, waitUntil } } : {}) };
     const aiReady = q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM agency_assistant_keys k JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid));`, { c: clientId });
     const runs = q<unknown[]>(`SELECT coalesce(json_agg(json_build_object('runBy', run_by, 'summary', summary, 'proposals', proposals, 'at', created_at) ORDER BY created_at DESC), '[]')
       FROM (SELECT * FROM media_agent_runs WHERE client_id = :'c'::uuid ORDER BY created_at DESC LIMIT 5) x;`, { c: clientId });
-    return { edit: r.edit, setGuardrails: r.approve || r.owner, guardrails: g, pacing, alert: !!alert, aiReady, runs, channels,
+    return { edit: r.edit, setGuardrails: r.approve || r.owner, guardrails: g, pacing, alert: !!alert, aiReady, runs, channels: channelsView,
       proposals: proposals(clientId), keywords: keywordAnalysis(clientId, g?.monthlyCap ?? null),
       google: google.connected ? { account: google.account, error: google.error ?? null, totals: google.totals ?? null, campaigns: google.campaigns ?? [], searchTerms: google.searchTerms ?? [] } : null,
       linkedin: linkedin.connected ? { account: linkedin.account, error: linkedin.error ?? null, totals: linkedin.totals ?? null, campaigns: linkedin.campaigns ?? [] } : null,
@@ -187,6 +194,7 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
   async function moveBudget(m: Member, clientId: string, b: Record<string, unknown>) {
     need(m, clientId, 'edit');
     const s = (await overview(m, clientId)).channels.suggestion;
+    if (s?.waitUntil) throw new AuthError(409, `Budget was moved for this client on ${s.waitUntil ? new Date(Date.parse(s.waitUntil) - MOVE_WAIT_DAYS * 86400_000).toISOString().slice(0, 10) : ''}. Give the new budgets ${MOVE_WAIT_DAYS} days before moving again.`);
     if (!s || s.from !== b.from || s.to !== b.to || s.amount !== Number(b.amount)) throw new AuthError(409, 'The numbers have changed since this page loaded. Look at the suggestion again.');
     const running = (ch: string) => campaigns(clientId).filter(c => c.channel === ch && c.status === 'active');
     const from = running(s.from), to = running(s.to);
@@ -215,6 +223,10 @@ export function createMediaBuying(o: { db: DbConfig; secrets: SecretStore; conne
         changes.push({ campaign: x.c.name, channel: x.c.channel, from: Number(x.c.daily_budget), to: x.next, outcome: 'refused', error: e.message });
       }
     }
+    if (changes.some(x => x.outcome !== 'refused'))
+      q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+        INSERT INTO budget_moves (agency_id, client_id, from_channel, to_channel, amount, moved_by) SELECT agency_id, id, :'f', :'t', :'a'::numeric, :'by' FROM clients WHERE id = :'c'::uuid;
+        SELECT 'null'::json; COMMIT;`, { by: m.email, c: clientId, f: s.from, t: s.to, a: String(move) });
     return { changes, moved: move, capped: move < s.amount ? `Moved ${move.toFixed(2)} of ${s.amount.toFixed(2)}: ${move === r2(canTake) ? `the guardrails allow raising a budget by ${g!.maxIncreasePct}% in one change` : 'the lowered campaigns can’t go below 1 a day'}.` : null };
   }
 

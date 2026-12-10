@@ -219,4 +219,11 @@ test('the cross-channel suggestion moves budget from Meta (spending without lead
   assert.match(r.data.capped, /Moved 2.40 of 5.00: the guardrails allow raising a budget by 10%/);
   assert.equal(camp(forklift).daily_budget, 17.6);
   assert.equal(camp(phoenix).daily_budget, 26.4);
+  // The same numbers would suggest it again: no new move for 7 days.
+  const again = (await buyer('GET', `/api/clients/${echelon}/media-buying`)).data.channels;
+  assert.equal(again.suggestion.canApply, false);
+  assert.ok(Date.parse(again.suggestion.waitUntil) > Date.now() + 6.9 * 86400_000);
+  assert.equal(again.lastMove.amount, 2.4);
+  const blocked = await buyer('POST', `/api/clients/${echelon}/media-buying/move`, { from: again.suggestion.from, to: again.suggestion.to, amount: again.suggestion.amount });
+  assert.equal(blocked.status, 409); assert.match(blocked.data.error, /7 days before moving again/);
 });
