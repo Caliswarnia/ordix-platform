@@ -8,6 +8,7 @@
 // after the access checks with the member (or the scheduler) as the recorded actor.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
+import { open as openFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
@@ -199,8 +200,11 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (p.video_id) {
       const vf = videoFile(p.video_id);
       if (!vf) throw new AuthError(400, 'That video is no longer in the video library');
-      if (p.networks.some(n => n !== 'facebook' && n !== 'instagram')) throw new AuthError(400, 'Video posts go to Facebook and Instagram (as a Reel) for now; untick the other networks');
+      const mb = vf.bytes / 1024 / 1024;
+      if (p.networks.includes('google')) throw new AuthError(400, 'Google Business Profile doesn’t take video posts here; untick it');
       if (p.networks.includes('instagram') && (vf.duration < 3 || vf.duration > 900)) throw new AuthError(400, 'Instagram Reels must be 3 seconds to 15 minutes long');
+      if (p.networks.includes('x') && (vf.duration > 140 || mb > 512)) throw new AuthError(400, 'X takes videos up to 2 minutes 20 seconds and 512 MB; trim it in the Video tab');
+      if (p.networks.includes('linkedin') && (vf.duration < 3 || vf.duration > 1800 || mb > 500)) throw new AuthError(400, 'LinkedIn takes videos from 3 seconds to 30 minutes, up to 500 MB');
     }
     if (p.networks.includes('instagram') && !p.image_url && !p.video_id) throw new AuthError(400, 'Instagram posts need an image or a video');
     if (p.networks.includes('x')) {
@@ -220,8 +224,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
   }
   /** A ready library video's public address (Meta fetches it from there) and length. */
-  const videoFile = (id: string) => q<{ url: string; duration: number } | null>(`SELECT json_build_object('url', :'b' || '/video/' || file_name, 'duration', duration)
-    FROM video_files WHERE id = :'id'::uuid AND status = 'ready';`, { id, b: o.publicUrl.replace(/\/$/, '') });
+  const videoFile = (id: string) => q<{ url: string; file: string; bytes: number; type: string; duration: number } | null>(`SELECT json_build_object('url', :'b' || '/video/' || file_name,
+    'file', file_name, 'bytes', bytes, 'type', content_type, 'duration', duration) FROM video_files WHERE id = :'id'::uuid AND status = 'ready';`, { id, b: o.publicUrl.replace(/\/$/, '') });
+  /** Reads a library video from disk a piece at a time (for X and LinkedIn, which take the bytes rather than an address). */
+  const videoReader = (file: string) => async (offset: number, length: number) => {
+    const fh = await openFile(join(o.mediaDir, 'video', file), 'r');
+    try { const buf = Buffer.alloc(length); const { bytesRead } = await fh.read(buf, 0, length, offset); return buf.subarray(0, bytesRead); }
+    finally { await fh.close(); }
+  };
   /** An image uploaded to Ordix (needed for X, which takes the image's bytes rather than an address). */
   function localMedia(url: string): Buffer | null {
     const prefix = `${o.publicUrl.replace(/\/$/, '')}/media/`;
@@ -281,7 +291,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const token = await o.connections.accessToken(acct.conn);
         const img = p.image_url ? localMedia(p.image_url) : null;
         if (p.image_url && !img) throw new AuthError(400, 'For X, upload the image in ' + BRAND);
-        const mediaIds = img ? [await x.uploadImage(token, img)] : [];
+        const vf = p.video_id ? videoFile(p.video_id) : null;
+        if (p.video_id && !vf) throw new AuthError(409, 'That video is no longer in the video library');
+        const mediaIds = vf ? [await x.uploadVideo(token, { bytes: Number(vf.bytes), type: vf.type, chunk: videoReader(vf.file) })] : img ? [await x.uploadImage(token, img)] : [];
         results.x = await x.post(token, acct.username, { text: xText(forNet('x')), mediaIds });
       } catch (e) {
         results.x = { error: known(e) ? (e as Error).message : 'Publishing to X failed. Try again.' };
@@ -294,7 +306,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const token = await o.connections.accessToken(page.conn);
         const img = p.image_url ? localMedia(p.image_url) : null;
         if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
-        const image = img ? await li.uploadImage(token, page.org, img) : undefined;
+        const vf = p.video_id ? videoFile(p.video_id) : null;
+        if (p.video_id && !vf) throw new AuthError(409, 'That video is no longer in the video library');
+        const image = vf ? await li.uploadVideo(token, page.org, { bytes: Number(vf.bytes), chunk: videoReader(vf.file) }) : img ? await li.uploadImage(token, page.org, img) : undefined;
         results.linkedin = await li.post(token, page.org, { text: xText(forNet('linkedin')), image });
         if (p.first_comment?.trim() && results.linkedin.id) {
           try { results.linkedin.firstCommentId = (await li.comment(token, page.org, results.linkedin.id, p.first_comment.trim())).id; }

@@ -87,6 +87,29 @@ export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN
       await call('PUT', url, { token, bytes });
       return image;
     },
+    /** Uploads a video as the page: initializeUpload, PUT each part (keeping its ETag), finalizeUpload, then waits (up to
+     *  5 minutes) until LinkedIn says it's AVAILABLE. Parts are read from disk one at a time. */
+    async uploadVideo(token: string, org: string, v: { bytes: number; chunk: (offset: number, length: number) => Promise<Buffer> }, sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))): Promise<string> {
+      const { data } = await call('POST', 'https://api.linkedin.com/rest/videos?action=initializeUpload', { token,
+        json: { initializeUploadRequest: { owner: `urn:li:organization:${org}`, fileSizeBytes: v.bytes, uploadCaptions: false, uploadThumbnail: false } } });
+      const video = String(data?.value?.video ?? ''), parts = (data?.value?.uploadInstructions ?? []) as { uploadUrl: string; firstByte: number; lastByte: number }[];
+      if (!video.startsWith('urn:li:video:') || !parts.length) throw new LinkedInError(502, 'LinkedIn didn’t accept the video');
+      const etags: string[] = [];
+      for (const part of parts) {
+        if (!/^https:\/\/[^/]*linkedin\.com\//.test(String(part.uploadUrl))) throw new LinkedInError(502, 'LinkedIn didn’t accept the video');
+        const { headers } = await call('PUT', part.uploadUrl, { token, bytes: await v.chunk(Number(part.firstByte), Number(part.lastByte) - Number(part.firstByte) + 1) });
+        etags.push(String(headers.get('etag') ?? ''));
+      }
+      await call('POST', 'https://api.linkedin.com/rest/videos?action=finalizeUpload', { token,
+        json: { finalizeUploadRequest: { video, uploadToken: String(data?.value?.uploadToken ?? ''), uploadedPartIds: etags } } });
+      for (let t = 0; ; t++) {
+        const st = String((await call('GET', `https://api.linkedin.com/rest/videos/${encodeURIComponent(video)}`, { token })).data?.status ?? '');
+        if (st === 'AVAILABLE') return video;
+        if (st === 'PROCESSING_FAILED') throw new LinkedInError(400, 'LinkedIn couldn’t process the video. LinkedIn takes MP4 from 3 seconds to 30 minutes, up to 500 MB.');
+        if (t >= 60) throw new LinkedInError(504, 'LinkedIn is still processing the video. Try again in a few minutes.');
+        await sleep(5000);
+      }
+    },
     /** Likes and comments on a post (needs r_organization_social; connections made before it was asked for lack it). */
     async stats(token: string, urn: string) {
       const { data } = await call('GET', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(urn)}`, { token });

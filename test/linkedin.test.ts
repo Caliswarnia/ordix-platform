@@ -6,7 +6,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../src/server.ts';
@@ -68,6 +68,14 @@ const fakeLi = (async (url: string | URL | Request, init?: RequestInit) => {
     { commentUrn: 'urn:li:comment:(urn:li:share:1,10)', actor: 'urn:li:organization:111', message: { text: 'Our own reply' }, created: { time: 1765188100000 } }] });
   if (u.pathname.startsWith('/rest/socialActions/')) return decodeURIComponent(u.pathname.slice(20)).startsWith('urn:li:share:')
     ? json(200, { likesSummary: { totalLikes: 9, likedByCurrentUser: false }, commentsSummary: { aggregatedTotalComments: 4, totalFirstLevelComments: 3 } }) : json(404, {});
+  if (u.pathname === '/rest/videos' && u.searchParams.get('action') === 'initializeUpload') {
+    const size = body.initializeUploadRequest.fileSizeBytes, half = Math.ceil(size / 2);
+    return json(200, { value: { video: 'urn:li:video:D5', uploadToken: 'tok-1', uploadInstructions: [
+      { uploadUrl: 'https://www.linkedin.com/dms-uploads/vid/part0', firstByte: 0, lastByte: half - 1 }, { uploadUrl: 'https://www.linkedin.com/dms-uploads/vid/part1', firstByte: half, lastByte: size - 1 }] } });
+  }
+  if (u.pathname.startsWith('/dms-uploads/vid/') && method === 'PUT') return new Response('', { status: 200, headers: { etag: `etag-${u.pathname.slice(-1)}` } });
+  if (u.pathname === '/rest/videos' && u.searchParams.get('action') === 'finalizeUpload') return new Response('', { status: 200 });
+  if (u.pathname === '/rest/videos/urn%3Ali%3Avideo%3AD5' || u.pathname === '/rest/videos/urn:li:video:D5') return json(200, { id: 'urn:li:video:D5', status: 'AVAILABLE' });
   if (u.pathname === '/rest/posts' && method === 'POST') return new Response('', { status: 201, headers: { 'x-restli-id': `urn:li:share:${7000 + calls.length}` } });
   return json(404, {});
 }) as typeof fetch;
@@ -180,6 +188,21 @@ test('posting to LinkedIn as the chosen page: escaped text with the link, an upl
   // Several networks at once: LinkedIn goes out even when another network isn't ready.
   const multi = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin', 'x'], message: 'Both' });
   assert.match((await owner('POST', `/api/posts/${multi.data.id}/submit`, {})).data.error, /Connect the client’s X account first/);
+});
+
+test('LinkedIn video: uploaded in the parts LinkedIn asks for, finalized with their ETags, then posted', async () => {
+  const name = 'c'.repeat(32) + '.mp4', bytes = Buffer.from(Array.from({ length: 1001 }, (_, i) => i % 251));
+  mkdirSync(join(mediaDir, 'video'), { recursive: true });
+  writeFileSync(join(mediaDir, 'video', name), bytes);
+  const vid = query<string>(cfg, `INSERT INTO video_files (agency_id, client_id, file_name, content_type, bytes, duration, width, height, source, created_by)
+    SELECT agency_id, id, '${name}', 'video/mp4', 1001, 20, 1280, 720, 'upload', 'owner@ordix.example' FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  calls.length = 0;
+  const r = await post('Meet the team', { video_id: vid });
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  const puts = calls.filter(c => c.method === 'PUT');
+  assert.deepEqual(Buffer.concat(puts.map(c => Buffer.from(c.body))), bytes, 'the parts make up the whole file');
+  assert.deepEqual(calls.find(c => c.url.includes('finalizeUpload'))!.body, { finalizeUploadRequest: { video: 'urn:li:video:D5', uploadToken: 'tok-1', uploadedPartIds: ['etag-0', 'etag-1'] } });
+  assert.deepEqual(calls.find(c => c.path === '/rest/posts')!.body.content, { media: { id: 'urn:li:video:D5' } });
 });
 
 test('LinkedIn first comment goes on the new post as the page', async () => {

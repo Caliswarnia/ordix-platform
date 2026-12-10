@@ -208,14 +208,14 @@ test('labels: up to 5 per post, kept on drafts and duplicates, and changeable af
   assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_posts' AND entity_id = '${d.id}' AND actor = 'max@ordix.example' AND after->>'labels' LIKE '%Open house%';`) >= 1);
 });
 
-test('video posts: a library video goes to Facebook as a Page video and to Instagram as a Reel; other networks refuse it', async () => {
+test('video posts: a library video goes to Facebook as a Page video and to Instagram as a Reel; Business Profile refuses it', async () => {
   const vid = query<string>(cfg, `INSERT INTO video_files (agency_id, client_id, file_name, content_type, bytes, duration, width, height, source, created_by)
     SELECT agency_id, id, '${'a'.repeat(32)}.mp4', 'video/mp4', 1000, 12, 1080, 1920, 'upload', 'max@ordix.example' FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
   assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Both', video_id: vid, image_url: 'https://app.ordixit.com/media/a.jpg' })).data.error, /not both/);
   assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Bad', video_id: '00000000-0000-0000-0000-000000000000' })).data.error, /video library/);
-  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram', 'x'], message: 'Tour our warehouse', video_id: vid })).data;
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram', 'google'], message: 'Tour our warehouse', video_id: vid })).data;
   assert.equal(d.video_id, vid);
-  assert.match((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.error, /Facebook and Instagram/);
+  assert.match((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.error, /Business Profile doesn’t take video/);
   await buyer('POST', `/api/clients/${echelon}/posts`, { ...d, networks: ['facebook', 'instagram'] });
   const before1 = posts.length;
   const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});

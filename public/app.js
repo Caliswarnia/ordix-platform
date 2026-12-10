@@ -2222,7 +2222,7 @@
     box.innerHTML = '<h4 class="small">Preview</h4><div class="prev-grid">' + nets.map(function (n) {
       var tagged = lt && link ? tagLink(link, n, lt.campaign) : link, tag = function (t) { return tagged !== link ? t.split(link).join(tagged) : t; };
       var text = tag(n === 'facebook' && !img ? msg : withLink), notes = [];
-      if (vid) { if (n === 'facebook') text = withLink; notes.push(n === 'facebook' ? 'Page video; the link is in the text.' : n === 'instagram' ? 'Posted as a Reel (also shown in the feed).' : 'Video posts can’t go here yet (untick it).'); }
+      if (vid) { if (n === 'facebook') text = withLink; notes.push(n === 'facebook' ? 'Page video; the link is in the text.' : n === 'instagram' ? 'Posted as a Reel (also shown in the feed).' : n === 'x' ? 'Video up to 2 min 20 s.' : n === 'linkedin' ? 'Video from 3 s to 30 min.' : 'Video posts can’t go here (untick it).'); }
       else if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
       if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img && !vid) notes.push('Needs an image or a video.'); }
       if (n === 'x') { var c = Array.from(text.replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; notes.push(c + ' / ' + d.xLimit + ' characters' + (c > d.xLimit ? ' (too long)' : '')); }
@@ -2321,7 +2321,7 @@
       var box = $('pc-vid');
       if (!p.video_id) { box.innerHTML = ''; return; }
       box.innerHTML = '<div class="row"><span>Video: <b>' + esc(v ? v.name || 'video' : 'chosen video') + '</b>' + (v ? ' <span class="muted">' + Math.round(v.duration) + ' s</span>' : '') +
-        ' <span class="muted">(Facebook video, Instagram Reel)</span></span><button type="button" class="btn btn-s" id="pc-vid-x">Remove video</button></div>';
+        ' <span class="muted">(Facebook, Instagram Reel, X, LinkedIn)</span></span><button type="button" class="btn btn-s" id="pc-vid-x">Remove video</button></div>';
       $('pc-vid-x').addEventListener('click', function () { p.video_id = ''; showVid(); label(); });
     };
     showVid();

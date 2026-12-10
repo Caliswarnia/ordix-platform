@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../src/server.ts';
@@ -29,7 +29,7 @@ const calls: { method: string; path: string; body: any; auth: string }[] = [];
 const fakeX = (async (url: string | URL | Request, init?: RequestInit) => {
   const u = new URL(String(url)), method = init?.method ?? 'GET', auth = new Headers(init?.headers as HeadersInit).get('authorization') ?? '';
   const ct = new Headers(init?.headers as HeadersInit).get('content-type') ?? '';
-  const body = !init?.body ? undefined : ct.includes('json') ? JSON.parse(String(init.body)) : Object.fromEntries(new URLSearchParams(String(init.body)));
+  const body = !init?.body ? undefined : init.body instanceof FormData ? { segment_index: init.body.get('segment_index'), size: (init.body.get('media') as Blob).size } : ct.includes('json') ? JSON.parse(String(init.body)) : Object.fromEntries(new URLSearchParams(String(init.body)));
   calls.push({ method, path: u.pathname, body, auth });
   const json = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   if (u.pathname === '/2/oauth2/token') {
@@ -50,6 +50,10 @@ const fakeX = (async (url: string | URL | Request, init?: RequestInit) => {
   const bearer = auth.replace(/^Bearer /, '');
   if (!access.has(bearer)) return json(401, { title: 'Unauthorized', detail: 'Unauthorized', status: 401 });
   if (u.pathname === '/2/users/me') return json(200, { data: { id: '1500', username: 'EchelonJobs', name: 'Echelon Staffing' } });
+  if (u.pathname === '/2/media/upload/initialize') return body?.media_category === 'tweet_video' && body?.media_type === 'video/mp4' && body?.total_bytes > 0 ? json(200, { data: { id: '9200', media_key: '7_9200' } }) : json(400, { detail: 'bad init' });
+  if (u.pathname === '/2/media/upload/9200/append') return json(200, {});
+  if (u.pathname === '/2/media/upload/9200/finalize') return json(200, { data: { id: '9200', processing_info: { state: 'pending', check_after_secs: 1 } } });
+  if (u.pathname === '/2/media/upload' && method === 'GET') return json(200, { data: { id: '9200', processing_info: { state: 'succeeded' } } });
   if (u.pathname === '/2/media/upload' && method === 'POST') return body?.media_category === 'tweet_image' && body?.media ? json(200, { data: { id: '9100', media_key: '3_9100' } }) : json(400, { detail: 'bad media' });
   if (u.pathname === '/2/tweets' && method === 'GET') return u.searchParams.get('tweet.fields') === 'public_metrics'
     ? json(200, { data: u.searchParams.get('ids')!.split(',').map(id => ({ id, text: 't', public_metrics: { like_count: 7, reply_count: 2, retweet_count: 3, quote_count: 1, impression_count: 950 } })) }) : json(400, {});
@@ -159,6 +163,25 @@ test('posting to X: text with a link, and an image uploaded in Ordix; the 280-ch
   assert.ok(!calls.some(c => c.path === '/2/oauth2/token'), 'the fresh access token is reused');
 });
 
+test('video posts to X: the library video is uploaded in 4 MB pieces, processed, then attached', async () => {
+  const name = 'b'.repeat(32) + '.mp4';
+  mkdirSync(join(mediaDir, 'video'), { recursive: true });
+  writeFileSync(join(mediaDir, 'video', name), Buffer.alloc(9 * 1024 * 1024 + 5, 7));
+  const vid = query<string>(cfg, `INSERT INTO video_files (agency_id, client_id, file_name, content_type, bytes, duration, width, height, source, created_by)
+    SELECT agency_id, id, '${name}', 'video/mp4', ${9 * 1024 * 1024 + 5}, 30, 1280, 720, 'upload', 'owner@ordix.example' FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  calls.length = 0;
+  const d = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['x'], message: 'A day on the floor', video_id: vid });
+  const r = await owner('POST', `/api/posts/${d.data.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.deepEqual(calls.filter(c => c.path === '/2/media/upload/9200/append').map(c => [c.body.segment_index, c.body.size]),
+    [['0', 4194304], ['1', 4194304], ['2', 1048581]]);
+  assert.ok(calls.some(c => c.path === '/2/media/upload' && c.method === 'GET'), 'waited for processing');
+  assert.deepEqual(calls.find(c => c.path === '/2/tweets')!.body, { text: 'A day on the floor', media: { media_ids: ['9200'] } });
+  query(cfg, `UPDATE video_files SET duration = 200 WHERE id = '${vid}'; SELECT 'null'::json;`);
+  const long = await owner('POST', `/api/posts/${(await owner('POST', `/api/posts/${d.data.id}/duplicate`, {})).data.post.id}/submit`, {});
+  assert.match(long.data.error, /2 minutes 20 seconds/);
+});
+
 test('refresh tokens rotate: each refresh stores the new one, so a restarted server keeps posting', async () => {
   const before1 = connection();
   await startServer();                                   // no tokens in memory: must refresh with refresh-1
@@ -182,7 +205,7 @@ test('X likes, replies, reposts and views are read back for published posts', as
   const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, x, xApp: APP, publicUrl: 'https://app.ordixit.com' });
   const social = createSocial({ db: cfg, connections: conns, meta: {} as any, x, mediaDir, publicUrl: 'https://app.ordixit.com' });
   calls.length = 0;
-  assert.equal(await social.refreshStats(), 3);
+  assert.equal(await social.refreshStats(), 4);
   assert.equal(calls.filter(c => c.method === 'GET' && c.path === '/2/tweets').length, 1, 'one read for all of the client’s posts');
   const p = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.results?.x?.id);
   assert.deepEqual(p.metrics.x, { likes: 7, comments: 2, shares: 4, views: 950, at: p.metrics.x.at });

@@ -31,13 +31,14 @@ export function xLength(text: string): number {
 
 export function createX(fetchFn: typeof fetch = fetch) {
   const basic = (app: XApp) => `Basic ${Buffer.from(`${encodeURIComponent(app.clientId)}:${encodeURIComponent(app.clientSecret)}`).toString('base64')}`;
-  async function call(method: string, url: string, init: { token?: string; app?: XApp; form?: Record<string, string>; json?: unknown }) {
+  async function call(method: string, url: string, init: { token?: string; app?: XApp; form?: Record<string, string>; json?: unknown; multipart?: FormData }) {
     const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'Ordix' };
-    let body: string | undefined;
+    let body: string | FormData | undefined;
     if (init.token) headers.authorization = `Bearer ${init.token}`;
     if (init.app) headers.authorization = basic(init.app);
     if (init.form) { headers['content-type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(init.form).toString(); }
     if (init.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.json); }
+    if (init.multipart) body = init.multipart;                  // fetch sets the multipart boundary itself
     let r: Response;
     try { r = await fetchFn(url, { method, headers, body, redirect: 'error' }); }
     catch { throw new XError(502, BRAND + ' couldn’t reach X. Try again.'); }
@@ -79,6 +80,28 @@ export function createX(fetchFn: typeof fetch = fetch) {
       const id = d?.data?.id ?? d?.media_id_string;
       if (!id) throw new XError(502, 'X didn’t accept the image');
       return String(id);
+    },
+    /** Uploads a video in 4 MB pieces (initialize, append, finalize), then waits (up to 5 minutes) for X to process it.
+     *  `chunk(offset, length)` reads the file a piece at a time, so large videos never sit in memory whole. */
+    async uploadVideo(token: string, v: { bytes: number; type: string; chunk: (offset: number, length: number) => Promise<Buffer> }, sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))): Promise<string> {
+      const init = await call('POST', 'https://api.x.com/2/media/upload/initialize', { token, json: { media_type: v.type, total_bytes: v.bytes, media_category: 'tweet_video' } });
+      const id = String(init?.data?.id ?? '');
+      if (!/^\d+$/.test(id)) throw new XError(502, 'X didn’t accept the video');
+      const size = 4 * 1024 * 1024;
+      for (let i = 0, off = 0; off < v.bytes; i++, off += size) {
+        const form = new FormData();
+        form.append('segment_index', String(i));
+        form.append('media', new Blob([new Uint8Array(await v.chunk(off, Math.min(size, v.bytes - off)))], { type: 'application/octet-stream' }), 'chunk');
+        await call('POST', `https://api.x.com/2/media/upload/${id}/append`, { token, multipart: form });
+      }
+      let info = (await call('POST', `https://api.x.com/2/media/upload/${id}/finalize`, { token }))?.data?.processing_info;
+      for (let t = 0; info && info.state !== 'succeeded'; t++) {
+        if (info.state === 'failed') throw new XError(400, `X couldn’t process the video${info.error?.message ? `: ${String(info.error.message).slice(0, 200)}` : ''}. X takes MP4 up to 2 minutes 20 seconds.`);
+        if (t >= 60) throw new XError(504, 'X is still processing the video. Try again in a few minutes.');
+        await sleep(Math.min(Math.max(Number(info.check_after_secs) || 5, 1), 30) * 1000);
+        info = (await call('GET', `https://api.x.com/2/media/upload?command=STATUS&media_id=${id}`, { token }))?.data?.processing_info;
+      }
+      return id;
     },
     /** Likes, replies, reposts (with quotes) and views of up to 100 posts. Each read uses the app's X credits. */
     async metrics(token: string, ids: string[]) {
