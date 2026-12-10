@@ -553,11 +553,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const due = q<{ id: string; clientId: string; pageId: string; network: Network; ext: string }[]>(`
       SELECT coalesce(json_agg(json_build_object('id', p.id, 'clientId', p.client_id, 'pageId', p.page_id, 'network', n.key, 'ext', n.value->>'id')), '[]') FROM (
         SELECT p.* FROM social_posts p WHERE p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '30 days' AND agency_may_act(p.agency_id)
-          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin') AND n.value ? 'id'
+          AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok') AND n.value ? 'id'
+            AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'))
             AND NOT EXISTS (SELECT 1 FROM social_metrics m WHERE m.post_id = p.id AND m.network = n.key
               AND m.checked_at > now() - CASE WHEN p.published_at > now() - interval '2 days' THEN interval '3 hours' ELSE interval '23 hours' END))
           ORDER BY p.published_at DESC LIMIT 100) p, jsonb_each(p.results) n
-      WHERE n.key IN ('facebook','instagram','x','linkedin') AND n.value ? 'id';`);
+      WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok') AND n.value ? 'id'
+            AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'));`);
     const save = (d: { id: string; network: string }, v: { likes?: number | null; comments?: number | null; shares?: number | null; views?: number | null; error?: string }) =>
       q(`INSERT INTO social_metrics (post_id, network, agency_id, client_id, likes, comments, shares, views, error)
            SELECT p.id, :'n', p.agency_id, p.client_id, nullif(:'l', '')::int, nullif(:'c', '')::int, nullif(:'s', '')::int, nullif(:'v', '')::int, nullif(:'e', '') FROM social_posts p WHERE p.id = :'p'::uuid
@@ -577,7 +579,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
          ON CONFLICT (network, ext_id) DO UPDATE SET body = EXCLUDED.body, author = EXCLUDED.author; SELECT 'null'::json;`,
         { p: d.id, n: d.network, rows: JSON.stringify(list.slice(0, 50).map(c => ({ ...c, id: c.id.slice(0, 300), author: c.author.slice(0, 200) }))) });
     };
-    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
+    const fail = (list: typeof due, e: unknown) => { const msg = e instanceof Error && (e instanceof AuthError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof TikTokError) ? e.message : 'Couldn’t read the numbers'; for (const d of list) save(d, { error: msg }); };
     const group = <K extends string>(list: typeof due, key: (d: (typeof due)[number]) => K) => { const g = new Map<K, typeof due>(); for (const d of list) { const k = key(d); g.set(k, [...(g.get(k) ?? []), d]); } return g; };
     // Facebook and Instagram: one Page token per Page.
     for (const [k, list] of group(due.filter(d => d.network === 'facebook' || d.network === 'instagram'), d => `${d.clientId}|${d.pageId}`)) {
@@ -600,6 +602,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected');
         const got = await x.metrics(await o.connections.accessToken(acct.conn), list.map(d => d.ext));
         for (const d of list) save(d, got[d.ext] ?? { error: 'X didn’t return this post (it may have been deleted)' });
+      } catch (e) { fail(list, e); }
+    }
+    for (const [clientId, list] of group(due.filter(d => d.network === 'tiktok'), d => d.clientId)) {
+      try {
+        const acct = tiktokAccount(clientId);
+        if (!acct) throw new AuthError(409, 'The client’s TikTok account isn’t connected');
+        const got = await tt.metrics(await o.connections.accessToken(acct.conn), list.map(d => d.ext));
+        for (const d of list) save(d, got[d.ext] ?? { error: 'TikTok didn’t return this video (it may have been deleted or made private)' });
       } catch (e) { fail(list, e); }
     }
     for (const [clientId, list] of group(due.filter(d => d.network === 'linkedin'), d => d.clientId)) {

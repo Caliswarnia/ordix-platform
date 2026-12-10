@@ -1388,6 +1388,7 @@
   /** Media buying: spend guardrails and pacing, the AI media buyer's proposals, and the paid keyword analysis. */
   var MP_STATUS = { proposed: ['Proposed', 'p-info'], applied: ['Applied', 'p-good'], waiting_approval: ['Sent for approval', 'p-warn'], dismissed: ['Dismissed', ''], expired: ['Expired', ''], failed: ['Failed', 'p-bad'] };
   var MP_KIND = { pause: 'Pause', resume: 'Resume', budget: 'Budget', keywords: 'Keywords', negatives: 'Block searches', note: 'Note' };
+  var ccLast = null;   // what the last Move it changed, shown once after the redraw
   function loadMedia() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/media-buying').then(function (r) {
@@ -1408,12 +1409,13 @@
         '<div class="card tile"><span class="k">Meta spend, last 28 days</span><span class="v">' + (p.spend28 == null ? '—' : two(p.spend28)) + '</span><span class="small muted">' + (p.spend28 == null ? 'Connect a Meta ad account to see spend' : (g && g.monthlyCap ? use(p.spend28CapUse) : 'Actual spend from Meta')) + '</span></div></div>';
 
       // All channels side by side
-      var ch = d.channels;
+      var ch = d.channels, moved = ccLast; ccLast = null;
       if (ch && ch.rows.length) {
         var cell = function (v, f) { return v == null ? '<span class="muted">—</span>' : f(v); };
         html += '<div class="card"><div class="card-h"><h3>All channels</h3><span class="small muted">' + two(ch.totalPerDay) + ' a day across ' + ch.rows.filter(function (x) { return !x.error; }).length + ' channels</span></div>' +
           (ch.suggestion ? '<div class="card-b"><p><b>Suggestion: move about ' + two(ch.suggestion.amount) + ' a day from ' + esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.from; }).name) + ' to ' +
             esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.to; }).name) + '.</b> <span class="small muted">' + esc(ch.suggestion.reason) + '</span>' + (d.edit && ch.suggestion.canApply ? ' <button class="btn btn-s btn-p" id="cc-move">Move it</button>' : ' <span class="small muted">' + (ch.suggestion.canApply ? '' : 'Launch a campaign on ' + esc(ch.rows.find(function (x) { return x.channel === ch.suggestion.to; }).name) + ' to move budget to it. ') + 'Budget changes keep the guardrails and approvals.</span>') + '</p><div id="cc-out" class="small"></div></div>' : '') +
+          (moved ? '<div class="card-b small"><b>Budget moved:</b>' + moved + '</div>' : '') +
           '<div class="tw"><table><thead><tr><th>Channel</th><th>Spend</th><th>Per day</th><th>Share</th><th>Clicks</th><th>Click rate</th><th>Cost per click</th><th>Conversions</th><th>Cost per conversion</th><th>Running budgets</th></tr></thead><tbody>' +
           ch.rows.map(function (x) {
             if (x.error) return '<tr><td><b>' + esc(x.name) + '</b></td><td colspan="9" class="small err">' + esc(x.error) + '</td></tr>';
@@ -1487,6 +1489,7 @@
           $('cc-out').innerHTML = x.data.changes.map(function (c) { return '<div>' + esc(c.campaign) + ': ' + two(c.from) + ' → ' + two(c.to) + ' a day, ' + word[c.outcome] + (c.error ? ' <span class="err">(' + esc(c.error) + ')</span>' : '') + '</div>'; }).join('');
           if (x.data.capped) $('cc-out').innerHTML += '<div class="muted">' + esc(x.data.capped) + '</div>';
           toast('Moved ' + two(x.data.moved) + ' a day');
+          ccLast = $('cc-out').innerHTML; loadMedia();   // redraw with the new running budgets, keeping what changed
         });
       });
       if ($('mg-save')) $('mg-save').addEventListener('click', function () {
@@ -2549,7 +2552,7 @@
           if (x.views != null) bits.push(num(x.views) + ' views');
           return bits.length ? '<span class="muted">' + esc(netName(n)) + ': ' + bits.join(' \u00b7 ') + '</span>' : ''; }).filter(Boolean).join('<br>');
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
-          return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : ''; }).join(' ');
+          return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : x.pending ? '<span class="small muted">' + esc(netName(n)) + ': processing</span>' : ''; }).join(' ');
         var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ');
         return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';

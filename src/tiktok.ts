@@ -13,7 +13,7 @@ export class TikTokError extends Error {
   constructor(status: number, message: string, reconnect = false, code = '') { super(message); this.status = status; this.reconnect = reconnect; this.code = code; }
 }
 export interface TikTokApp { clientId: string; clientSecret: string; redirectUri: string }
-export const TIKTOK_SCOPES = ['user.info.basic', 'video.publish'];
+export const TIKTOK_SCOPES = ['user.info.basic', 'video.publish', 'video.list'];   // video.list: post numbers (066)
 export const TIKTOK_PRIVACY = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'] as const;
 export const TIKTOK_TITLE_LIMIT = 2200;
 const API = 'https://open.tiktokapis.com/v2';
@@ -59,7 +59,8 @@ export function createTikTok(fetchFn: typeof fetch = fetch) {
     const code = String(typeof d?.error === 'string' ? d.error : d?.error?.code ?? (r.ok ? 'ok' : r.status));
     if (code === 'ok' && r.ok) return d;
     const detail = String(d?.error_description ?? d?.error?.message ?? '').slice(0, 200);
-    if (code === 'access_token_invalid' || code === 'invalid_grant' || code === 'scope_not_authorized' || r.status === 401)
+    if (code === 'scope_not_authorized') throw new TikTokError(403, 'TikTok didn’t grant this permission. Reconnect the TikTok account and allow it.', false, code);
+    if (code === 'access_token_invalid' || code === 'invalid_grant' || r.status === 401)
       throw new TikTokError(401, 'TikTok sign-in expired or was revoked. Reconnect the TikTok account.', true, code);
     if (code === 'rate_limit_exceeded' || r.status === 429) throw new TikTokError(429, 'TikTok asked ' + BRAND + ' to slow down. Try again in a few minutes.', false, code);
     if (CODES[code]) throw new TikTokError(r.status === 200 ? 403 : r.status, CODES[code], false, code);
@@ -110,6 +111,16 @@ export function createTikTok(fetchFn: typeof fetch = fetch) {
         if (!r.ok) throw new TikTokError(502, `TikTok refused the video upload (${r.status})`);
       }
       return String(d.publish_id);
+    },
+    /** Likes, comments, shares and views for the account's own videos (video.list scope), 20 ids at a time. */
+    async metrics(token: string, ids: string[]): Promise<Record<string, { likes: number | null; comments: number | null; shares: number | null; views: number | null }>> {
+      const out: Record<string, { likes: number | null; comments: number | null; shares: number | null; views: number | null }> = {};
+      const num = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+      for (let i = 0; i < ids.length; i += 20) {
+        const d = (await call('POST', `${API}/video/query/?fields=id,like_count,comment_count,share_count,view_count`, { token, json: { filters: { video_ids: ids.slice(i, i + 20) } } }))?.data ?? {};
+        for (const v of d.videos ?? []) out[String(v.id)] = { likes: num(v.like_count), comments: num(v.comment_count), shares: num(v.share_count), views: num(v.view_count) };
+      }
+      return out;
     },
     /** Where a Direct Post stands: still working, posted (with the post id once it's public) or failed. */
     async status(token: string, publishId: string): Promise<{ state: 'working' | 'done' | 'failed'; postId?: string; error?: string }> {

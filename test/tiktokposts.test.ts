@@ -51,6 +51,9 @@ const fake = (async (url: string | URL | Request, init?: RequestInit) => {
     case '/v2/post/publish/creator_info/query/': return ok({ creator_nickname: 'Echelon Staffing', creator_username: 'echelonjobs', privacy_level_options: privacy,
       comment_disabled: false, duet_disabled: true, stitch_disabled: false, max_video_post_duration_sec: 600 });
     case '/v2/post/publish/video/init/': return ok({ publish_id: `pub-${calls.length}`, upload_url: 'https://upload.tiktokapis.example/up' });
+    case '/v2/video/query/': return u.searchParams.get('fields') === 'id,like_count,comment_count,share_count,view_count'
+      ? ok({ videos: body.filters.video_ids.filter((id: string) => id === '7311111111').map((id: string) => ({ id, like_count: 42, comment_count: 5, share_count: 3, view_count: 1900 })) })
+      : json(400, { data: {}, error: { code: 'invalid_params', message: 'fields', log_id: 'l' } });
     case '/v2/post/publish/status/fetch/': return ok(statusFor[body.publish_id] ?? { status: 'PROCESSING_DOWNLOAD' });
   }
   return json(404, { data: {}, error: { code: 'not_found', message: u.pathname, log_id: 'l' } });
@@ -109,7 +112,7 @@ test('connecting TikTok for posting signs in with Login Kit and records the crea
   const u = new URL(start.data.url);
   assert.equal(u.origin + u.pathname, 'https://www.tiktok.com/v2/auth/authorize/');
   assert.equal(u.searchParams.get('client_key'), 'tt-key');
-  assert.equal(u.searchParams.get('scope'), 'user.info.basic,video.publish');
+  assert.equal(u.searchParams.get('scope'), 'user.info.basic,video.publish,video.list');
   assert.equal(u.searchParams.get('redirect_uri'), 'https://app.ordixit.com/oauth/tiktok_social/callback');
   const fin = await owner('POST', '/oauth/tiktok_social/finish', { query: `?state=${u.searchParams.get('state')}&code=good` });
   assert.equal(fin.status, 200, JSON.stringify(fin.data));
@@ -175,4 +178,22 @@ test('an audience the account no longer allows is refused before anything is upl
   assert.equal(r.status, 'failed');
   assert.match(r.results.tiktok.error, /isn’t available .*Followers, Only me/);
   assert.ok(!calls.some(c => c.path === '/v2/post/publish/video/init/'));
+});
+
+test('numbers: public TikTok posts get likes, comments, shares and views; processing and private ones are skipped', async () => {
+  const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, tiktok: createTikTok(fake), tiktokSocialApp: APP, publicUrl: 'https://app.ordixit.com' });
+  const social = createSocial({ db: cfg, connections: conns, meta: {} as any, tiktok: createTikTok(fake), mediaDir, publicUrl: 'https://app.ordixit.com' });
+  // One more post that TikTok finished but didn't make public (no post id): nothing to read.
+  privacy = ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'];
+  const d = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['tiktok'], message: 'Private', video_id: vid, tiktok_privacy: 'SELF_ONLY' });
+  const pub = (await owner('POST', `/api/posts/${d.data.id}/submit`, {})).data.post.results.tiktok.publishId;
+  statusFor[pub] = { status: 'PUBLISH_COMPLETE' };
+  await social.checkTikTok();
+  calls.length = 0;
+  await social.refreshStats();
+  const q = calls.filter(c => c.path === '/v2/video/query/');
+  assert.equal(q.length, 1);
+  assert.deepEqual(q[0].body.filters.video_ids, ['7311111111']);
+  const m = query<any>(cfg, `SELECT to_json(m) FROM social_metrics m WHERE network = 'tiktok';`);
+  assert.deepEqual([m.likes, m.comments, m.shares, m.views, m.error], [42, 5, 3, 1900, null]);
 });
