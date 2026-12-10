@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createAuth, AuthError, ipOf } from './auth.ts';
 import { createApi } from './api.ts';
 import { LocalEncryptedStore, type SecretStore } from './secrets.ts';
-import { createConnections } from './connections.ts';
+import { createConnections, type Provider } from './connections.ts';
 import { createAiSearch, type Engines } from './aisearch.ts';
 import { createCompetitors } from './competitors.ts';
 import { createBacklinks } from './backlinks.ts';
@@ -23,6 +23,7 @@ import { createPaidMedia } from './paidmedia.ts';
 import { createGoogleAds, type GoogleAds } from './googleads.ts';
 import { createMicrosoftAds, type MicrosoftAds } from './microsoftads.ts';
 import { createTikTokAds, type TikTokAds } from './tiktokads.ts';
+import { createTikTok, type TikTok } from './tiktok.ts';
 import { createLinkedInAds, type LinkedInAds } from './linkedinads.ts';
 import { createMediaBuying } from './mediabuying.ts';
 import { createMediaRules } from './mediarules.ts';
@@ -71,6 +72,7 @@ const STATIC: Record<string, [string, string]> = {
   '/oauth/linkedin/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth/microsoft/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth/tiktok/callback': ['oauth.html', 'text/html; charset=utf-8'],
+  '/oauth/tiktok_social/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth.js': ['oauth.js', 'text/javascript; charset=utf-8'],
 };
 /** app.html carries the product name (BRAND_NAME) in a meta tag that app.js reads; other files pass through. */
@@ -92,6 +94,7 @@ export interface AppOptions {
   google?: Google; meta?: Meta; googleAds?: GoogleAds;    // injected in tests
   microsoftAds?: MicrosoftAds;                            // Microsoft Advertising (developer token from MICROSOFT_ADS_DEVELOPER_TOKEN)
   microsoftApp?: { clientId: string; clientSecret: string }; // Ordix's own Microsoft (Entra) app
+  tiktok?: TikTok; tiktokSocialApp?: { clientId: string; clientSecret: string };   // TikTok posting: Login Kit app (client key, secret)
   tiktokAds?: TikTokAds; tiktokApp?: { clientId: string; clientSecret: string };   // TikTok API for Business app (app id, secret)
   googleApp?: { clientId: string; clientSecret: string }; // Ordix's own Google OAuth app
   metaApp?: { clientId: string; clientSecret: string };   // Ordix's own Meta app
@@ -140,7 +143,8 @@ export function createAppServer(o: AppOptions): Server {
   const googleAdsApi = o.googleAds ?? createGoogleAds();
   const microsoftAdsApi = o.microsoftAds ?? createMicrosoftAds();
   const tiktokAdsApi = o.tiktokAds ?? createTikTokAds();
-  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, meta: metaApi,
+  const tiktokApi = o.tiktok ?? createTikTok();
+  const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, tiktok: tiktokApi, tiktokSocialApp: o.tiktokSocialApp, meta: metaApi,
     googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi, linkedInApp: o.linkedInApp, linkedIn: o.linkedIn, linkedInAds: o.linkedInAds,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
@@ -159,7 +163,7 @@ export function createAppServer(o: AppOptions): Server {
     const tick = () => { rules.tick().catch(e => console.error(e)); };
     setTimeout(tick, 25 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
-  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
+  const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   if (o.socialSchedule) {
     // Scheduled posts: look every minute for posts that are due.
@@ -332,12 +336,12 @@ export function createAppServer(o: AppOptions): Server {
       }
       // The provider sends the browser back to /oauth/<provider>/callback (a page that needs no session, because
       // SameSite=Strict cookies aren't sent on that cross-site return); its script then posts here, same-site.
-      const fin = path.match(/^\/oauth\/(google|meta|x|linkedin|microsoft|tiktok)\/finish$/);
+      const fin = path.match(/^\/oauth\/(google|meta|x|linkedin|microsoft|tiktok|tiktok_social)\/finish$/);
       if (fin && req.method === 'POST') {
         if (req.headers['x-requested-with'] !== 'ordix') throw new AuthError(403, 'Missing request header');
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e4) throw new AuthError(413, 'Request too large'); }
         const params = new URLSearchParams(String(JSON.parse(raw || '{}').query ?? '').replace(/^\?/, ''));
-        return send(200, { clientId: await connections.finish(fin[1] as 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok', auth.current(req), params) });
+        return send(200, { clientId: await connections.finish(fin[1] as Provider, auth.current(req), params) });
       }
       // The ops agent (a token, no session): read and propose only; approval stays with Ordix staff.
       if (path.startsWith('/ops-agent/')) {
@@ -388,11 +392,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? { clientId: process.env.MICROSOFT_CLIENT_ID, clientSecret: process.env.MICROSOFT_CLIENT_SECRET } : undefined;
   const tiktokApp = process.env.TIKTOK_APP_ID && process.env.TIKTOK_APP_SECRET
     ? { clientId: process.env.TIKTOK_APP_ID, clientSecret: process.env.TIKTOK_APP_SECRET } : undefined;
+  const tiktokSocialApp = process.env.TIKTOK_CLIENT_KEY && process.env.TIKTOK_CLIENT_SECRET
+    ? { clientId: process.env.TIKTOK_CLIENT_KEY, clientSecret: process.env.TIKTOK_CLIENT_SECRET } : undefined;
   const xApp = process.env.X_CLIENT_ID && process.env.X_CLIENT_SECRET
     ? { clientId: process.env.X_CLIENT_ID, clientSecret: process.env.X_CLIENT_SECRET } : undefined;
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
-  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, microsoftApp, tiktokApp, microsoftAds: createMicrosoftAds({ developerToken: process.env.MICROSOFT_ADS_DEVELOPER_TOKEN || undefined }), linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined),
+  createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, microsoftApp, tiktokApp, tiktokSocialApp, microsoftAds: createMicrosoftAds({ developerToken: process.env.MICROSOFT_ADS_DEVELOPER_TOKEN || undefined }), linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined),
     linkedInAds: process.env.LINKEDIN_ADS === '1' ? createLinkedInAds(fetch, process.env.LINKEDIN_API_VERSION || undefined) : undefined, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', mediaRulesSchedule: process.env.MEDIA_RULES_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`${BRAND} at http://127.0.0.1:${port}`));

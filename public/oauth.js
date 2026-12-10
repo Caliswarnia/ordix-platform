@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   var query = location.search;
-  var provider = (location.pathname.match(/^\/oauth\/(google|meta|x)\//) || [])[1] || 'google';
+  var provider = (location.pathname.match(/^\/oauth\/(google|meta|x|linkedin|microsoft|tiktok|tiktok_social)\/callback$/) || [])[1] || 'google';
   history.replaceState(null, '', location.pathname);
   fetch('/oauth/' + provider + '/finish', { method: 'POST', credentials: 'same-origin',
     headers: { 'content-type': 'application/json', 'x-requested-with': 'ordix' }, body: JSON.stringify({ query: query }) })

@@ -11,12 +11,13 @@ import { linkedInAuthUrl, createLinkedIn, LinkedInError, type LinkedIn } from '.
 import { microsoftAuthUrl, MicrosoftAdsError, type MicrosoftAds } from './microsoftads.ts';
 import { LinkedInAdsError, type LinkedInAds } from './linkedinads.ts';
 import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
+import { tiktokLoginUrl, createTikTok, TikTokError, type TikTok } from './tiktok.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok';
-export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok'];
-const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok' };
+export type Provider = 'google' | 'meta' | 'x' | 'linkedin' | 'microsoft' | 'tiktok' | 'tiktok_social';
+export const PROVIDERS: Provider[] = ['google', 'meta', 'x', 'linkedin', 'microsoft', 'tiktok', 'tiktok_social'];
+const NAMES: Record<Provider, string> = { google: 'Google', meta: 'Meta', x: 'X', linkedin: 'LinkedIn', microsoft: 'Microsoft', tiktok: 'TikTok', tiktok_social: 'TikTok' };
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
@@ -24,7 +25,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -41,6 +42,8 @@ export interface ConnectionsConfig {
   microsoftAds?: MicrosoftAds;
   tiktokApp?: { clientId: string; clientSecret: string };
   tiktokAds?: TikTokAds;
+  tiktokSocialApp?: { clientId: string; clientSecret: string };   // TikTok posting (065): Login Kit app, separate from TikTok Ads
+  tiktok?: TikTok;
   x?: X;
   linkedIn?: LinkedIn;
   linkedInAds?: LinkedInAds;   // LinkedIn Ads (064): only when Ordix's LinkedIn app has Advertising API access
@@ -59,6 +62,7 @@ export function createConnections(o: ConnectionsConfig) {
   const cache = new Map<string, { data: unknown; until: number }>();
   const x = o.x ?? createX();
   const li = o.linkedIn ?? createLinkedIn();
+  const tt = o.tiktok ?? createTikTok();
   const refreshing = new Map<string, Promise<string>>();   // X refresh tokens rotate: one refresh per connection at a time
 
   /** The agency's own app for a provider if it has one, else Ordix's. */
@@ -66,7 +70,7 @@ export function createConnections(o: ConnectionsConfig) {
     const own = q<{ clientId: string; secretRef: string } | null>(
       `SELECT json_build_object('clientId', app_client_id, 'secretRef', secret_ref) FROM oauth_apps WHERE agency_id = :'a'::uuid AND provider = :'p';`, { a: agencyId, p });
     if (own) return { clientId: own.clientId, clientSecret: o.secrets.get(own.secretRef), redirectUri: redirectUri(p), viaAgency: true };
-    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : p === 'tiktok' ? o.tiktokApp : o.linkedInApp;
+    const ours = p === 'google' ? o.googleApp : p === 'meta' ? o.metaApp : p === 'x' ? o.xApp : p === 'microsoft' ? o.microsoftApp : p === 'tiktok' ? o.tiktokApp : p === 'tiktok_social' ? o.tiktokSocialApp : o.linkedInApp;
     if (!ours) throw new AuthError(503, `${NAMES[p]} connections aren’t set up yet`);
     return { ...ours, redirectUri: redirectUri(p), viaAgency: false };
   }
@@ -92,6 +96,7 @@ export function createConnections(o: ConnectionsConfig) {
     if (p === 'linkedin') return linkedInAuthUrl(app, state, !!o.linkedInAds);
     if (p === 'microsoft') return microsoftAuthUrl(app, state);
     if (p === 'tiktok') return tiktokAuthUrl(app, state);
+    if (p === 'tiktok_social') return tiktokLoginUrl(app, state);
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
   }
 
@@ -112,6 +117,7 @@ export function createConnections(o: ConnectionsConfig) {
     let liPages: { id: string; label: string }[] = [];
     let ttAccounts: { id: string; label: string }[] = [];
     let liAds: { id: string; label: string }[] = [];
+    let ttUser: { id: string; name: string } | null = null;
     try {
       if (p === 'google') {
         const t = await o.google.exchangeCode(app, code);
@@ -125,6 +131,10 @@ export function createConnections(o: ConnectionsConfig) {
         const t = await o.microsoftAds!.exchangeCode(app, code);
         if (!t.refreshToken) throw new Error('Microsoft didn’t allow staying signed in. Connect again and accept.');
         secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; email = t.email; scopes = t.scopes;
+      } else if (p === 'tiktok_social') {
+        const t = await tt.exchangeCode(app, code);
+        ttUser = t.user;
+        secret = JSON.stringify({ refreshToken: t.refreshToken }); access = t.accessToken; ttl = t.expiresIn; scopes = t.scopes; email = `TikTok: ${t.user.name}`.slice(0, 200);
       } else if (p === 'tiktok') {
         // TikTok's advertiser tokens don't expire; they last until the advertiser removes the app.
         const t = await o.tiktokAds!.exchangeCode(app, code);
@@ -161,6 +171,7 @@ export function createConnections(o: ConnectionsConfig) {
 
     const rows = p === 'x' ? [{ id: xUser!.id, label: `@${xUser!.username}`, kind: 'x_account' }]
       : p === 'linkedin' ? [...liPages.map(x => ({ ...x, kind: 'linkedin_page' })), ...liAds.map(x => ({ ...x, kind: 'linkedin_ad_account' }))]
+      : p === 'tiktok_social' ? [{ id: ttUser!.id, label: ttUser!.name, kind: 'tiktok_account' }]
       : p === 'tiktok' ? ttAccounts.map(x => ({ ...x, kind: 'tiktok_ad_account' }))
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
@@ -252,6 +263,30 @@ export function createConnections(o: ConnectionsConfig) {
       refreshing.set(connectionId, run);
       return run;
     }
+    if (c.provider === 'tiktok_social') {
+      const busy = refreshing.get(connectionId);
+      if (busy) return busy;
+      const run = (async () => {
+        try {
+          const r = await tt.refresh(appFor(c.agencyId, 'tiktok_social'), stored.refreshToken);
+          // TikTok refresh tokens rotate too: store the new one before anything else.
+          if (r.refreshToken && r.refreshToken !== stored.refreshToken) {
+            const ref = o.secrets.put(JSON.stringify({ refreshToken: r.refreshToken }));
+            const swapped = q<boolean>(`BEGIN; SELECT set_config('app.actor', 'system:token-refresh', true) \\g /dev/null
+              UPDATE connections SET token_ref = :'new' WHERE id = :'c'::uuid AND token_ref = :'old' AND status = 'connected' RETURNING to_json(true); COMMIT;`,
+              { new: ref, c: connectionId, old: c.ref! });
+            if (swapped) o.secrets.delete(c.ref!); else o.secrets.delete(ref);
+          }
+          tokens.set(connectionId, { token: r.accessToken, until: Date.now() + (Math.min(r.expiresIn, 7200) - 120) * 1000 });
+          return r.accessToken;
+        } catch (e) {
+          if (e instanceof TikTokError && e.reconnect) markReconnect(connectionId);
+          throw e;
+        } finally { refreshing.delete(connectionId); }
+      })();
+      refreshing.set(connectionId, run);
+      return run;
+    }
     if (c.provider === 'x') {
       const busy = refreshing.get(connectionId);
       if (busy) return busy;
@@ -317,7 +352,7 @@ export function createConnections(o: ConnectionsConfig) {
       const stored = JSON.parse(o.secrets.get(ref));
       if (provider === 'meta') await o.meta.revoke(stored.accessToken);
       else if (provider === 'linkedin') await li.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'linkedin'), stored.accessToken);
-      else if (provider === 'tiktok') { /* TikTok has no revoke call; the advertiser removes the app in TikTok Ads Manager */ }
+      else if (provider === 'tiktok' || provider === 'tiktok_social') { /* TikTok has no revoke call; the advertiser removes the app in TikTok Ads Manager */ }
       else if (provider === 'microsoft') { /* Microsoft has no revoke call; the person removes the app in their Microsoft account */ }
       else if (provider === 'x') await x.revoke(appFor(q<string>(`SELECT to_json(agency_id) FROM connections WHERE id = :'c'::uuid;`, { c: connectionId }), 'x'), stored.refreshToken);
       else await o.google.revoke(stored.refreshToken);

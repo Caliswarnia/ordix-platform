@@ -38,6 +38,7 @@
 //   POST /api/proposals/:id/apply|dismiss apply through the paid media builder, or dismiss   ads: edit
 //   GET  /api/clients/:id/google-ads      Google Ads results and search terms, last 30 days   ads: view
 //   GET  /api/clients/:id/linkedin-ads    LinkedIn Ads results, last 30 days   ads: view
+//   GET  /api/clients/:id/tiktok-creator  the TikTok account's posting options (audiences, max length)   social: view
 //   GET  /api/clients/:id/tiktok-ads      TikTok Ads results, last 30 days   ads: view
 //   GET  /api/clients/:id/microsoft-ads   Microsoft Advertising results and search terms, last 30 days   ads: view
 //   POST /api/paid/:id/negatives          { keywords } Google: add negative keywords        ads: edit
@@ -480,7 +481,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (parts[1] === 'clients' && UUID.test(parts[2] ?? '')) {
       const clientId = parts[2];
       if (method === 'GET' && parts[3] === 'connections' && parts.length === 4) { need(m, 'accounts', 'view'); return o.connections.list(m, clientId); }
-      if (method === 'POST' && parts[3] === 'connections' && (parts[4] === 'google' || parts[4] === 'meta' || parts[4] === 'x' || parts[4] === 'linkedin' || parts[4] === 'microsoft' || parts[4] === 'tiktok') && parts.length === 5)
+      if (method === 'POST' && parts[3] === 'connections' && (parts[4] === 'google' || parts[4] === 'meta' || parts[4] === 'x' || parts[4] === 'linkedin' || parts[4] === 'microsoft' || parts[4] === 'tiktok' || parts[4] === 'tiktok_social') && parts.length === 5)
         return { url: o.connections.start(m, clientId, parts[4]) };
       if (method === 'GET' && parts[3] === 'seo' && parts.length === 4) return o.connections.seo(m, clientId);
       if (method === 'GET' && parts[3] === 'search-console' && parts.length === 4) return o.connections.searchInsights(m, clientId);
@@ -562,6 +563,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'POST' && parts[3] === 'media-buying' && parts[4] === 'move' && parts.length === 5) return o.media.moveBudget(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'google-ads' && parts.length === 4) return o.connections.googleAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'microsoft-ads' && parts.length === 4) return o.connections.microsoftAdsReport(m, clientId);
+      if (method === 'GET' && parts[3] === 'tiktok-creator' && parts.length === 4) return o.social.tiktokCreator(m, clientId);
       if (method === 'GET' && parts[3] === 'tiktok-ads' && parts.length === 4) return o.connections.tiktokAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'linkedin-ads' && parts.length === 4) return o.connections.linkedInAdsReport(m, clientId);
       if (method === 'POST' && parts[3] === 'guardrails' && parts.length === 4) return { guardrails: o.media.setGuardrails(m, clientId, await body(req)) };
@@ -828,7 +830,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'POST') {
         const b = await body(req);
         const provider = str(b, 'provider');
-        if (provider !== 'google' && provider !== 'meta' && provider !== 'x' && provider !== 'linkedin' && provider !== 'microsoft' && provider !== 'tiktok') throw new AuthError(400, 'Choose Google, Meta, X, LinkedIn, Microsoft or TikTok');
+        if (provider !== 'google' && provider !== 'meta' && provider !== 'x' && provider !== 'linkedin' && provider !== 'microsoft' && provider !== 'tiktok' && provider !== 'tiktok_social') throw new AuthError(400, 'Choose Google, Meta, X, LinkedIn, Microsoft or TikTok');
         o.connections.saveAgencyApp(m, provider, str(b, 'clientId', 300), str(b, 'clientSecret', 500));
         return { ok: true };
       }
