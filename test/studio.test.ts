@@ -40,6 +40,7 @@ const fakeAi = (async (input: string | URL | Request, init?: RequestInit) => {
     if (headers.get('authorization') !== `Bearer ${OPENAI_KEY}`) return json({ error: { message: 'Incorrect API key provided' } }, 401);
     if (url.includes('/v1/models/')) return url.endsWith('/nope') ? json({ error: { message: 'model not found' } }, 404) : json({ id: url.split('/').pop(), object: 'model' });
     if (url.endsWith('/v1/images/generations')) return json({ data: [{ b64_json: PNG }] });
+    if (String(body?.instructions ?? '').includes('"alts"')) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ alts: ['Two  forklift drivers loading pallets in a bright warehouse.', 'A hiring banner reading "Start Monday".'] }) }] }], usage: { input_tokens: 2000, output_tokens: 40 } });
     if (String(body?.instructions ?? '').includes('"options"')) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ options: ['Staff by Monday.', 'Need help fast? We fill shifts.', 'Temp staff, this week.'] }) }] }], usage: { input_tokens: 50, output_tokens: 30 } });
     const posts = { posts: [{ text: 'Need warehouse staff by Monday? We fill shifts fast.' }, { text: 'Dallas employers: reliable temp staff, ready this week.' }, { text: 'x'.repeat(270) }] };
     return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '```json\n' + JSON.stringify(posts) + '\n```' }] }], usage: { input_tokens: 300, output_tokens: 120 } });
@@ -191,6 +192,35 @@ test('AI help in the post editor: options from a brief or a rewrite, nothing sto
   const w = await owner('POST', url, { mode: 'write', brief: 'Open house for forklift drivers on Friday', networks: ['facebook'] });
   assert.equal(w.status, 200); assert.match(calls.at(-1)!.body.input, /Brief:\nOpen house/); assert.doesNotMatch(calls.at(-1)!.body.instructions, /240/);
   assert.equal(query<number>(cfg, `SELECT count(*) FROM studio_drafts;`), before1, 'nothing is stored');
+});
+
+test('image descriptions from the client’s AI: it sees the client’s own images, and only those', async () => {
+  const url = `/api/clients/${echelon}/alt-text`;
+  const up = async () => (await owner('POST', `/api/clients/${echelon}/media`, { data: `data:image/png;base64,${PNG}`, name: 'a.png' })).data.url as string;
+  const a = await up(), b = await up();
+  assert.equal((await seo('POST', url, { images: [a] })).status, 403, 'social edit is needed');
+  assert.match((await owner('POST', url, { images: [] })).data.error, /Add an image first/);
+  assert.match((await owner('POST', url, { images: ['https://cdn.example.com/x.png'] })).data.error, /only images uploaded/);
+  const r = await owner('POST', url, { images: [a, b], text: 'We’re hiring forklift drivers in Dallas.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.alts, ['Two forklift drivers loading pallets in a bright warehouse.', 'A hiring banner reading "Start Monday".']);
+  const sent = calls.at(-1)!.body;
+  assert.deepEqual(sent.input[0].content.map((c: any) => c.type), ['input_image', 'input_image', 'input_text']);
+  assert.equal(sent.input[0].content[0].image_url, `data:image/png;base64,${PNG}`);
+  assert.match(sent.input[0].content[2].text, /The post:\nWe’re hiring forklift drivers/);
+  assert.match(sent.instructions, /exactly 2 entries/);
+  assert.match((await owner('POST', url, { images: [a] })).data.error, /expected form/, 'a count that doesn’t match is refused');
+  assert.equal((await other('POST', url, { images: [a] })).status, 403, 'other agencies can’t use it');
+});
+
+test('images reach Claude and Gemini in their own formats', async () => {
+  const ai = createStudioAi(fakeAi), img = [{ type: 'image/jpeg', base64: PNG }];
+  await ai.write('anthropic', CLAUDE_KEY, 'claude-opus-5-5', 'sys', 'Describe', img);
+  assert.deepEqual(calls.at(-1)!.body.messages[0].content, [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: PNG } }, { type: 'text', text: 'Describe' }]);
+  await ai.write('gemini', GEMINI_KEY, 'gemini-2.5-pro', 'sys', 'Describe', img);
+  assert.deepEqual(calls.at(-1)!.body.contents[0].parts, [{ inlineData: { mimeType: 'image/jpeg', data: PNG } }, { text: 'Describe' }]);
+  await ai.write('anthropic', CLAUDE_KEY, 'claude-opus-5-5', 'sys', 'Plain');
+  assert.equal(calls.at(-1)!.body.messages[0].content, 'Plain', 'text-only requests are unchanged');
 });
 
 test('publishing: live at /p/<name>, sandboxed; edits wait for republishing; approve-first; taking down', async () => {

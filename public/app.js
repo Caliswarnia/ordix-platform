@@ -2923,8 +2923,18 @@
       if (!list.length) { box.innerHTML = ''; return; }
       box.innerHTML = '<details class="alts"' + (list.some(function (u) { return altBy[u]; }) ? ' open' : '') + '><summary class="small">Image descriptions (alt text) for people using screen readers</summary>' + list.map(function (u, i) {
         return '<label class="small" for="pc-alt-' + i + '">' + (list.length > 1 ? 'Image ' + (i + 1) : 'The image') + '</label><input id="pc-alt-' + i + '" data-alt-url="' + esc(u) + '" maxlength="500" placeholder="What the image shows, e.g. Two forklift drivers loading pallets in a warehouse" value="' + esc(altBy[u] || '') + '">'; }).join('') +
-        '<span class="small muted">Sent to Facebook, Instagram, X, LinkedIn, Threads, Bluesky and Pinterest. Up to 500 characters each.</span></details>';
+        '<span class="small muted">Sent to Facebook, Instagram, X, LinkedIn, Threads, Bluesky and Pinterest. Up to 500 characters each.</span>' +
+        (list.every(function (u) { return u.indexOf(location.origin + '/media/') === 0 || /\/media\/[0-9a-f]{32}\.(jpg|png)$/.test(u); }) ? '<div class="row"><button type="button" class="btn btn-s" id="pc-alt-ai">Describe with AI</button><span class="small err" id="pc-alt-err"></span></div>' : '') + '</details>';
       box.querySelectorAll('[data-alt-url]').forEach(function (el) { el.addEventListener('input', function () { altBy[el.dataset.altUrl] = el.value; }); });
+      if ($('pc-alt-ai')) $('pc-alt-ai').addEventListener('click', function () {
+        var btn = $('pc-alt-ai'); btn.disabled = true; btn.textContent = 'Looking at the images…'; $('pc-alt-err').textContent = '';
+        api('POST', '/api/clients/' + composer.clientId + '/alt-text', { images: list, text: $('pc-msg').value }).then(function (r) {
+          if (r.status !== 200) { btn.disabled = false; btn.textContent = 'Describe with AI'; $('pc-alt-err').textContent = r.data.error; return; }
+          list.forEach(function (u, i) { if (!(altBy[u] || '').trim()) altBy[u] = r.data.alts[i]; });
+          showAlts(); box.querySelector('details').open = true;
+          toast('Descriptions written; check them before posting');
+        });
+      });
     };
     // The post's other images, in order after the first; each can be removed.
     var showMore = function () {

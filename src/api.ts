@@ -114,6 +114,7 @@
 //   POST /api/clients/:id/studio/ai       { provider, model, imageModel, key } the client's own AI key   accounts: edit
 //   POST /api/clients/:id/studio/ai/disconnect                                               accounts: edit
 //   POST /api/clients/:id/studio/generate { kind: landing_page|site_page|social_post, brief, linkUrl, networks }   site edit (pages) / social edit (posts)
+//   POST /api/clients/:id/alt-text   { images: [own /media/ urls], text } -> { alts } image descriptions from the client's AI looking at each image   social: edit
 //   POST /api/clients/:id/studio/assist   { mode: write|shorter|friendlier|professional|hashtags|fix, text, brief, networks } -> three options, nothing stored   social: edit
 //   POST /api/studio/:id                  { title?, content? } edit a draft                  as generate
 //   POST /api/studio/:id/publish|unpublish  publish at /p/<name> (as merge) or take it down (site edit)
@@ -620,6 +621,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       }
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts[5] === 'disconnect' && parts.length === 6) { o.studio.disconnect(m, clientId); return { ok: true }; }
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'assist' && parts.length === 5) { const b = await body(req); return o.studio.assist(m, clientId, b as never); }
+      if (method === 'POST' && parts[3] === 'alt-text' && parts.length === 4) return o.studio.describeImages(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'generate' && parts.length === 5) {
         const b = await body(req);
         return o.studio.generate(m, clientId, { kind: str(b, 'kind'), brief: str(b, 'brief', 4000), linkUrl: str(b, 'linkUrl', 500),

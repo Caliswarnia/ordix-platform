@@ -11,7 +11,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import type { SecretStore } from './secrets.ts';
-import type { Social } from './social.ts';
+import { MEDIA_NAME, ALT_LIMIT, type Social } from './social.ts';
 import { xLength } from './x.ts';
 import { ASSISTANT_MODEL } from './assistant.ts';
 import { BRAND } from './brand.ts';
@@ -65,10 +65,12 @@ export function createStudioAi(fetchFn: typeof fetch = fetch) {
         else await http(p, gm(mdl), key);
       }
     },
-    async write(p: AiProvider, key: string, model: string, system: string, prompt: string): Promise<{ text: string; input: number; output: number }> {
+    /** `images` (PNG or JPEG) are shown to the model ahead of the prompt, for questions about what they show. */
+    async write(p: AiProvider, key: string, model: string, system: string, prompt: string, images: { type: string; base64: string }[] = []): Promise<{ text: string; input: number; output: number }> {
       if (p === 'anthropic') {
         try {
-          const r = await claude(key).beta.messages.create({ model, max_tokens: MAX_OUT, system, messages: [{ role: 'user', content: prompt }],
+          const content = images.length ? [...images.map(i => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.type as 'image/png' | 'image/jpeg', data: i.base64 } })), { type: 'text' as const, text: prompt }] : prompt;
+          const r = await claude(key).beta.messages.create({ model, max_tokens: MAX_OUT, system, messages: [{ role: 'user', content }],
             thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } as Anthropic.Beta.MessageCreateParamsNonStreaming);
           if (r.stop_reason === 'refusal') throw new AuthError(422, 'Claude declined to write that. Change the brief and try again.');
           const text = r.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('\n');
@@ -76,12 +78,13 @@ export function createStudioAi(fetchFn: typeof fetch = fetch) {
         } catch (e) { if (e instanceof AuthError) throw e; return claudeError(e); }
       }
       if (p === 'openai') {
-        const d = await http(p, 'https://api.openai.com/v1/responses', key, { model, instructions: system, input: prompt, max_output_tokens: MAX_OUT });
+        const input = images.length ? [{ role: 'user', content: [...images.map(i => ({ type: 'input_image', image_url: `data:${i.type};base64,${i.base64}` })), { type: 'input_text', text: prompt }] }] : prompt;
+        const d = await http(p, 'https://api.openai.com/v1/responses', key, { model, instructions: system, input, max_output_tokens: MAX_OUT });
         const text = (d.output ?? []).flatMap((o: any) => o.content ?? []).filter((c: any) => c.type === 'output_text').map((c: any) => c.text).join('\n');
         return { text, input: d.usage?.input_tokens ?? 0, output: d.usage?.output_tokens ?? 0 };
       }
       const d = await http(p, `${gm(model)}:generateContent`, key, { systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: MAX_OUT } });
+        contents: [{ role: 'user', parts: [...images.map(i => ({ inlineData: { mimeType: i.type, data: i.base64 } })), { text: prompt }] }], generationConfig: { maxOutputTokens: MAX_OUT } });
       const text = (d.candidates?.[0]?.content?.parts ?? []).map((x: any) => x.text ?? '').join('');
       return { text, input: d.usageMetadata?.promptTokenCount ?? 0, output: d.usageMetadata?.candidatesTokenCount ?? 0 };
     },
@@ -297,6 +300,31 @@ Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links 
     return { options, provider: who.provider, model: who.model, own: who.own };
   }
 
+  /** Image descriptions (alt text) for the client's own uploaded images, written by the client's AI looking at each one.
+   *  Only images in the client's library (/media/ files on record for this client); up to 10, one AI request. */
+  async function describeImages(m: Member, clientId: string, b: { images?: unknown; text?: unknown }) {
+    need(m, clientId, 'social', 'edit');
+    const prefix = `${base}/media/`;
+    const urls = (Array.isArray(b.images) ? b.images : []).map(u => String(u ?? '')).slice(0, 10);
+    if (!urls.length) throw new AuthError(400, 'Add an image first');
+    const files = urls.map(u => {
+      const name = u.startsWith(prefix) ? u.slice(prefix.length) : '';
+      const mine = MEDIA_NAME.test(name) && as<boolean>(m, `SELECT to_json(EXISTS (SELECT 1 FROM media_files WHERE client_id = :'c'::uuid AND file_name = :'n'));`, { c: clientId, n: name });
+      const f = mine ? o.social.media(name) : null;
+      if (!f) throw new AuthError(400, 'The AI can describe only images uploaded in ' + BRAND + ' (or made in AI studio). Write the description yourself for images from other addresses.');
+      return { type: f.type, base64: f.body.toString('base64') };
+    });
+    const who = aiFor(clientId);
+    limit(clientId);
+    const r = await ai.write(who.provider, who.key, who.model,
+      `You write image descriptions (alt text) for social media posts, for people who use screen readers. For each image, in order, write one plain sentence of at most 200 characters saying what the image shows that matters for the post: people, setting, action, any visible text. Don't start with "Image of" or "Picture of", don't add hashtags, don't guess names, brands or places that aren't shown or given. Reply with only JSON: {"alts":["...", ...]} with exactly ${files.length} entries.`,
+      `${facts(m, clientId)}${String(b.text ?? '').trim() ? `\n\nThe post:\n${String(b.text).trim().slice(0, 1500)}` : ''}\n\n${files.length} image${files.length > 1 ? 's' : ''} attached, in order.`, files);
+    let alts: string[] = [];
+    try { alts = (JSON.parse(r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1)).alts ?? []).map((t: unknown) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, ALT_LIMIT)); } catch { /* handled below */ }
+    if (alts.length !== files.length || alts.some(a => !a)) throw new AuthError(502, `${AI_NAMES[who.provider]} didn’t answer in the expected form. Try again.`);
+    return { alts, provider: who.provider, model: who.model, own: who.own };
+  }
+
   function draft(m: Member, id: string) {
     const d = as<any>(m, `SELECT to_json(s) FROM studio_drafts s WHERE id = :'id'::uuid;`, { id });
     if (!d) throw new AuthError(404, 'Draft not found');
@@ -373,7 +401,7 @@ Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links 
       WHERE s.slug = :'s' AND s.status = 'published' AND c.archived_at IS NULL AND a.status = 'active';`, { s: slug });
   }
 
-  return { overview, connect, disconnect, generate, assist, save, publish, toSocial, makeImage, preview, page, aiFor };
+  return { overview, connect, disconnect, generate, assist, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
 }
 export type Studio = ReturnType<typeof createStudio>;
 
