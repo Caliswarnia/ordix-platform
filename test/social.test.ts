@@ -860,3 +860,21 @@ test('when leads come in: weekday and 4-hour blocks in the viewer\'s time zone, 
   assert.equal(bad.zone, 'UTC');
   assert.deepEqual(bad.grid[1][0], { leads: 1, qualified: 1 }, 'Tuesday 02:30 UTC');
 });
+
+test('saved replies: per client, Social edit adds and removes, another agency can’t see them', async () => {
+  const path = `/api/clients/${echelon}/saved-replies`;
+  assert.equal((await owner('POST', path, { label: '', body: 'x' })).status, 400);
+  assert.equal((await owner('POST', path, { label: 'Apply', body: 'x'.repeat(1251) })).status, 400);
+  let r = await buyer('POST', path, { label: 'How to apply', body: 'Hi {name}, apply at echelonstaffingsolutions.com/jobs or call us.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await owner('POST', path, { label: 'Pay and hours', body: 'Hi {name}, pay starts at $18/hr.' });
+  assert.deepEqual(r.data.items.map((x: any) => x.label), ['How to apply', 'Pay and hours']);
+  assert.equal(r.data.edit, true);
+  assert.equal((await other('GET', path)).status, 403);
+  const id = r.data.items[0].id;
+  assert.equal((await other('POST', `/api/saved-replies/${id}/remove`, {})).status, 404);
+  r = await buyer('POST', `/api/saved-replies/${id}/remove`, {});
+  assert.deepEqual(r.data.items.map((x: any) => x.label), ['Pay and hours']);
+  assert.equal(query<number>(cfg, `SELECT to_json(count(*)) FROM social_saved_replies WHERE removed_by = 'max@ordix.example';`), 1);
+  assert.throws(() => psql(cfg, `DELETE FROM social_saved_replies;`));
+});

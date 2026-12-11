@@ -338,3 +338,8 @@ details.cluster table { margin-top: 8px; }
 .copy-box { display: flex; gap: 10px; align-items: flex-start; }
 .copy-box pre { flex: 1; margin: 0; white-space: pre-wrap; word-break: break-word; font: 14px/1.5 var(--body); background: var(--surface-2); border-radius: 8px; padding: 10px 12px; user-select: all; }
 .copy-btn { flex: none; }
+
+.sv-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.sv-item .small:not(b) { grid-column: 1; color: var(--muted); white-space: pre-wrap; }
+.sv-item button { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+#sv-d { margin-top: 12px; }

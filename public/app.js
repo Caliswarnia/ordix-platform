@@ -3175,10 +3175,22 @@
   }
   var labelFilter = '';
   var scAll = false;
+  // Saved replies (089): reusable answers per client; {name} becomes the commenter's first name.
+  var savedOpen = false;
   function loadComments(clientId) {
-    api('GET', '/api/clients/' + clientId + '/social-comments').then(function (r) {
+    Promise.all([api('GET', '/api/clients/' + clientId + '/social-comments'), api('GET', '/api/clients/' + clientId + '/saved-replies')]).then(function (rs) {
+      var r = rs[0], sv = rs[1].status === 200 ? rs[1].data : { items: [], edit: false };
       var box = $('sc'); if (!box || route.client !== clientId || r.status !== 200) return;
       var d = r.data, list = scAll ? d.items : d.items.filter(function (c) { return c.open; });
+      var fill = function (body, author) { var first = String(author || '').trim().split(/\s+/)[0] || 'there'; return body.replace(/\{name\}/g, first); };
+      var pick = function (c) { return sv.items.length ? '<select class="inline" data-svp="' + c.id + '" aria-label="Use a saved reply"><option value="">Saved reply…</option>' +
+        sv.items.map(function (x, i) { return '<option value="' + i + '">' + esc(x.label) + '</option>'; }).join('') + '</select>' : ''; };
+      var manage = '<details id="sv-d"' + (savedOpen ? ' open' : '') + '><summary class="small"><b>Saved replies</b> <span class="muted">' + (sv.items.length ? sv.items.length + ' for this client' : 'none yet') + '</span></summary>' +
+        '<p class="small muted">Reusable answers to common questions. Pick one under a comment to fill the reply; <code>{name}</code> becomes the commenter’s first name. You can edit it before sending.</p>' +
+        sv.items.map(function (x) { return '<div class="sv-item"><b class="small">' + esc(x.label) + '</b><div class="small">' + esc(x.body) + '</div>' + (sv.edit ? '<button class="btn btn-s" data-svr="' + x.id + '">Remove</button>' : '') + '</div>'; }).join('') +
+        (sv.edit ? '<form id="sv-f" class="form-grid"><div class="field"><label for="sv-l">Name</label><input id="sv-l" maxlength="60" placeholder="How to apply"></div>' +
+          '<div class="field full"><label for="sv-b">Reply</label><textarea id="sv-b" maxlength="1250" rows="3" placeholder="Hi {name}, you can apply at …"></textarea></div><div class="full"><button class="btn btn-s btn-p" type="submit">Save reply</button></div></form>' : '') + '</details>';
+      if (!d.items.length && !sv.items.length && !sv.edit) { box.innerHTML = ''; return; }
       if (!d.items.length) { box.innerHTML = ''; return; }
       box.innerHTML = '<div class="card"><div class="card-h"><h3>Comments' + (d.open ? ' <span class="pill p-warn">' + d.open + ' to answer</span>' : '') + '</h3><button class="btn btn-s" id="sc-all">' + (scAll ? 'Show open only' : 'Show all') + '</button></div><div class="card-b">' +
         (list.length ? list.map(function (c) {
@@ -3186,10 +3198,25 @@
             (c.postUrl ? '<a href="' + esc(c.postUrl) + '" target="_blank" rel="noopener">' + esc(c.post || 'a post') + '</a>' : esc(c.post || 'a post')) + '</div><div>' + esc(c.body) + '</div>' +
             c.replies.map(function (x) { return '<div class="small"><b>Reply</b> by ' + esc(x.by) + ' \u00b7 ' + esc(when(x.at)) + ': ' + esc(x.body) + '</div>'; }).join('') +
             (c.doneAt ? '<div class="small muted">Marked handled by ' + esc(c.doneBy) + (d.edit ? ' <button class="btn btn-s" data-scd="reopen" data-id="' + c.id + '">Reopen</button>' : '') + '</div>' : '') +
-            (c.open && (d.reply || d.edit) ? '<div class="row">' + (d.reply ? '<input class="grow" id="scr-' + c.id + '" maxlength="1250" aria-label="Reply" placeholder="Reply as the page"><button class="btn btn-s btn-p" data-scr="' + c.id + '">Reply</button>' : '<span class="small muted">Replies need someone with Social approve access.</span>') +
+            (c.open && (d.reply || d.edit) ? '<div class="row">' + (d.reply ? '<input class="grow" id="scr-' + c.id + '" maxlength="1250" aria-label="Reply" placeholder="Reply as the page">' + pick(c) + '<button class="btn btn-s btn-p" data-scr="' + c.id + '">Reply</button>' : '<span class="small muted">Replies need someone with Social approve access.</span>') +
               (d.edit ? '<button class="btn btn-s" data-scd="done" data-id="' + c.id + '">Mark handled</button>' : '') + '</div>' : '') + '</div>';
-        }).join('') : '<p class="muted small">No comments waiting for an answer.</p>') + '</div></div>';
+        }).join('') : '<p class="muted small">No comments waiting for an answer.</p>') + manage + '</div></div>';
       $('sc-all').addEventListener('click', function () { scAll = !scAll; loadComments(clientId); });
+      $('sv-d').addEventListener('toggle', function () { savedOpen = this.open; });
+      box.querySelectorAll('[data-svp]').forEach(function (sel) { sel.addEventListener('change', function () {
+        var x = sv.items[Number(sel.value)], c = d.items.find(function (y) { return y.id === sel.dataset.svp; }), inp = $('scr-' + sel.dataset.svp);
+        if (x && inp) { inp.value = fill(x.body, c && c.author); inp.focus(); }
+        sel.value = '';
+      }); });
+      box.querySelectorAll('[data-svr]').forEach(function (b) { b.addEventListener('click', function () {
+        api('POST', '/api/saved-replies/' + b.dataset.svr + '/remove', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Removed'); loadComments(clientId); });
+      }); });
+      if ($('sv-f')) $('sv-f').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/saved-replies', { label: $('sv-l').value, body: $('sv-b').value }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error); toast('Saved'); savedOpen = true; loadComments(clientId);
+        });
+      });
       box.querySelectorAll('[data-scr]').forEach(function (b) { b.addEventListener('click', function () {
         var t = $('scr-' + b.dataset.scr).value; b.disabled = true;
         api('POST', '/api/social-comments/' + b.dataset.scr + '/reply', { text: t }).then(function (x) { b.disabled = false; if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); toast('Reply sent'); loadComments(clientId); });
