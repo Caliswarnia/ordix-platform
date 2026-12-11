@@ -114,7 +114,12 @@ tr:last-child td { border-bottom: 0; }
 .p-good { background: var(--good-soft); color: var(--good); } .p-warn { background: var(--warn-soft); color: var(--warn); } .p-info { background: var(--info-soft); color: var(--info); } .p-bad { background: var(--bad-soft); color: var(--bad); }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 /* Client tabs wrap onto more rows on wider screens, so every tab is visible without scrolling sideways. */
-@media (min-width: 760px) { .tabs { flex-wrap: wrap; overflow-x: visible; row-gap: 0; gap: 0 2px; } .tabs .tab { padding: 6px 9px; font-size: 13px; } }
+@media (min-width: 760px) { .tabs { flex-wrap: wrap; overflow-x: visible; gap: 6px; } .tabs .tab { padding: 5px 10px; font-size: 13px; } }
+/* Each client tab sits in its own box (owner request 2026-12-11); the open one is outlined in the accent color. */
+.tabs { border-bottom: 0; padding-bottom: 8px; }
+.tabs .tab { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.tabs .tab:hover { border-color: var(--muted); color: var(--ink); }
+.tabs .tab[aria-selected="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--ink); }
 .tab { border: 0; background: transparent; padding: 10px 14px; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; color: var(--muted); font-weight: 500; }
 .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
 /* Organic | Paid under SEO and Social */

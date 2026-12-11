@@ -407,6 +407,10 @@
     if (can('backlinks', 'view')) { var bat = tabs.findIndex(function (t) { return t[0] === 'backlinks'; }); if (bat >= 0) tabs.splice(bat + 1, 0, ['mentions', 'Mentions']); }
     if (S.workspace.isOwner) tabs.push(['infra', 'Infrastructure']);   // agency owner only
     if (can('seo', 'view') || can('site', 'view') || can('backlinks', 'view')) tabs.push(['alerts', 'Alerts']);
+    // Most recently used tabs first (per browser); the rest keep their usual order.
+    var recent = recentTabs();
+    tabs = tabs.map(function (t, i) { return { t: t, r: recent.indexOf(t[0]), i: i }; })
+      .sort(function (a, b) { return (a.r < 0 ? 1e6 + a.i : a.r) - (b.r < 0 ? 1e6 + b.i : b.r); }).map(function (x) { return x.t; });
     if (route.tab === 'ads') { route.tab = 'social'; route.sub = 'paid'; }
     if (!tabs.some(function (t) { return t[0] === route.tab; })) route.tab = tabs.length ? tabs[0][0] : '';
     var bodies = {
@@ -460,9 +464,15 @@
     if (weekCache.rows && Date.now() - weekCache.at < 60000) return put(weekCache.rows);
     api('GET', '/api/week').then(function (r) { if (r.status !== 200) return; weekCache = { at: Date.now(), rows: r.data }; put(r.data); });
   }
+  var RECENT_KEY = 'ordix-recent-tabs';
+  function recentTabs() { try { var v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  function useTab(key) {
+    var list = recentTabs().filter(function (k) { return k !== key; }); list.unshift(key);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 40))); } catch (e) { /* private mode: order not kept */ }
+  }
   function wireClient() {
     tabBadges(route.client);
-    root.querySelectorAll('[data-tab]').forEach(function (b) { b.addEventListener('click', function () { route.tab = b.dataset.tab; route.sub = 'organic'; render(); }); });
+    root.querySelectorAll('[data-tab]').forEach(function (b) { b.addEventListener('click', function () { useTab(b.dataset.tab); route.tab = b.dataset.tab; route.sub = 'organic'; render(); }); });
     root.querySelectorAll('[data-sub]').forEach(function (b) { b.addEventListener('click', function () { route.sub = b.dataset.sub; render(); }); });
     var paid = route.sub === 'paid' && can('ads', 'view');
     if (route.tab === 'accounts') loadAccounts();
