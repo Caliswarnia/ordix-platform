@@ -734,3 +734,14 @@ test('speed to lead: first contact time is kept once; median over 30 days and ne
   const { duration } = await import('../src/reports.ts');
   assert.deepEqual([duration(12), duration(95), duration(120), duration(3000)], ['12 min', '1 h 35 min', '2 h', '2 days 2 h']);
 });
+
+test('repeat leads: same email (any case) or same phone digits as an earlier lead of the client are marked', async () => {
+  const c3 = (await owner('POST', '/api/clients', { name: 'Repeat Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, name, email, phone, submitted_at) SELECT agency_id, id, x.e, x.n, x.m, x.p, now() - (x.h || ' hours')::interval
+    FROM clients, (VALUES ('r1', 'Ana Ruiz', 'ana@example.com', '', 50), ('r2', 'Ana R', ' ANA@example.com', '', 10), ('r3', 'Bo Lee', '', '(602) 555-0100', 40),
+      ('r4', 'Bo', 'bo@example.com', '+1 602-555-0100', 5), ('r5', 'Cy', 'cy@example.com', '12', 3), ('r6', 'Di', 'di@example.com', '12', 2)) x(e, n, m, p, h) WHERE id = '${c3}';
+    SELECT 'null'::json;`);
+  const leads = (await owner('GET', `/api/clients/${c3}/leads`)).data.leads;
+  const dup = (n: string) => leads.find((l: any) => l.name === n).duplicateOf?.name ?? null;
+  assert.deepEqual(['Ana Ruiz', 'Ana R', 'Bo Lee', 'Bo', 'Cy', 'Di'].map(dup), [null, 'Ana Ruiz', null, 'Bo Lee', null, null], 'short phone numbers are not matched');
+});

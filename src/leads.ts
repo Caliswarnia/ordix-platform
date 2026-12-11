@@ -86,7 +86,12 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at,
+          'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e
+            WHERE e.client_id = l.client_id AND e.erased_at IS NULL AND (e.submitted_at, e.id) < (l.submitted_at, l.id)
+              AND ((l.email <> '' AND lower(trim(e.email)) = lower(trim(l.email)))
+                OR (length(regexp_replace(l.phone, '[^0-9]', '', 'g')) >= 7 AND right(regexp_replace(e.phone, '[^0-9]', '', 'g'), 10) = right(regexp_replace(l.phone, '[^0-9]', '', 'g'), 10)))
+            ORDER BY e.submitted_at, e.id LIMIT 1) END) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
       'counts', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) AS n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL GROUP BY status) x),
       'speed', (SELECT json_build_object('medianMinutes', round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY contacted_at - submitted_at)) / 60),
           'reached', count(*) FILTER (WHERE contacted_at IS NOT NULL),
