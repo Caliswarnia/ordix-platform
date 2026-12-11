@@ -1787,6 +1787,39 @@
       });
     });
   }
+  var leadWebOpen = false;
+  function loadLeadWeb(clientId) {
+    api('GET', '/api/clients/' + clientId + '/lead-web-form').then(function (r) {
+      var box = $('ml-web'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, f = d.form;
+      if (!d.edit && !f) return;
+      var code = f ? '<form action="' + f.url + '" method="post">\n  <input name="name" placeholder="Full name" required>\n  <input name="email" type="email" placeholder="Email">\n  <input name="phone" type="tel" placeholder="Phone">\n' +
+        '  <input name="website" tabindex="-1" autocomplete="off" hidden>\n  <button>Send</button>\n</form>' : '';
+      box.innerHTML = '<details class="field"' + (leadWebOpen ? ' open' : '') + '><summary><b>Leads from the client’s website</b> ' + (f && f.enabled ? '<span class="pill p-good">On</span> <span class="small muted">' + num(d.leads30) + ' in 30 days</span>' : '<span class="pill">Off</span>') + '</summary>' +
+        '<p class="small muted">Point the contact or apply form on the client’s own website here and each submission comes in as a lead, with the same team emails, rotation and automatic reply. Fields named name, email and phone fill the contact; any other field is kept as an answer; utm_campaign and utm_content (hidden fields) become the campaign and ad. Keep the hidden “website” field: bots fill it and get dropped.</p>' +
+        (f ? '<div class="field"><label class="small">Form address</label><div class="copy-box"><pre id="mw-url">' + esc(f.url) + '</pre><button class="btn btn-s copy-btn" type="button" data-mwc="url">\u2398 Copy</button></div></div>' +
+          '<div class="field"><label class="small">Example form for the website</label><div class="copy-box"><pre id="mw-code">' + esc(code) + '</pre><button class="btn btn-s copy-btn" type="button" data-mwc="code">\u2398 Copy</button></div></div>' : '') +
+        (d.edit ? '<label class="row small"><input type="checkbox" id="mw-on"' + (!f || f.enabled ? ' checked' : '') + '> Accept leads from the website form</label>' +
+          '<div class="field"><label for="mw-thx" class="small">After sending, go to (optional, https)</label><input id="mw-thx" type="url" maxlength="508" placeholder="https://client.example/thank-you" value="' + esc(f ? f.thanksUrl : '') + '"></div>' +
+          '<div class="row"><button class="btn btn-s btn-p" id="mw-save">' + (f ? 'Save' : 'Create the form address') + '</button>' + (f ? '<button class="btn btn-s" id="mw-new">New address</button>' : '') + '</div>' : '') + '</details>';
+      box.querySelector('details').addEventListener('toggle', function () { leadWebOpen = this.open; });
+      box.querySelectorAll('[data-mwc]').forEach(function (b) { b.addEventListener('click', function () {
+        var t = b.dataset.mwc === 'url' ? f.url : code;
+        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Copied'); }, function () { toast('Select it and copy'); });
+      }); });
+      var save = function (fresh) {
+        api('POST', '/api/clients/' + clientId + '/lead-web-form', { enabled: $('mw-on').checked, thanksUrl: $('mw-thx').value, newAddress: fresh }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error);
+          toast(fresh ? 'New address made; update the website form' : 'Saved'); leadWebOpen = true; loadLeadWeb(clientId);
+        });
+      };
+      if ($('mw-save')) $('mw-save').addEventListener('click', function () { save(false); });
+      if ($('mw-new')) $('mw-new').addEventListener('click', function () {
+        if (this.dataset.sure !== '1') { this.dataset.sure = '1'; this.textContent = 'The old address will stop working. Confirm'; return; }
+        save(true);
+      });
+    });
+  }
   var leadRotOpen = false;
   function loadLeadRotation(clientId) {
     api('GET', '/api/clients/' + clientId + '/lead-rotation').then(function (r) {
@@ -1847,7 +1880,7 @@
         (l.answers.length ? '<details class="small"><summary>Answers</summary>' + l.answers.map(function (a) { return '<div><span class="muted">' + esc(a.name.replace(/_/g, ' ')) + ':</span> ' + esc(a.value) + '</div>'; }).join('') + '</details>' : '') +
         (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') +
         (l.qualitySent && l.qualitySent.length ? '<div class="small muted">Sent to Meta: ' + esc(l.qualitySent.join(', ')) + '</div>' : '') + (l.qualityError ? '<div class="small err">Meta: ' + esc(l.qualityError) + '</div>' : '') + '</td>' +
-        '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
+        '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.source === 'web' ? '<div class="muted">Website' + (l.platform ? ' (' + esc(l.platform) + ')' : '') + '</div>' : l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + (l.duplicateOf ? ' <span class="pill" title="Same email or phone as ' + esc(l.duplicateOf.name || 'an earlier lead') + ', ' + esc(when(l.duplicateOf.submittedAt)) + '">Repeat of ' + esc((l.duplicateOf.name || 'earlier lead').split(' ')[0]) + '’s earlier form</span>' : '') + (l.status === 'new' && Date.parse(l.submittedAt) < Date.now() - 864e5 ? ' <span class="pill p-warn">Waiting</span>' : '') + (l.contactedAt ? '<div class="muted">Reached after ' + dur((Date.parse(l.contactedAt) - Date.parse(l.submittedAt)) / 60000) + '</div>' : '') + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
           return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') +
         (d.edit && d.team && d.team.length ? '<div><select class="inline small" data-mla="' + l.id + '" aria-label="Assign ' + esc(l.name || 'this lead') + '"><option value="">Unassigned</option>' +
@@ -1858,11 +1891,12 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
+    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
     if (total) { loadLeadTeam(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     loadLeadRotation(clientId);
+    loadLeadWeb(clientId);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {
       var b = this; b.disabled = true; b.textContent = 'Checking…';
       api('POST', '/api/clients/' + clientId + '/leads/sync', {}).then(function (x) {

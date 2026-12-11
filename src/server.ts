@@ -360,6 +360,15 @@ export function createAppServer(o: AppOptions): Server {
         res.writeHead(r.status, { ...SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         res.end(r.html); return;
       }
+      // Website lead forms: a client's own site posts its form here (no session, no request header: a plain HTML form post).
+      const lf = path.match(/^\/lead-form\/([A-Za-z0-9_-]{43})$/);
+      if (lf && req.method === 'POST') {
+        let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) throw new AuthError(413, 'Request too large'); }
+        const r = await leads.receiveWeb(lf[1], new URLSearchParams(raw), ipOf(req));
+        if (r.redirect) { res.writeHead(303, { location: r.redirect, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }); res.end(); return; }
+        res.writeHead(r.status, { ...SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        res.end(r.html); return;
+      }
       // Client approval links (no session; the token is the access): the page, its data and the answers.
       const rv = path.match(/^\/review\/([A-Za-z0-9_-]{43})$/);
       if (rv && req.method === 'GET') {

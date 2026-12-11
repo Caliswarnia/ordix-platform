@@ -549,6 +549,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'bio' && parts.length === 4) return o.bio.get(m, clientId);
       if (method === 'GET' && parts[3] === 'leads' && parts.length === 4) return o.leads.list(m, clientId);
       if (method === 'GET' && parts[3] === 'lead-reply' && parts.length === 4) return o.leads.getReply(m, clientId);
+      if (method === 'GET' && parts[3] === 'lead-web-form' && parts.length === 4) return o.leads.getWebForm(m, clientId);
+      if (method === 'POST' && parts[3] === 'lead-web-form' && parts.length === 4) return o.leads.saveWebForm(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'lead-rotation' && parts.length === 4) return o.leads.getRotation(m, clientId);
       if (method === 'POST' && parts[3] === 'lead-rotation' && parts.length === 4) return o.leads.saveRotation(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'lead-quality' && parts.length === 4) return o.leads.getQuality(m, clientId);

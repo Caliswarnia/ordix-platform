@@ -1042,3 +1042,32 @@ test('won leads: a status that counts as reached and qualified, with wins and co
   assert.deepEqual([t.reached, t.qualified, t.won], [1, 1, 1]);
   assert.equal((await buyer('POST', `/api/leads/${lid}`, { status: 'hired' })).status, 400);
 });
+
+test('website lead forms: a form post becomes a lead with the usual emails; bots, empty forms and old addresses refused', async () => {
+  const c11 = (await owner('POST', '/api/clients', { name: 'Web Form Staffing' })).data.id;
+  assert.equal((await other('POST', `/api/clients/${c11}/lead-web-form`, {})).status, 403);
+  assert.equal((await buyer('POST', `/api/clients/${c11}/lead-web-form`, { thanksUrl: 'http://x.example' })).status, 400);
+  const w = (await buyer('POST', `/api/clients/${c11}/lead-web-form`, { enabled: true })).data;
+  assert.match(w.form.url, /\/lead-form\/[A-Za-z0-9_-]{43}$/);
+  const path = new URL(w.form.url).pathname;
+  const send = (f: Record<string, string>) => fetch(base + path, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(f).toString() });
+  mailOn = true; const n = sent.length;
+  try {
+    const r = await send({ name: 'Pat Web', email: 'pat@example.com', phone: '602-555-0111', 'Which shift?': 'Nights', utm_campaign: 'Spring hiring', form: 'Apply page' });
+    assert.equal(r.status, 200); assert.match(await r.text(), /Thank you/);
+    assert.ok(sent.slice(n).some(x => /Web Form Staffing/.test(x.subject)), 'the team is emailed');
+  } finally { mailOn = false; }
+  const lead = (await owner('GET', `/api/clients/${c11}/leads`)).data.leads[0];
+  assert.deepEqual([lead.name, lead.email, lead.phone, lead.formName, lead.campaign], ['Pat Web', 'pat@example.com', '602-555-0111', 'Apply page', 'Spring hiring']);
+  assert.deepEqual(lead.answers.find((a: any) => a.name === 'which_shift?'), { name: 'which_shift?', value: 'Nights' });
+  assert.equal((await send({ name: 'Bot', website: 'http://spam.example' })).status, 200);
+  assert.equal((await send({ message: 'hello' })).status, 400);
+  assert.equal((await owner('GET', `/api/clients/${c11}/leads`)).data.leads.length, 1, 'bot and empty form dropped');
+  await buyer('POST', `/api/clients/${c11}/lead-web-form`, { enabled: true, thanksUrl: 'https://webform.example/thanks' });
+  const r2 = await send({ name: 'Lee Web', email: 'lee@example.com' });
+  assert.deepEqual([r2.status, r2.headers.get('location')], [303, 'https://webform.example/thanks']);
+  const w2 = (await buyer('POST', `/api/clients/${c11}/lead-web-form`, { enabled: true, newAddress: true })).data;
+  assert.notEqual(w2.form.url, w.form.url);
+  assert.equal((await send({ name: 'Old Address', email: 'o@example.com' })).status, 404);
+  assert.equal((await owner('GET', `/api/clients/${c11}/lead-web-form`)).data.leads30, 2);
+});

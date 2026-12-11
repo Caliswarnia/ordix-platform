@@ -13,6 +13,8 @@
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
 //   GET/POST /api/clients/:id/lead-rotation {enabled, members}   new leads assigned in turn to these teammates (092)   ads: view / edit
 //   GET  /api/clients/:id/leads/campaigns    cost per lead and per qualified lead, by Meta campaign   ads: view
+//   GET/POST /api/clients/:id/lead-web-form {enabled, thanksUrl, newAddress?}   the client's website form address (095)   ads: view / edit
+//   POST /lead-form/:token                    a website form submission (public, form-encoded) → a lead
 //   GET  /api/clients/:id/leads/team        per assignee, last 30 days: leads, reached, qualified, waiting, median time to contact   ads: view
 //   GET  /api/clients/:id/leads/timing?tz=   when the last 90 days' leads came in, by weekday and 4-hour block (viewer's zone)   ads: view
 //   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
@@ -178,7 +180,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to,
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to, 'source', source,
           'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e
             WHERE e.client_id = l.client_id AND e.erased_at IS NULL AND (e.submitted_at, e.id) < (l.submitted_at, l.id)
               AND ((l.email <> '' AND lower(trim(e.email)) = lower(trim(l.email)))
@@ -328,6 +330,61 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>${esc(title)}</title><link rel="stylesheet" href="/lead-link.css"></head><body><main>${body}<p class="foot">Sent by ${esc(agency)}</p></main></body></html>`;
   }
+  // ---- Website lead forms (095) ----
+  const webHits = new Map<string, number[]>();
+  /** The client's website form settings; the address and an example form are built in the app. */
+  function getWebForm(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const f = as<{ token: string; enabled: boolean; thanksUrl: string; updatedBy: string; updatedAt: string } | null>(m, `SELECT json_build_object('token', token, 'enabled', enabled,
+      'thanksUrl', thanks_url, 'updatedBy', updated_by, 'updatedAt', updated_at) FROM ad_lead_web_forms WHERE client_id = :'c'::uuid;`, { c: clientId });
+    const n30 = as<number>(m, `SELECT to_json(count(*)) FROM ad_leads WHERE client_id = :'c'::uuid AND source = 'web' AND submitted_at > now() - interval '30 days';`, { c: clientId });
+    return { form: f ? { ...f, url: `${base()}/lead-form/${f.token}` } : null, leads30: n30, edit: as<boolean>(m, `SELECT to_json(current_can('ads', 'edit'));`) };
+  }
+  /** Turns the form on or off, sets the page people go to afterwards, or makes a new address (the old one stops). */
+  function saveWebForm(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const thanks = String(b.thanksUrl ?? '').trim();
+    if (thanks && !/^https:\/\/\S{3,500}$/.test(thanks)) throw new AuthError(400, 'The thank-you page must be an https:// address');
+    const fresh = randomBytes(32).toString('base64url');
+    q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+      INSERT INTO ad_lead_web_forms (client_id, agency_id, token, enabled, thanks_url, updated_by) SELECT id, agency_id, :'t', :'on'::boolean, :'u', :'by' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled, thanks_url = EXCLUDED.thanks_url, updated_by = EXCLUDED.updated_by, updated_at = now(),
+        token = CASE WHEN :'nt'::boolean THEN EXCLUDED.token ELSE ad_lead_web_forms.token END;
+      SELECT 'null'::json; COMMIT;`, { by: m.email, c: clientId, t: fresh, on: String(b.enabled !== false), u: thanks, nt: String(b.newAddress === true) });
+    return getWebForm(m, clientId);
+  }
+  /** A submission from a website form. Fields named name / first_name + last_name, email, phone fill the contact; the
+   *  rest (up to 30) are kept as answers; utm_campaign and utm_content become the campaign and ad. A filled "website"
+   *  field (hidden from people) marks a bot and is quietly dropped. At most 20 a minute per address and visitor. */
+  async function receiveWeb(token: string, fields: URLSearchParams, ip: string): Promise<{ status: number; html?: string; redirect?: string }> {
+    const page = (status: number, title: string, body: string, agency = '') => ({ status, html: linkHtml(title, body, agency) });
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return page(404, 'Form', '<h1>This form isn’t available</h1>');
+    const f = q<{ clientId: string; enabled: boolean; thanks: string; client: string; agency: string } | null>(`SELECT json_build_object('clientId', f.client_id, 'enabled', f.enabled AND c.archived_at IS NULL AND agency_may_act(c.agency_id),
+        'thanks', f.thanks_url, 'client', c.name, 'agency', a.name) FROM ad_lead_web_forms f JOIN clients c ON c.id = f.client_id JOIN agencies a ON a.id = c.agency_id WHERE f.token = :'t';`, { t: token });
+    if (!f?.enabled) return page(404, 'Form', '<h1>This form isn’t available</h1>');
+    const done = () => f.thanks ? { status: 303, redirect: f.thanks } : page(200, f.client, `<h1>Thank you</h1><p>${esc(f.client)} got your details and will be in touch.</p>`, f.agency);
+    if ((fields.get('website') ?? '').trim()) return done();
+    const key = `${token}|${ip}`, t = now().getTime(), hits = (webHits.get(key) ?? []).filter(x => t - x < 60_000);
+    if (hits.length >= 20) return page(429, 'Form', '<h1>Too many tries</h1><p>Wait a minute and send it again.</p>', f.agency);
+    hits.push(t); webHits.set(key, hits); if (webHits.size > 5000) webHits.clear();
+    const skip = new Set(['website', 'form', 'utm_campaign', 'utm_content', 'utm_source', 'utm_medium', 'utm_term']);
+    const answers: { name: string; value: string }[] = [];
+    for (const [k, v] of fields) { const name = k.trim().slice(0, 200), value = v.trim().slice(0, 2000); if (name && value && !skip.has(name.toLowerCase()) && answers.length < 30) answers.push({ name: name.toLowerCase().replace(/\s+/g, '_'), value }); }
+    const c = leadContact(answers);
+    if (!c.name && !c.email && !c.phone) return page(400, 'Form', '<h1>Almost there</h1><p>Add your name and an email or phone number, then send it again.</p>', f.agency);
+    const g = (k: string) => (fields.get(k) ?? '').trim().slice(0, 300);
+    const fresh = q<Fresh[]>(`WITH ins AS (INSERT INTO ad_leads (agency_id, client_id, source, ext_id, form_name, campaign, ad, platform, name, email, phone, answers, submitted_at)
+        SELECT agency_id, id, 'web', :'x', :'fn', :'ca', :'ad', left(:'pl', 20), :'n', :'e', :'p', :'a'::jsonb, now() FROM clients WHERE id = :'c'::uuid
+        RETURNING id, name, email, form_name, submitted_at)
+      SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'formName', form_name, 'at', submitted_at)), '[]') FROM ins;`,
+      { x: `web-${randomBytes(12).toString('hex')}`, fn: g('form') || 'Website form', ca: g('utm_campaign'), ad: g('utm_content'), pl: g('utm_source'),
+        n: c.name, e: c.email, p: c.phone, a: JSON.stringify(answers), c: f.clientId });
+    await rotate(f.clientId, fresh).catch(e => console.error('lead rotation', (e as Error).message));
+    await tell(f.clientId, fresh).catch(e => console.error('lead email', (e as Error).message));
+    await autoReply(f.clientId, fresh).catch(e => console.error('lead reply', (e as Error).message));
+    return done();
+  }
+
   /** The page behind a link (GET), or after a change (POST {status}). Errors become a short page too. */
   async function linkPage(token: string, status?: string): Promise<{ status: number; html: string }> {
     let d: Record<string, any>;
@@ -615,6 +672,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, nudge, linkPage };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;
