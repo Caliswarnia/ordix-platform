@@ -1880,7 +1880,7 @@
       });
     });
   }
-  var leadSearch = '', leadMine = false, leadDue = false, leadQuiet = false;
+  var leadSearch = '', leadMine = false, leadDue = false, leadQuiet = false, leadSort = 'new';
   // Today in the viewer's own time zone as YYYY-MM-DD, to compare with follow-up dates.
   function localDay(t) { var x = t ? new Date(t) : new Date(); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }
   function renderLeads(clientId) {
@@ -1894,7 +1894,7 @@
     }).join(' · ') + '. New leads arrive about every 15 minutes; the team with Ads edit access is emailed.</p>';
     var dur = function (m) { m = Math.round(m); return m < 60 ? Math.round(m) + ' min' : m < 1440 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + Math.round(m % 60) + ' min' : '') : Math.floor(m / 1440) + (m < 2880 ? ' day' : ' days') + (Math.floor((m % 1440) / 60) ? ' ' + Math.floor((m % 1440) / 60) + ' h' : ''); };
     var dups = (d.leads || []).filter(function (l) { return l.duplicateOf; }).length;
-    if (dups) html += '<p class="small muted">' + num(dups) + (dups === 1 ? ' lead is a repeat' : ' leads are repeats') + ' (same email or phone as an earlier lead): contact them once, and mark the repeat Not a fit so it doesn’t count twice.</p>';
+    if (dups) html += '<p class="small muted">' + num(dups) + (dups === 1 ? ' lead is a repeat' : ' leads are repeats') + ' (same email or phone as an earlier lead): contact them once, then use Merge on the repeat so its answers and notes join the earlier lead and it doesn’t count twice.</p>';
     if (total && d.speed) html += '<p class="small">' + (d.speed.medianMinutes != null ? 'Median time to first contact, last 30 days: <b>' + dur(d.speed.medianMinutes) + '</b> (' + num(d.speed.reached) + ' reached). ' : 'Mark leads Contacted as you reach them to see how fast the team follows up. ') +
       (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span> <span class="small muted">The team gets a reminder email each morning while leads wait.</span>' : '') + '</p>';
     var mineN = (d.leads || []).filter(function (l) { return !l.erased && l.assignedTo && l.assignedTo === d.me; }).length;
@@ -1911,7 +1911,9 @@
       (mineN || leadMine ? '<button class="btn btn-s' + (leadMine ? ' btn-p' : '') + '" id="ml-mine" aria-pressed="' + leadMine + '">Assigned to me (' + mineN + ')</button>' : '') +
       (dueN || leadDue ? '<button class="btn btn-s' + (leadDue ? ' btn-p' : '') + '" id="ml-due" aria-pressed="' + leadDue + '">Follow-ups due (' + dueN + ')</button>' : '') +
       (quietN || leadQuiet ? '<button class="btn btn-s' + (leadQuiet ? ' btn-p' : '') + '" id="ml-quiet" aria-pressed="' + leadQuiet + '" title="Contacted or qualified, no change in 14 days, no follow-up date ahead">Gone quiet (' + quietN + ')</button>' : '') + '</div>';
-    if (total) html += '<div class="field field-narrow"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>';
+    if (total) html += '<div class="row"><div class="field field-narrow"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>' +
+      '<div class="field"><label for="ml-sort" class="small">Sort</label><select id="ml-sort">' + [['new', 'Newest first'], ['old', 'Oldest first'], ['wait', 'Waiting longest (New first)'], ['follow', 'Follow-up date'], ['changed', 'Least recently updated']].map(function (o) {
+        return '<option value="' + o[0] + '"' + (leadSort === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>';
     var qtext = leadSearch.trim().toLowerCase(), qdigits = qtext.replace(/[^0-9]/g, '');
     var matches = function (l) {
       if (!qtext) return true;
@@ -1920,6 +1922,14 @@
       return hay.indexOf(qtext) >= 0 || (qdigits.length >= 4 && (l.phone || '').replace(/[^0-9]/g, '').indexOf(qdigits) >= 0);
     };
     var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && (!leadMine || (l.assignedTo === d.me && !l.erased)) && (!leadDue || isDue(l)) && (!leadQuiet || isQuiet(l)) && matches(l); });
+    var at = function (l) { return Date.parse(l.submittedAt) || 0; }, BIG = '9999-12-31';
+    var sorters = {
+      old: function (a, b) { return at(a) - at(b); },
+      wait: function (a, b) { return ((a.status === 'new' && !a.erased) ? 0 : 1) - ((b.status === 'new' && !b.erased) ? 0 : 1) || at(a) - at(b); },
+      follow: function (a, b) { var x = (!a.erased && a.followUpOn) || BIG, y = (!b.erased && b.followUpOn) || BIG; return x < y ? -1 : x > y ? 1 : at(b) - at(a); },
+      changed: function (a, b) { return (Date.parse(a.updatedAt || a.submittedAt) || 0) - (Date.parse(b.updatedAt || b.submittedAt) || 0); },
+    };
+    if (sorters[leadSort]) list = list.slice().sort(sorters[leadSort]);
     // Bulk: tick several leads, then set a status and/or an assignee for all of them (one update per lead, in turn).
     var bulk = d.edit && list.filter(function (l) { return !l.erased; }).length > 1;
     if (list.length && bulk) html += '<div class="row" id="mlb-bar" role="group" aria-label="Selected leads"><span class="small muted" id="mlb-n">Tick leads to update several at once</span>' +
@@ -1985,6 +1995,7 @@
     if ($('ml-mine')) $('ml-mine').addEventListener('click', function () { leadMine = !leadMine; renderLeads(clientId); });
     if ($('ml-due')) $('ml-due').addEventListener('click', function () { leadDue = !leadDue; renderLeads(clientId); });
     if ($('ml-quiet')) $('ml-quiet').addEventListener('click', function () { leadQuiet = !leadQuiet; renderLeads(clientId); });
+    if ($('ml-sort')) $('ml-sort').addEventListener('change', function () { leadSort = this.value; renderLeads(clientId); });
     box.querySelectorAll('[data-mlm]').forEach(function (b) { b.addEventListener('click', function () {
       var l = d.leads.filter(function (x) { return x.id === b.dataset.mlm; })[0], panel = $('mlm-' + l.id);
       if (!panel.hidden) { panel.hidden = true; return; }

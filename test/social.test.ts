@@ -957,7 +957,7 @@ test('one-tap lead links in emails: per recipient, update the lead without signi
   const c7 = (await owner('POST', '/api/clients', { name: 'Link Staffing' })).data.id;
   query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, phone, status, submitted_at) SELECT agency_id, id, 'lk-1', 'Apply', 'Dee <b>Lopez</b>', '602-555-0101', 'new', now() - interval '30 hours'
     FROM clients WHERE id = '${c7}'; SELECT 'null'::json;`);
-  const mails: any[] = []; const clock = new Date(); clock.setUTCHours(15, 0, 0, 0);
+  const mails: any[] = []; const clock = new Date(); if (clock.getUTCHours() < 14) clock.setUTCHours(14, 30, 0, 0);   // the lead stays over a day old at any time of day
   const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example/',
     mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any, now: () => clock });
   await leads.nudge();
