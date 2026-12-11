@@ -1599,6 +1599,28 @@
       if ($('mr-save')) { $('mr-save').addEventListener('click', function () { go(false); }); $('mr-test').addEventListener('click', function () { go(true); }); }
     });
   }
+  // Lead quality to Meta: contacted and qualified steps go to the client's Meta dataset so campaigns find better leads.
+  var leadQualityOpen = false;
+  function loadLeadQuality(clientId, edit) {
+    api('GET', '/api/clients/' + clientId + '/lead-quality').then(function (r) {
+      var box = $('ml-quality'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, qd = d.quality || { enabled: false, datasetId: '' };
+      if (!edit && !d.quality) return;
+      box.innerHTML = '<details class="field"' + (leadQualityOpen ? ' open' : '') + '><summary><b>Send lead quality to Meta</b> ' + (qd.enabled ? '<span class="pill p-good">On</span> <span class="small muted">' + num(d.sent30) + ' leads sent in 30 days</span>' : '<span class="pill">Off</span>') + '</summary>' +
+        '<p class="small muted">When a lead is marked Contacted or Qualified, that step is sent to the client’s Meta dataset (Conversions API for CRM), using only Meta’s lead id. Meta can then optimize lead campaigns for people who become real candidates. Use the dataset (pixel) id from Meta Events Manager; the connected Meta login needs access to it.</p>' +
+        '<label class="row small"><input type="checkbox" id="mq-on"' + (qd.enabled ? ' checked' : '') + (edit ? '' : ' disabled') + '> Send contacted and qualified leads to Meta</label>' +
+        '<div class="field"><label for="mq-ds">Dataset (pixel) id</label><input id="mq-ds" inputmode="numeric" maxlength="25" value="' + esc(qd.datasetId) + '" placeholder="123456789012345"' + (edit ? '' : ' disabled') + '></div>' +
+        (edit ? '<p class="err" id="mq-err"></p><button class="btn btn-s btn-p" id="mq-save">Save</button>' : '') + '</details>';
+      box.querySelector('details').addEventListener('toggle', function () { leadQualityOpen = this.open; });
+      if ($('mq-save')) $('mq-save').addEventListener('click', function () {
+        $('mq-err').textContent = '';
+        api('POST', '/api/clients/' + clientId + '/lead-quality', { enabled: $('mq-on').checked, datasetId: $('mq-ds').value }).then(function (x) {
+          if (x.status !== 200) { $('mq-err').textContent = x.data.error; return; }
+          toast(x.data.quality.enabled ? 'Lead quality will be sent to Meta' : 'Saved; nothing is sent to Meta'); loadLeadQuality(clientId, edit);
+        });
+      });
+    });
+  }
   function renderLeads(clientId) {
     var box = $('mlead'), d = leadData; if (!box || !d) return;
     var total = Object.keys(d.counts).reduce(function (s, k) { return s + d.counts[k]; }, 0);
@@ -1617,7 +1639,8 @@
       return '<tr><td><b>' + esc(l.name || 'No name given') + '</b>' + (l.email ? '<div class="small"><a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a></div>' : '') +
         (l.phone ? '<div class="small"><a href="tel:' + esc(l.phone) + '">' + esc(l.phone) + '</a></div>' : '') +
         (l.answers.length ? '<details class="small"><summary>Answers</summary>' + l.answers.map(function (a) { return '<div><span class="muted">' + esc(a.name.replace(/_/g, ' ')) + ':</span> ' + esc(a.value) + '</div>'; }).join('') + '</details>' : '') +
-        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') + '</td>' +
+        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') +
+        (l.qualitySent && l.qualitySent.length ? '<div class="small muted">Sent to Meta: ' + esc(l.qualitySent.join(', ')) + '</div>' : '') + (l.qualityError ? '<div class="small err">Meta: ' + esc(l.qualityError) + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
           return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') + '</td>' +
@@ -1625,8 +1648,9 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">No leads with this status.</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-reply"></div></div></div>';
+    box.innerHTML = html + '<div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
     loadLeadReply(clientId, d.edit);
+    loadLeadQuality(clientId, d.edit);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {
       var b = this; b.disabled = true; b.textContent = 'Checking…';
       api('POST', '/api/clients/' + clientId + '/leads/sync', {}).then(function (x) {
@@ -1637,7 +1661,7 @@
     box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
     box.querySelectorAll('[data-mls]').forEach(function (sel) {
       sel.addEventListener('change', function () {
-        api('POST', '/api/leads/' + sel.dataset.mls, { status: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); loadLeads(clientId); });
+        api('POST', '/api/leads/' + sel.dataset.mls, { status: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); if (x.data.quality === 'sent') toast('Marked and sent to Meta'); else if (x.data.quality === 'failed') toast('Marked, but sending to Meta didn’t work'); loadLeads(clientId); });
       });
     });
     box.querySelectorAll('[data-mln]').forEach(function (b) {

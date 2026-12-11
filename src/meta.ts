@@ -117,6 +117,16 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
       }
       return { forms: forms.length, leads: out };
     },
+    /** Conversions API for CRM: a lead's step (contacted, qualified) sent to a dataset, identified only by Meta's lead id. */
+    async leadEvent(token: string, datasetId: string, leadId: string, eventName: string, at: Date, source: string) {
+      if (!/^[0-9]{5,25}$/.test(datasetId)) throw new MetaError(400, 'The dataset id should be digits only');
+      if (!/^[0-9]{1,20}$/.test(leadId)) throw new MetaError(400, 'This lead didn’t come from a Meta lead form');
+      // lead_id is a 64-bit number: written into the JSON as digits, since a JavaScript number would round it.
+      const data = `[{"event_name":${JSON.stringify(eventName)},"event_time":${Math.floor(at.getTime() / 1000)},"action_source":"system_generated",` +
+        `"user_data":{"lead_id":${leadId}},"custom_data":{"event_source":"crm","lead_event_source":${JSON.stringify(source)}}}]`;
+      const d = await post(`${datasetId}/events`, token, { data });
+      return { received: Number(d.events_received ?? 0) };
+    },
     async adAccounts(token: string): Promise<{ id: string; label: string }[]> {
       const rows = await all('me/adaccounts', token, { fields: 'id,name,currency,account_status' });
       return rows.map((a: { id: string; name: string; currency: string; account_status: number }) =>

@@ -35,6 +35,7 @@ const fakeMeta: FetchFn = async (url, init) => {
     const tok = body.get('access_token');
     if (p === '222/feed' || p === '222/photos' || p === '333/feed' || p === '333/photos')
       return tok === `page-token-${p.slice(0, 3)}` ? json(200, p.endsWith('photos') ? { id: 'photo-1', post_id: `${p.slice(0, 3)}_9001` } : { id: `${p.slice(0, 3)}_9002` }) : json(400, { error: { code: 190 } });
+    if (p === '555000111/events') return tok === 'long-token' ? json(200, { events_received: 1 }) : json(400, { error: { code: 190 } });
     if (p === 'ig-777/media') return json(200, { id: body.get('media_type') === 'REELS' ? 'reel-container' : 'container-1' });
     if (p === '222/videos') return tok === 'page-token-222' ? json(200, { id: 'vid-1' }) : json(400, { error: { code: 190 } });
     if (/^c-fb-\d\/comments$/.test(p) || p === 'c-ig-1/replies') return tok?.startsWith('page-token-') ? json(200, { id: `reply-${posts.length}` }) : json(400, { error: { code: 190 } });
@@ -674,4 +675,31 @@ test('automatic reply to new leads: sent once to fresh leads with an email, from
   mailOn = false;
   assert.equal(sent.slice(before).filter(m => m.replyTo === 'jobs@echelon.example').length, 0, 'once per lead');
   assert.equal((await owner('GET', `/api/clients/${echelon}/lead-reply`)).data.sent30, 1);
+});
+
+test('lead quality: contacted and qualified steps go to the client’s Meta dataset once each, by Meta lead id', async () => {
+  assert.equal((await other('POST', `/api/clients/${echelon}/lead-quality`, { datasetId: '555000111' })).status, 403);
+  assert.match((await buyer('POST', `/api/clients/${echelon}/lead-quality`, { datasetId: 'px-1' })).data.error, /digits only/);
+  const saved = (await buyer('POST', `/api/clients/${echelon}/lead-quality`, { datasetId: ' 555000111 ', enabled: true })).data;
+  assert.deepEqual([saved.quality.enabled, saved.quality.datasetId], [true, '555000111']);
+
+  leadList = [{ id: '1234567890123456789', created_time: new Date(Date.now() - 5 * 86400_000).toISOString(), field_data: [{ name: 'full_name', values: ['Fay Gomez'] }] }];
+  const list = (await owner('POST', `/api/clients/${echelon}/leads/sync`, {})).data.leads;
+  const fay = list.find((l: any) => l.name === 'Fay Gomez'), textId = list.find((l: any) => l.name === 'Cara Diaz');
+  const sentTo = () => posts.filter(x => x.path === '555000111/events');
+  assert.deepEqual((await buyer('POST', `/api/leads/${fay.id}`, { status: 'contacted' })).data, { ok: true, quality: 'sent' });
+  const ev = sentTo().at(-1)!.body.get('data')!;
+  assert.match(ev, /"event_name":"contacted"/); assert.match(ev, /"lead_id":1234567890123456789\}/, 'the id is not rounded');
+  assert.match(ev, /"action_source":"system_generated"/); assert.match(ev, /"event_source":"crm","lead_event_source":"Ordix"/);
+  assert.doesNotMatch(ev, /Fay|Gomez/, 'no personal data');
+  const n = sentTo().length;
+  assert.equal((await buyer('POST', `/api/leads/${fay.id}`, { status: 'contacted', note: 'again' })).data.quality, null, 'once per step');
+  assert.equal((await buyer('POST', `/api/leads/${fay.id}`, { status: 'not_fit' })).data.quality, null, 'not a step that is sent');
+  assert.equal((await buyer('POST', `/api/leads/${fay.id}`, { status: 'qualified' })).data.quality, 'sent');
+  assert.equal(sentTo().length, n + 1);
+  assert.equal((await buyer('POST', `/api/leads/${textId.id}`, { status: 'qualified' })).data.quality, 'failed');
+  const after = (await owner('GET', `/api/clients/${echelon}/leads`)).data.leads;
+  assert.deepEqual(after.find((l: any) => l.id === fay.id).qualitySent, ['contacted', 'qualified']);
+  assert.match(after.find((l: any) => l.id === textId.id).qualityError, /didn’t come from a Meta lead form/);
+  await owner('POST', `/api/clients/${echelon}/lead-quality`, { datasetId: '555000111', enabled: false });
 });

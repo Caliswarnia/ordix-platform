@@ -510,6 +510,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'bio' && parts.length === 4) return o.bio.get(m, clientId);
       if (method === 'GET' && parts[3] === 'leads' && parts.length === 4) return o.leads.list(m, clientId);
       if (method === 'GET' && parts[3] === 'lead-reply' && parts.length === 4) return o.leads.getReply(m, clientId);
+      if (method === 'GET' && parts[3] === 'lead-quality' && parts.length === 4) return o.leads.getQuality(m, clientId);
+      if (method === 'POST' && parts[3] === 'lead-quality' && parts.length === 4) return o.leads.saveQuality(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'lead-reply' && parts.length === 4) return await o.leads.saveReply(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'leads' && parts[4] === 'sync' && parts.length === 5) return await o.leads.sync(m, clientId);
       if (method === 'POST' && parts[3] === 'bio' && parts.length === 4) return o.bio.save(m, clientId, await body(req));
@@ -791,7 +793,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.feeds.removeFeed(m, parts[2]);
     if (method === 'GET' && parts[1] === 'posts' && UUID.test(parts[2] ?? '') && parts[3] === 'notes' && parts.length === 4) return o.postNotes.list(m, parts[2]);
     if (method === 'POST' && parts[1] === 'post-notes' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.postNotes.remove(m, parts[2]);
-    if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.leads.update(m, parts[2], await body(req));
+    if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts.length === 3) return await o.leads.update(m, parts[2], await body(req));
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts[3] === 'erase' && parts.length === 4) return o.leads.erase(m, parts[2]);
     if (method === 'POST' && parts[1] === 'review-links' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.review.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'check' && parts.length === 4) return o.feeds.checkNow(m, parts[2]);

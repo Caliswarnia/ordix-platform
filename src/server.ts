@@ -187,7 +187,7 @@ export function createAppServer(o: AppOptions): Server {
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, pinterest: pinterestApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
   const postNotes = createPostNotes({ db: o.db, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
-  const leads = createLeads({ db: o.db, connections, meta: metaApi, mailer: o.mailer ?? createSesMailer(null), publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
+  const leads = createLeads({ db: o.db, connections, meta: metaApi, brand: BRAND, mailer: o.mailer ?? createSesMailer(null), publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const bio = createBio({ db: o.db, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   if (o.socialSchedule) {

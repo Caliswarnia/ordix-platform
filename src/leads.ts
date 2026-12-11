@@ -11,6 +11,10 @@
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
+//   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
+//
+// Lead quality (082): when on, marking a Meta lead contacted or qualified sends that step to the client's Meta dataset
+// (Conversions API for CRM), once per step per lead, with the token of the Meta login connected to the lead's Page.
 //
 // Automatic reply (081): when on, each new lead with an email address that arrived in the last 2 days gets the
 // client's message once, from the client's name with replies to the client's address. {first_name}, {name}, {form}
@@ -25,6 +29,7 @@ type Fresh = { id: string; name: string; email: string; formName: string; at: st
 interface Reply { enabled: boolean; replyTo: string; subject: string; body: string; client: string; agency: string }
 interface Connections { accessToken(connectionId: string): Promise<string> }
 const STATUSES = ['new', 'contacted', 'qualified', 'not_fit'];
+const QUALITY_STEPS = ['contacted', 'qualified'];   // the steps sent to Meta
 const FIRST_LOOK_DAYS = 90;   // Meta keeps leads for 90 days
 const REPLY_WITHIN_MS = 2 * 86400_000;   // only fresh leads get the automatic reply
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -42,7 +47,7 @@ export function leadContact(answers: { name: string; value: string }[]) {
 /** One CSV cell: quoted, and a leading = + - @ made harmless for spreadsheets (plain numbers like +1 214 555 0101 kept). */
 const cell = (v: unknown) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[0-9][0-9 ().-]*$/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
 
-export function createLeads(o: { db: DbConfig; connections: Connections; meta: Meta; mailer?: Mailer; publicUrl: string; now?: () => Date }) {
+export function createLeads(o: { db: DbConfig; connections: Connections; meta: Meta; mailer?: Mailer; publicUrl: string; brand?: string; now?: () => Date }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const now = o.now ?? (() => new Date());
@@ -57,7 +62,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
       'counts', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) AS n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL GROUP BY status) x),
       'pages', (SELECT coalesce(json_agg(json_build_object('pageId', p.external_id, 'label', p.label, 'checkedAt', s.checked_at, 'forms', s.forms, 'error', s.error) ORDER BY p.label), '[]')
         FROM (SELECT DISTINCT ON (pr.external_id) pr.external_id, pr.label FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
@@ -208,7 +213,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return l;
   }
 
-  function update(m: Member, id: string, b: Record<string, unknown>) {
+  async function update(m: Member, id: string, b: Record<string, unknown>) {
     const l = lead(m, id);
     if (l.erased) throw new AuthError(409, 'This lead was erased');
     const status = b.status === undefined ? null : String(b.status);
@@ -218,7 +223,46 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
       UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END, updated_by = :'actor', updated_at = now()
       WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '' });
-    return { ok: true };
+    const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
+    return { ok: true, quality };
+  }
+
+  /** Sends a lead's step to the client's Meta dataset, if that's on and the step wasn't sent before. */
+  async function sendQuality(clientId: string, leadId: string, step: string): Promise<'sent' | 'failed' | null> {
+    const d = q<{ dataset: string; ext: string; page: string; sent: string[]; conn: string | null } | null>(`SELECT json_build_object('dataset', s.dataset_id, 'ext', l.ext_id, 'page', l.page_id, 'sent', l.quality_sent,
+        'conn', (SELECT c.id FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id WHERE pr.client_id = l.client_id AND pr.kind = 'meta_page'
+                 AND pr.external_id = l.page_id AND c.status = 'connected' ORDER BY c.connected_at DESC LIMIT 1))
+      FROM ad_leads l JOIN ad_lead_quality s ON s.client_id = l.client_id AND s.enabled WHERE l.id = :'l'::uuid AND l.source = 'meta' AND l.erased_at IS NULL;`, { l: leadId });
+    if (!d || d.sent.includes(step)) return null;
+    let error = '';
+    try {
+      if (!d.conn) throw new AuthError(409, 'The Meta account for this lead’s Page isn’t connected');
+      await o.meta.leadEvent(await o.connections.accessToken(d.conn), d.dataset, d.ext, step, now(), o.brand ?? 'CRM');
+    } catch (e) {
+      error = e instanceof MetaError || e instanceof AuthError ? e.message : 'Couldn’t send to Meta';
+      if (!(e instanceof MetaError || e instanceof AuthError)) console.error('lead quality', (e as Error).message);
+    }
+    q(`UPDATE ad_leads SET quality_sent = CASE WHEN :'e' = '' THEN array_append(quality_sent, :'st') ELSE quality_sent END, quality_error = nullif(:'e', '')
+       WHERE id = :'l'::uuid; SELECT 'null'::json;`, { l: leadId, st: step, e: error.slice(0, 300) });
+    return error ? 'failed' : 'sent';
+  }
+
+  function getQuality(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    return { quality: as<Record<string, unknown> | null>(m, `SELECT json_build_object('enabled', enabled, 'datasetId', dataset_id, 'updatedBy', updated_by, 'updatedAt', updated_at)
+        FROM ad_lead_quality WHERE client_id = :'c'::uuid;`, { c: clientId }),
+      sent30: as<number>(m, `SELECT to_json(count(*)) FROM ad_leads WHERE client_id = :'c'::uuid AND cardinality(quality_sent) > 0 AND updated_at > now() - interval '30 days';`, { c: clientId }) };
+  }
+
+  function saveQuality(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const ds = String(b.datasetId ?? '').replace(/\s+/g, '');
+    if (!/^[0-9]{5,25}$/.test(ds)) throw new AuthError(400, 'Enter the dataset (pixel) id: digits only, from Meta Events Manager');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ad_lead_quality (client_id, agency_id, enabled, dataset_id, updated_by) SELECT id, agency_id, :'en'::boolean, :'ds', :'actor' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled, dataset_id = EXCLUDED.dataset_id, updated_by = EXCLUDED.updated_by, updated_at = now(); COMMIT;`,
+      { actor: m.email, c: clientId, en: String(b.enabled === true), ds });
+    return getQuality(m, clientId);
   }
 
   function erase(m: Member, id: string) {
@@ -242,6 +286,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality };
 }
 export type Leads = ReturnType<typeof createLeads>;
