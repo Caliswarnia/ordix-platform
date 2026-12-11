@@ -1224,7 +1224,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'comments', CASE WHEN s.ok THEN (SELECT count(*) FROM social_comments k WHERE k.client_id = c.id AND k.done_at IS NULL AND coalesce(k.commented_at, k.seen_at) > now() - interval '14 days'
           AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = k.id)) ELSE 0 END,
         'leadsWaiting', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status = 'new' AND l.erased_at IS NULL
-          AND l.submitted_at < now() - interval '1 day' AND l.submitted_at > now() - interval '30 days') ELSE 0 END)::jsonb AS x
+          AND l.submitted_at < now() - interval '1 day' AND l.submitted_at > now() - interval '30 days') ELSE 0 END,
+        'followUps', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status NOT IN ('won', 'not_fit') AND l.erased_at IS NULL
+          AND l.follow_up_on <= current_date AND l.follow_up_on > current_date - 60) ELSE 0 END)::jsonb AS x
       FROM clients c, LATERAL (SELECT current_can('social', 'view') AS ok) s, LATERAL (SELECT current_can('ads', 'view') AS ok) a
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }

@@ -753,11 +753,13 @@ test('the week across clients: next post, next 7 days, waiting, failed, leads wa
       SELECT agency_id, id, ARRAY['facebook'], m, s::text, now() + (h || ' hours')::interval, 'seed' FROM clients,
         (VALUES ('Soon', 'scheduled', 20), ('Later', 'scheduled', 300), ('Check me', 'waiting_approval', 40)) x(m, s, h) WHERE id = '${c4}';
     INSERT INTO ad_leads (agency_id, client_id, ext_id, name, submitted_at) SELECT agency_id, id, 'wk-1', 'Old lead', now() - interval '2 days' FROM clients WHERE id = '${c4}';
+    INSERT INTO ad_leads (agency_id, client_id, ext_id, name, status, submitted_at, follow_up_on) SELECT agency_id, id, x.e, 'Call back', x.s, now(), current_date - x.d
+      FROM clients, (VALUES ('wk-2', 'contacted', 0), ('wk-3', 'qualified', 3), ('wk-4', 'won', 0), ('wk-5', 'contacted', -2)) x(e, s, d) WHERE id = '${c4}';
     SELECT 'null'::json;`);
   const r = await owner('GET', '/api/week');
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const a = r.data.find((x: any) => x.id === c4);
-  assert.deepEqual([a.social, a.ads, a.next7, a.waiting, a.failed, a.comments, a.leadsWaiting], [true, true, 2, 1, 0, 0, 1]);
+  assert.deepEqual([a.social, a.ads, a.next7, a.waiting, a.failed, a.comments, a.leadsWaiting, a.followUps], [true, true, 2, 1, 0, 0, 1, 2]);
   query(cfg, `INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at, done_at)
       SELECT p.id, 'facebook', p.agency_id, p.client_id, 'wk-c' || g, 'Fan', 'Hiring?', now() - (g || ' days')::interval, CASE WHEN g = 2 THEN now() END
       FROM social_posts p, generate_series(1, 3) g WHERE p.client_id = '${c4}' AND p.message = 'Soon';
