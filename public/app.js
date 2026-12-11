@@ -2565,6 +2565,27 @@
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function localInput(iso) { if (!iso) return ''; var d = new Date(iso); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
   function postWhen(p) { return p.scheduled_at || p.published_at || p.created_at; }
+  // Instagram grid preview: how the profile will look, planned posts (newest first, as Instagram shows them) above
+  // the published ones. Tiles open the post like the lists do.
+  var igOpen = false;
+  function igGrid(posts) {
+    var ig = posts.filter(function (p) { return p.networks.indexOf('instagram') >= 0 && p.image_url && ['rejected'].indexOf(p.status) < 0; });
+    if (!ig.length) return '';
+    var planned = ig.filter(function (p) { return !p.published_at && ['published', 'partly_published'].indexOf(p.status) < 0; })
+      .sort(function (a, b) { return Date.parse(postWhen(b)) - Date.parse(postWhen(a)); });
+    var done = ig.filter(function (p) { return planned.indexOf(p) < 0; }).sort(function (a, b) { return Date.parse(postWhen(b)) - Date.parse(postWhen(a)); });
+    var tile = function (p, plan) {
+      var st = POST_STATUS[p.status] || [p.status, ''];
+      return '<button class="ig-t' + (plan ? ' ig-plan' : '') + '" data-post="' + p.id + '" title="' + esc((plan ? st[0] + ' · ' : '') + (p.message || 'Image post').slice(0, 100)) + '">' +
+        (p.image_url.indexOf(location.origin + '/media/') === 0 ? '<img src="' + esc(p.image_url) + '" alt="' + esc(((p.image_alts || [])[0]) || (p.message || 'Image post').slice(0, 100)) + '" loading="lazy">'
+          : '<span class="ig-txt">' + esc((p.message || 'Image from another site').slice(0, 60)) + '</span>') +
+        (p.more_images && p.more_images.length ? '<span class="ig-many" aria-label="Several images">' + (p.more_images.length + 1) + '</span>' : '') +
+        (plan ? '<span class="ig-when">' + esc(p.scheduled_at ? new Date(p.scheduled_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : st[0]) + '</span>' : '') + '</button>';
+    };
+    return '<div class="card"><details' + (igOpen ? ' open' : '') + ' id="ig-d"><summary class="card-h"><h3>Instagram grid preview</h3><span class="small muted">' + planned.length + ' planned, ' + done.length + ' published</span></summary>' +
+      '<div class="card-b"><p class="small muted">How the profile will look once the planned posts go out (outlined, newest first, like Instagram shows them). Square crops; Instagram shows the first image of a carousel.</p>' +
+      '<div class="ig-grid">' + planned.slice(0, 18).map(function (p) { return tile(p, true); }).join('') + done.slice(0, 18).map(function (p) { return tile(p, false); }).join('') + '</div></div></details></div>';
+  }
 
   function loadPosts() {
     var clientId = route.client;
@@ -2608,6 +2629,7 @@
       if (labelRows.length) html += '<div class="card"><div class="card-h"><h3>Labels, last 30 days</h3></div><div class="tw"><table><thead><tr><th>Label</th><th>Posts</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Per post</th></tr></thead><tbody>' +
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
+      html += igGrid(d.posts);
       html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
@@ -2947,6 +2969,7 @@
       else if (p) toast((POST_STATUS[p.status] || [p.status])[0] + ': ' + (p.message || 'image post').slice(0, 80));
     }); });
     $('posts').querySelectorAll('[data-lf]').forEach(function (b) { b.addEventListener('click', function () { labelFilter = b.dataset.lf; loadPosts(); }); });
+    if ($('ig-d')) $('ig-d').addEventListener('toggle', function () { igOpen = this.open; });
     $('posts').querySelectorAll('[data-pl]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.pl; }); if (!p) return;
       var v = prompt('Labels for this post, separated by commas (up to 5; they stay in ' + BRAND + ')', (p.labels || []).join(', '));

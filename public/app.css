@@ -290,3 +290,16 @@ details.cluster table { margin-top: 8px; }
 .notes { list-style: none; padding: 0; margin: 0 0 12px; }
 .notes li { padding: 8px 0; border-bottom: 1px solid var(--line, #e5e5e0); }
 .note-b { white-space: pre-wrap; margin-top: 2px; }
+
+/* Instagram grid preview */
+#ig-d > summary { cursor: pointer; list-style: none; }
+#ig-d > summary::-webkit-details-marker { display: none; }
+.ig-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; max-width: 480px; }
+.ig-t { position: relative; aspect-ratio: 1; padding: 0; border: 0; background: var(--surface-2); cursor: pointer; overflow: hidden; }
+.ig-t img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ig-plan { outline: 3px dashed var(--accent, #2f6f5e); outline-offset: -3px; }
+.ig-t:focus-visible { outline: 3px solid var(--accent, #2f6f5e); outline-offset: 1px; }
+.ig-many, .ig-when { position: absolute; font-size: 11px; padding: 2px 6px; border-radius: 10px; background: rgba(0,0,0,.65); color: #fff; }
+.ig-many { top: 6px; right: 6px; }
+.ig-when { bottom: 6px; left: 6px; }
+.ig-txt { display: flex; align-items: center; justify-content: center; height: 100%; padding: 8px; font-size: 12px; color: var(--muted); text-align: center; }
