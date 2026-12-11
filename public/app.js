@@ -4365,23 +4365,41 @@
   var AI_NAMES = { anthropic: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
   var KIND_NAMES = { landing_page: 'Landing page', site_page: 'Website page', social_post: 'Social post' };
   function xLen(t) { return Array.from(String(t).replace(/https?:\/\/\S+/g, '#'.repeat(23))).length; }
+  // How to get an API key, per provider; links open the provider's own key page.
+  var AI_KEY_HELP = {
+    gemini: ['https://aistudio.google.com/apikey', 'Google AI Studio', ['Sign in with the client’s Google account.', 'Click <b>Create API key</b> and choose (or create) a Google Cloud project.', 'Copy the key (it starts with <span class="mono">AIza</span>) and paste it below.'],
+      'Writing works on the free tier, within Google’s limits. For images, turn on billing for that project in AI Studio (<b>Set up billing</b>).'],
+    openai: ['https://platform.openai.com/api-keys', 'the OpenAI platform', ['Sign in with the client’s OpenAI account.', 'Click <b>Create new secret key</b>, name it, and copy it (it starts with <span class="mono">sk-</span>). It’s shown only once.', 'Add credit under <b>Settings → Billing</b>.'],
+      'For images (gpt-image-1), OpenAI also asks the organization to be verified under <b>Settings → Organization → General</b>.'],
+    anthropic: ['https://console.anthropic.com/settings/keys', 'the Anthropic Console', ['Sign in with the client’s Anthropic account.', 'Click <b>Create Key</b>, name it, and copy it (it starts with <span class="mono">sk-ant-</span>). It’s shown only once.', 'Add credit under <b>Settings → Billing</b>.'],
+      'Claude writes only; add Gemini or ChatGPT for images.'],
+  };
+  function aiKeyHelp(p, use) {
+    var h = AI_KEY_HELP[p]; if (!h) return '';
+    return '<div class="small"><b>Get a ' + esc(AI_NAMES[p]) + ' key</b> <span class="muted">(' + (use === 'image' ? 'for images' : 'for writing') + ')</span><ol>' +
+      '<li>Open <a href="' + h[0] + '" target="_blank" rel="noopener noreferrer">' + esc(h[1]) + '</a>.</li>' + h[2].map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ol><p class="muted">' + h[3] + '</p></div>';
+  }
   function loadStudio() {
     var clientId = route.client;
     api('GET', '/api/clients/' + clientId + '/studio').then(function (r) {
       var box = $('panel'); if (!box || route.client !== clientId || route.tab !== 'studio') return;
       if (r.status !== 200) { box.innerHTML = '<div class="card"><div class="empty"><span>' + esc(r.data.error) + '</span></div></div>'; return; }
       var d = r.data, html = '';
-      var aiLine = d.ai ? '<b>' + esc(AI_NAMES[d.ai.provider]) + '</b> · ' + esc(d.ai.model) + (d.ai.imageModel ? ' · images: ' + esc(d.ai.imageModel) : '') + ' <span class="small muted">added by ' + esc(d.ai.addedBy) + '</span>'
-        : d.fallback ? 'Using the agency’s Claude key (from Ask ' + BRAND + '). Connect this client’s own AI to use its account instead.' : 'No AI connected yet.';
-      html += '<div class="card"><div class="card-h"><h3>This client’s AI</h3></div><div class="card-b"><p class="small">' + aiLine + '</p>';
+      var aiOf = function (x, img) { return '<b>' + esc(AI_NAMES[x.provider]) + '</b> · ' + esc(img ? x.imageModel : x.model) + (!img && x.imageModel ? ' <span class="small muted">(also makes images: ' + esc(x.imageModel) + ')</span>' : '') + ' <span class="small muted">added by ' + esc(x.addedBy) + '</span>'; };
+      var rm = function (u) { return d.accountsEdit ? ' <button class="btn btn-s" type="button" data-sax="' + u + '">Remove</button>' : ''; };
+      html += '<div class="card"><div class="card-h"><h3>This client’s AI</h3></div><div class="card-b">' +
+        '<p class="small"><span class="muted">Writing (pages, posts, image descriptions, fixes):</span> ' + (d.ai ? aiOf(d.ai) + rm('text') : d.fallback ? 'the agency’s Claude key (from Ask ' + BRAND + ')' : 'none yet') + '</p>' +
+        '<p class="small"><span class="muted">Images for posts:</span> ' + (d.imageAi ? aiOf(d.imageAi, true) + rm('image') : d.ai && d.ai.imageModel ? 'the writing AI (' + esc(AI_NAMES[d.ai.provider]) + ')' : (d.ai || d.fallback ? 'none yet (Claude writes only; add Gemini or ChatGPT for images)' : 'none yet')) + '</p>';
       if (d.accountsEdit) {
-        html += '<details' + (d.ai || d.fallback ? '' : ' open') + '><summary class="small">' + (d.ai ? 'Change or remove' : 'Connect the client’s own AI') + '</summary>' +
-          '<form id="sa-f" class="form-grid"><div class="field"><label for="sa-p">AI</label><select id="sa-p"><option value="anthropic">Claude (Anthropic)</option><option value="openai">ChatGPT (OpenAI)</option><option value="gemini">Gemini (Google)</option></select></div>' +
-          '<div class="field"><label for="sa-m">Model</label><input id="sa-m" autocomplete="off"></div>' +
+        html += '<details' + (d.ai || d.fallback ? '' : ' open') + '><summary class="small">Add or change an AI</summary>' +
+          '<form id="sa-f" class="form-grid"><div class="field"><label for="sa-u">Use it for</label><select id="sa-u"><option value="text">Writing</option><option value="image">Images</option></select></div>' +
+          '<div class="field"><label for="sa-p">AI</label><select id="sa-p"><option value="gemini">Gemini (Google AI Studio)</option><option value="openai">ChatGPT (OpenAI)</option><option value="anthropic">Claude (Anthropic)</option></select></div>' +
+          '<div class="field" id="sa-mf"><label for="sa-m">Model</label><input id="sa-m" autocomplete="off"></div>' +
           '<div class="field"><label for="sa-i">Image model</label><input id="sa-i" autocomplete="off"></div>' +
+          '<div class="field full" id="sa-help"></div>' +
           '<div class="field"><label for="sa-k">API key</label><input id="sa-k" type="password" autocomplete="off"></div>' +
-          '<div class="full"><p class="small muted">The key is checked with the provider and kept in the secret store. The client’s account pays for what it writes. Claude writes text only; ChatGPT and Gemini can also make images for posts.</p><p class="err" id="sa-err"></p>' +
-          '<button class="btn btn-p" type="submit">Save</button> ' + (d.ai ? '<button class="btn btn-s" type="button" id="sa-x">Remove</button>' : '') + '</div></form></details>';
+          '<div class="full"><p class="small muted">The key is checked with the provider and kept in the secret store. The client’s account pays for what it writes and makes. Leave the model fields empty for the suggested ones.</p><p class="err" id="sa-err"></p>' +
+          '<button class="btn btn-p" type="submit">Save</button></div></form></details>';
       }
       html += '</div></div>';
       var kinds = [];
@@ -4413,7 +4431,7 @@
       if (d.posts) {
         html += '<div class="card"><div class="card-h"><h3>Social drafts</h3></div>';
         html += posts.length ? posts.map(function (p) {
-          var imgOk = d.postsEdit && d.ai && d.ai.provider !== 'anthropic';
+          var imgOk = d.postsEdit && (d.imageAi || (d.ai && d.ai.imageModel));
           return '<div class="card-b"><div class="small muted">' + esc((p.networks || []).map(netName).join(', ')) + ' · ' + esc(when(p.createdAt)) + ' · ' + esc(p.createdBy) + '</div>' +
             '<div class="field"><textarea rows="4" id="sp-' + esc(p.id) + '"' + (d.postsEdit ? '' : ' readonly') + '>' + esc(p.content) + '</textarea></div>' +
             ((p.networks || []).indexOf('x') >= 0 ? '<div class="small muted" id="spn-' + esc(p.id) + '"></div>' : '') +
@@ -4426,19 +4444,29 @@
       box.innerHTML = html;
 
       // Wiring
+      box.querySelectorAll('[data-sax]').forEach(function (b) { b.addEventListener('click', function () {
+        if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm remove'; b.classList.add('btn-p'); return; }
+        api('POST', '/api/clients/' + clientId + '/studio/ai/disconnect', { purpose: b.dataset.sax }).then(function (x) { if (x.status !== 200) { toast(x.data.error); return; } toast('Removed'); loadStudio(); });
+      }); });
       if ($('sa-f')) {
-        var setDefaults = function () { var p = $('sa-p').value; $('sa-m').placeholder = d.defaults[p].text; $('sa-i').placeholder = d.defaults[p].image || 'Claude doesn’t make images'; $('sa-i').disabled = p === 'anthropic'; };
-        if (d.ai) { $('sa-p').value = d.ai.provider; $('sa-m').value = d.ai.model; $('sa-i').value = d.ai.imageModel; }
-        setDefaults(); $('sa-p').addEventListener('change', function () { $('sa-m').value = ''; $('sa-i').value = ''; setDefaults(); });
+        var setDefaults = function () {
+          var u = $('sa-u').value, p = $('sa-p').value;
+          $('sa-p').querySelector('[value=anthropic]').disabled = u === 'image';
+          if (u === 'image' && p === 'anthropic') { $('sa-p').value = p = 'gemini'; }
+          $('sa-mf').hidden = u === 'image';
+          $('sa-m').placeholder = d.defaults[p].text; $('sa-i').placeholder = d.defaults[p].image || 'Claude doesn’t make images'; $('sa-i').disabled = p === 'anthropic';
+          $('sa-help').innerHTML = aiKeyHelp(p, u);
+        };
+        var fill = function () { var x = $('sa-u').value === 'image' ? d.imageAi : d.ai; $('sa-m').value = x && x.model || ''; $('sa-i').value = x && x.imageModel || ''; if (x) $('sa-p').value = x.provider; };
+        fill(); setDefaults();
+        $('sa-u').addEventListener('change', function () { fill(); setDefaults(); });
+        $('sa-p').addEventListener('change', function () { $('sa-m').value = ''; $('sa-i').value = ''; setDefaults(); });
         $('sa-f').addEventListener('submit', function (e) {
           e.preventDefault(); $('sa-err').textContent = 'Checking the key…';
-          api('POST', '/api/clients/' + clientId + '/studio/ai', { provider: $('sa-p').value, model: $('sa-m').value, imageModel: $('sa-i').value, key: $('sa-k').value }).then(function (x) {
+          api('POST', '/api/clients/' + clientId + '/studio/ai', { purpose: $('sa-u').value, provider: $('sa-p').value, model: $('sa-m').value, imageModel: $('sa-i').value, key: $('sa-k').value }).then(function (x) {
             if (x.status !== 200) { $('sa-err').textContent = x.data.error; return; }
-            toast(AI_NAMES[x.data.provider] + ' connected for this client'); loadStudio();
+            toast(AI_NAMES[x.data.provider] + ' connected for ' + (x.data.purpose === 'image' ? 'images' : 'writing')); loadStudio();
           });
-        });
-        if ($('sa-x')) $('sa-x').addEventListener('click', function () {
-          api('POST', '/api/clients/' + clientId + '/studio/ai/disconnect', {}).then(function (x) { if (x.status !== 200) { toast(x.data.error); return; } toast('Removed'); loadStudio(); });
         });
       }
       if ($('sg-f')) {

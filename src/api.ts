@@ -114,8 +114,8 @@
 //   POST /api/backlinks/:id               { status?, contact?, note?, draft? } (never sends)  backlinks: edit
 //   /api/ops/...                          Ordix staff only (ordix_staff); 404 for everyone else — see handleOps
 //   GET  /api/clients/:id/studio          AI studio: the client's AI, page and post drafts   site, social or accounts: view
-//   POST /api/clients/:id/studio/ai       { provider, model, imageModel, key } the client's own AI key   accounts: edit
-//   POST /api/clients/:id/studio/ai/disconnect                                               accounts: edit
+//   POST /api/clients/:id/studio/ai       { provider, model, imageModel, key, purpose: text|image } the client's own AI key   accounts: edit
+//   POST /api/clients/:id/studio/ai/disconnect {purpose}                                         accounts: edit
 //   POST /api/clients/:id/studio/generate { kind: landing_page|site_page|social_post, brief, linkUrl, networks }   site edit (pages) / social edit (posts)
 //   POST /api/clients/:id/alt-text   { images: [own /media/ urls], text } -> { alts } image descriptions from the client's AI looking at each image   social: edit
 //   POST /api/clients/:id/studio/assist   { mode: write|shorter|friendlier|professional|hashtags|fix, text, brief, networks } -> three options, nothing stored   social: edit
@@ -688,9 +688,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'studio' && parts.length === 4) return o.studio.overview(m, clientId);
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts.length === 5) {
         const b = await body(req);
-        return o.studio.connect(m, clientId, { provider: str(b, 'provider'), model: str(b, 'model', 100), imageModel: str(b, 'imageModel', 100), key: typeof b.key === 'string' ? b.key.slice(0, 400) : '' });
+        return o.studio.connect(m, clientId, { provider: str(b, 'provider'), model: str(b, 'model', 100), imageModel: str(b, 'imageModel', 100), key: typeof b.key === 'string' ? b.key.slice(0, 400) : '', purpose: str(b, 'purpose', 10) });
       }
-      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts[5] === 'disconnect' && parts.length === 6) { o.studio.disconnect(m, clientId); return { ok: true }; }
+      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts[5] === 'disconnect' && parts.length === 6) { o.studio.disconnect(m, clientId, str(await body(req), 'purpose', 10)); return { ok: true }; }
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'assist' && parts.length === 5) { const b = await body(req); return o.studio.assist(m, clientId, b as never); }
       if (method === 'POST' && parts[3] === 'alt-text' && parts.length === 4) return o.studio.describeImages(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'generate' && parts.length === 5) {

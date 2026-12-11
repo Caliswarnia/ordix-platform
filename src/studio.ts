@@ -151,12 +151,19 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
   /** The AI to use for a client: its own key, or else the agency's Anthropic key from Ask Ordix. */
   function aiFor(clientId: string): { provider: AiProvider; model: string; imageModel: string; key: string; own: boolean } {
     const own = q<{ provider: AiProvider; model: string; image_model: string; secret_ref: string } | null>(
-      `SELECT to_json(x) FROM (SELECT provider, model, image_model, secret_ref FROM client_ai WHERE client_id = :'c'::uuid) x;`, { c: clientId });
+      `SELECT to_json(x) FROM (SELECT provider, model, image_model, secret_ref FROM client_ai WHERE client_id = :'c'::uuid AND purpose = 'text') x;`, { c: clientId });
     if (own) return { provider: own.provider, model: own.model, imageModel: own.image_model, key: o.secrets.get(own.secret_ref), own: true };
     const ag = q<{ model: string; secret_ref: string } | null>(`SELECT to_json(x) FROM (SELECT k.model, k.secret_ref FROM agency_assistant_keys k
       JOIN clients c ON c.agency_id = k.agency_id WHERE c.id = :'c'::uuid) x;`, { c: clientId });
     if (ag) return { provider: 'anthropic', model: ag.model || ASSISTANT_MODEL, imageModel: '', key: o.secrets.get(ag.secret_ref), own: false };
     throw new AuthError(409, 'Connect an AI for this client first (AI studio), or the agency owner can add an Anthropic key in Ask ' + BRAND + '.');
+  }
+  /** The AI that makes images: the client's image AI, else its writing AI when that one makes images. */
+  function imageAiFor(clientId: string): { provider: AiProvider; imageModel: string; key: string } {
+    const r = q<{ provider: AiProvider; image_model: string; secret_ref: string } | null>(`SELECT to_json(x) FROM (SELECT provider, image_model, secret_ref FROM client_ai
+      WHERE client_id = :'c'::uuid AND image_model <> '' AND provider <> 'anthropic' ORDER BY purpose = 'image' DESC LIMIT 1) x;`, { c: clientId });
+    if (!r) throw new AuthError(400, 'Claude doesn’t make images. Add an image AI for this client (Gemini from Google AI Studio, or ChatGPT) in the AI studio.');
+    return { provider: r.provider, imageModel: r.image_model, key: o.secrets.get(r.secret_ref) };
   }
 
   function overview(m: Member, clientId: string) {
@@ -165,7 +172,8 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
         'pages', current_can('site', 'view'), 'pagesEdit', current_can('site', 'edit'), 'posts', current_can('social', 'view'), 'postsEdit', current_can('social', 'edit'),
         'accountsEdit', current_can('accounts', 'edit'),
         'mayPublish', current_can('site', 'approve') OR (current_can('site', 'edit') AND (SELECT live_actions FROM agencies WHERE id = current_agency_id()) = 'immediate'),
-        'ai', (SELECT json_build_object('provider', provider, 'model', model, 'imageModel', image_model, 'addedBy', added_by, 'addedAt', added_at) FROM client_ai WHERE client_id = :'c'::uuid),
+        'ai', (SELECT json_build_object('provider', provider, 'model', model, 'imageModel', image_model, 'addedBy', added_by, 'addedAt', added_at) FROM client_ai WHERE client_id = :'c'::uuid AND purpose = 'text'),
+        'imageAi', (SELECT json_build_object('provider', provider, 'imageModel', image_model, 'addedBy', added_by, 'addedAt', added_at) FROM client_ai WHERE client_id = :'c'::uuid AND purpose = 'image'),
         'drafts', (SELECT coalesce(json_agg(json_build_object('id', id, 'kind', kind, 'title', title, 'brief', brief, 'linkUrl', link_url, 'networks', networks,
               'content', CASE WHEN kind = 'social_post' THEN content END, 'bytes', octet_length(content), 'imageUrl', image_url, 'provider', provider, 'model', model,
               'status', status, 'slug', slug, 'publishedAt', published_at, 'publishedBy', published_by, 'createdBy', created_by, 'createdAt', created_at,
@@ -178,34 +186,36 @@ export function createStudio(o: { db: DbConfig; secrets: SecretStore; social: So
   }
 
   /** Connected accounts edit: the client's own AI key, checked with the provider first. */
-  async function connect(m: Member, clientId: string, b: { provider: string; model: string; imageModel: string; key: string }) {
+  async function connect(m: Member, clientId: string, b: { provider: string; model: string; imageModel: string; key: string; purpose?: string }) {
     need(m, clientId, 'accounts', 'edit');
+    const purpose = b.purpose === 'image' ? 'image' : 'text';
     if (!(AI_PROVIDERS as string[]).includes(b.provider)) throw new AuthError(400, 'Choose Claude, ChatGPT or Gemini');
+    if (purpose === 'image' && b.provider === 'anthropic') throw new AuthError(400, 'Claude doesn’t make images: choose Gemini or ChatGPT for images');
     const p = b.provider as AiProvider, key = b.key.trim();
-    const model = b.model.trim() || DEFAULT_MODELS[p].text;
+    const model = (purpose === 'text' && b.model.trim()) || DEFAULT_MODELS[p].text;
     const imageModel = p === 'anthropic' ? '' : (b.imageModel.trim() || DEFAULT_MODELS[p].image);
     if (!MODEL_RE.test(model) || (imageModel && !MODEL_RE.test(imageModel))) throw new AuthError(400, 'Enter a model name like ' + DEFAULT_MODELS[p].text);
     if (!/^\S{20,300}$/.test(key)) throw new AuthError(400, `Paste the ${AI_NAMES[p]} API key`);
     if (p === 'anthropic' && !key.startsWith('sk-ant-')) throw new AuthError(400, 'Paste an Anthropic API key (it starts with sk-ant-)');
     await ai.check(p, key, model, imageModel);
     const ref = o.secrets.put(key);
-    const old = q<string | null>(`SELECT to_json(secret_ref) FROM client_ai WHERE client_id = :'c'::uuid;`, { c: clientId });
+    const old = q<string | null>(`SELECT to_json(secret_ref) FROM client_ai WHERE client_id = :'c'::uuid AND purpose = :'u';`, { c: clientId, u: purpose });
     try {
       q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-         INSERT INTO client_ai (client_id, agency_id, provider, model, image_model, secret_ref, added_by)
-           SELECT id, agency_id, :'p', :'model', :'img', :'ref', :'actor' FROM clients WHERE id = :'c'::uuid
-         ON CONFLICT (client_id) DO UPDATE SET provider = EXCLUDED.provider, model = EXCLUDED.model, image_model = EXCLUDED.image_model,
+         INSERT INTO client_ai (client_id, agency_id, purpose, provider, model, image_model, secret_ref, added_by)
+           SELECT id, agency_id, :'u', :'p', :'model', :'img', :'ref', :'actor' FROM clients WHERE id = :'c'::uuid
+         ON CONFLICT (client_id, purpose) DO UPDATE SET provider = EXCLUDED.provider, model = EXCLUDED.model, image_model = EXCLUDED.image_model,
            secret_ref = EXCLUDED.secret_ref, added_by = EXCLUDED.added_by, added_at = now();
-         SELECT 'null'::json; COMMIT;`, { actor: m.email, c: clientId, p, model, img: imageModel, ref });
+         SELECT 'null'::json; COMMIT;`, { actor: m.email, c: clientId, u: purpose, p, model, img: imageModel, ref });
     } catch { o.secrets.delete(ref); throw new AuthError(400, 'Check the AI details'); }
     if (old) o.secrets.delete(old);
-    return { provider: p, model, imageModel };
+    return purpose === 'image' ? { provider: p, imageModel, purpose } : { provider: p, model, imageModel };
   }
 
-  function disconnect(m: Member, clientId: string) {
+  function disconnect(m: Member, clientId: string, purpose = 'text') {
     need(m, clientId, 'accounts', 'edit');
     const ref = q<string | null>(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-      DELETE FROM client_ai WHERE client_id = :'c'::uuid RETURNING to_json(secret_ref); COMMIT;`, { actor: m.email, c: clientId });
+      DELETE FROM client_ai WHERE client_id = :'c'::uuid AND purpose = :'u' RETURNING to_json(secret_ref); COMMIT;`, { actor: m.email, c: clientId, u: purpose === 'image' ? 'image' : 'text' });
     if (ref) o.secrets.delete(ref);
   }
 
@@ -374,8 +384,7 @@ Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links 
     const d = draft(m, id);
     if (d.kind !== 'social_post') throw new AuthError(400, 'Images are made for social drafts');
     need(m, d.client_id, 'social', 'edit');
-    const who = aiFor(d.client_id);
-    if (who.provider === 'anthropic' || !who.imageModel) throw new AuthError(400, 'Claude doesn’t make images. Connect ChatGPT or Gemini for this client (AI studio) to make images.');
+    const who = imageAiFor(d.client_id);
     limit(d.client_id);
     const name = as<string>(m, `SELECT to_json(name) FROM clients WHERE id = :'c'::uuid;`, { c: d.client_id });
     const img = await ai.image(who.provider, who.key, who.imageModel,

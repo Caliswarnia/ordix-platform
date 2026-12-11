@@ -267,3 +267,26 @@ test('Gemini writes pages; other agencies see nothing; drafts can’t be deleted
     UPDATE studio_drafts SET status = 'published', slug = repeat('a', 32), published_content = 'x' WHERE id = '${r.data.ids[0]}'; COMMIT;`), /permission denied/);
   assert.throws(() => psql(cfg, `DELETE FROM studio_drafts WHERE id = '${r.data.ids[0]}';`));
 });
+
+test('several AIs per client: Claude writes, ChatGPT makes images; removing the image AI stops images', async () => {
+  const c = health, url = `/api/clients/${c}/studio/ai`;
+  assert.equal((await owner('POST', url, { provider: 'anthropic', key: CLAUDE_KEY })).status, 200);
+  const id = query<string>(cfg, `INSERT INTO studio_drafts (agency_id, client_id, kind, content, networks, provider, model, created_by)
+    SELECT agency_id, id, 'social_post', 'Open house Friday for nurses', '{facebook}', 'anthropic', 'claude-opus-5-5', 'seed' FROM clients WHERE id = '${c}' RETURNING to_json(id);`);
+  let img = await owner('POST', `/api/studio/${id}/image`, {});
+  assert.equal(img.status, 400); assert.match(img.data.error, /Add an image AI/);
+  assert.match((await owner('POST', url, { purpose: 'image', provider: 'anthropic', key: CLAUDE_KEY })).data.error, /doesn’t make images/);
+  assert.equal((await viewer('POST', url, { purpose: 'image', provider: 'openai', key: OPENAI_KEY })).status, 403);
+  const r = await owner('POST', url, { purpose: 'image', provider: 'openai', key: OPENAI_KEY });
+  assert.deepEqual(r.data, { provider: 'openai', imageModel: 'gpt-image-1', purpose: 'image' });
+  const o = (await owner('GET', `/api/clients/${c}/studio`)).data;
+  assert.deepEqual([o.ai.provider, o.imageAi.provider, o.imageAi.imageModel], ['anthropic', 'openai', 'gpt-image-1']);
+  img = await owner('POST', `/api/studio/${id}/image`, {});
+  assert.equal(img.status, 200, JSON.stringify(img.data));
+  assert.ok(calls.at(-1)!.url.startsWith('https://api.openai.com/') && calls.at(-1)!.body.model === 'gpt-image-1');
+  assert.equal((await owner('POST', `${url}/disconnect`, { purpose: 'image' })).status, 200);
+  const after = (await owner('GET', `/api/clients/${c}/studio`)).data;
+  assert.equal(after.imageAi, null); assert.equal(after.ai.provider, 'anthropic', 'the writing AI stays');
+  assert.equal((await owner('POST', `/api/studio/${id}/image`, {})).status, 400);
+  assert.equal((await owner('POST', url, { provider: 'gemini', key: GEMINI_KEY })).status, 200);
+});
