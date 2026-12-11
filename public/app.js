@@ -3013,6 +3013,7 @@
       html += postTypeCard(d);
       html += captionCard(d);
       html += igGrid(d.posts);
+      html += gapsCard(d);
       html += postDaysCard(d);
       html += repostCard(d);
       html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d, true) + postList('Recently published', recent, d);
@@ -3459,6 +3460,27 @@
           (d.edit ? '<button class="btn btn-s" data-ps="duplicate" data-id="' + x.p.id + '">Post again</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares. Post again copies it to a new draft to freshen up and schedule; any post you’ve reused in the last 45 days is left out.</p></details>';
   }
+  // Gaps, next 14 days: days (viewer's time) with nothing scheduled, waiting approval or already published, shown for
+  // clients that posted in the last 60 days, with Draft a post for that day at 10 AM. Weekends count; skip them if you like.
+  function postingGaps(posts, now) {
+    var day = function (t) { return localDay(t); }, covered = {}, active = false;
+    posts.forEach(function (p) {
+      var t = p.status === 'published' || p.status === 'partly_published' ? p.published_at : (p.status === 'scheduled' || p.status === 'waiting_approval' || p.status === 'publishing') ? p.scheduled_at : null;
+      if (!t) return; covered[day(Date.parse(t))] = true;
+      if (p.published_at && Date.parse(p.published_at) > now - 60 * 864e5) active = true;
+    });
+    if (!active) return [];
+    var out = [], base = new Date(now);
+    for (var i = 0; i < 14; i++) { var x = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i); if (!covered[day(x.getTime())]) out.push(x); }
+    return out;
+  }
+  function gapsCard(d) {
+    var g = postingGaps(d.posts, Date.now()); if (!g.length) return '';
+    return '<div class="card"><div class="card-h"><h3>Nothing planned yet</h3><span class="small muted">' + g.length + ' of the next 14 days</span></div><div class="card-b"><div class="row">' +
+      g.map(function (x, i) { var label = esc(x.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }));
+        return d.edit ? '<button class="btn btn-s" data-pgap="' + i + '" title="Draft a post for this day">' + label + '</button>' : '<span class="pill">' + label + '</span>'; }).join('') +
+      '</div><p class="small muted">Days with no post scheduled, waiting for approval or published' + (d.edit ? '; pick one to draft a post for 10 AM that day' : '') + '.</p></div></div>';
+  }
   var daysOpen = false;
   function postDaysCard(d) {
     var list = upcomingPostDays(new Date(), 45);
@@ -3617,6 +3639,13 @@
     });
     if ($('pdays')) $('pdays').addEventListener('toggle', function () { daysOpen = this.open; });
     if ($('pagain')) $('pagain').addEventListener('toggle', function () { againOpen = this.open; });
+    $('posts').querySelectorAll('[data-pgap]').forEach(function (b) { b.addEventListener('click', function () {
+      var x = postingGaps(d.posts, Date.now())[+b.dataset.pgap]; if (!x) return;
+      var at = new Date(x.getFullYear(), x.getMonth(), x.getDate(), 10);
+      if (at < new Date()) at = new Date(Date.now() + 3600e3);
+      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage && !d.gbpLocation) ? ['facebook'] : d.xAccount ? ['x'] : d.linkedInPage ? ['linkedin'] : ['google'],
+        message: '', link_url: '', image_url: '', scheduled_at: at.toISOString() });
+    }); });
     $('posts').querySelectorAll('[data-pday]').forEach(function (b) { b.addEventListener('click', function () {
       var x = upcomingPostDays(new Date(), 45)[+b.dataset.pday]; if (!x) return;
       var at = new Date(x.date.getFullYear(), x.date.getMonth(), x.date.getDate(), 10);
