@@ -2666,6 +2666,7 @@
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
       html += igGrid(d.posts);
+      html += postDaysCard(d);
       html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d, true) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
@@ -2908,6 +2909,59 @@
       });
     });
   }
+  // Days worth posting about: US holidays and observances, several tied to work and hiring. Fixed dates, or the nth
+  // weekday of a month (n = -1 for the last); "after" is days after another rule (Thanksgiving + n).
+  var POST_DAYS = [
+    ['New Year’s Day', { m: 1, d: 1 }, 'New year, new job: share open roles and how to apply.'],
+    ['Martin Luther King Jr. Day', { m: 1, wd: 1, n: 3 }, 'A day of service: share how the team gives back.'],
+    ['Valentine’s Day', { m: 2, d: 14 }, 'Show some love for the people who keep things running: a team or client shout-out.'],
+    ['Employee Appreciation Day', { m: 3, wd: 5, n: 1 }, 'Thank the workers placed with clients: a photo, a story, a name.'],
+    ['International Women’s Day', { m: 3, d: 8 }, 'Celebrate women on the team or in the trades you staff.'],
+    ['Earth Day', { m: 4, d: 22 }, 'Something green the business does, big or small.'],
+    ['Mother’s Day', { m: 5, wd: 0, n: 2 }, 'Flexible shifts for working parents, if you have them.'],
+    ['Memorial Day', { m: 5, wd: 1, n: -1 }, 'Honor those who served; share holiday hours.'],
+    ['Juneteenth', { m: 6, d: 19 }, 'Recognize the day and what it means to the team.'],
+    ['Father’s Day', { m: 6, wd: 0, n: 3 }, 'A shout-out to the dads on the team.'],
+    ['Independence Day', { m: 7, d: 4 }, 'Holiday hours, and any shifts still open over the weekend.'],
+    ['National Intern Day', { m: 7, wd: 4, n: -1 }, 'Interns, entry-level roles, first jobs.'],
+    ['Labor Day', { m: 9, wd: 1, n: 1 }, 'Thank the workforce; share roles starting after the holiday.'],
+    ['Manufacturing Day', { m: 10, wd: 5, n: 1 }, 'Behind the scenes on a plant or warehouse floor, and roles in manufacturing.'],
+    ['World Mental Health Day', { m: 10, d: 10 }, 'How the business supports workers’ wellbeing.'],
+    ['Halloween', { m: 10, d: 31 }, 'Team costumes or a light-hearted post.'],
+    ['Veterans Day', { m: 11, d: 11 }, 'Thank veterans; invite them to apply.'],
+    ['Thanksgiving', { m: 11, wd: 4, n: 4 }, 'Thank workers, clients and candidates; share holiday hours.'],
+    ['Small Business Saturday', { m: 11, wd: 4, n: 4, after: 2 }, 'Thank the local businesses you work with.'],
+    ['Giving Tuesday', { m: 11, wd: 4, n: 4, after: 5 }, 'A cause the team supports.'],
+    ['Christmas', { m: 12, d: 25 }, 'Season’s greetings and holiday hours.'],
+    ['New Year’s Eve', { m: 12, d: 31 }, 'Look back on the year: people placed, milestones, thanks.'],
+  ];
+  function postDayDate(rule, year) {
+    if (rule.d) return new Date(year, rule.m - 1, rule.d);
+    var dt;
+    if (rule.n > 0) { dt = new Date(year, rule.m - 1, 1); dt.setDate(1 + (rule.wd - dt.getDay() + 7) % 7 + (rule.n - 1) * 7); }
+    else { dt = new Date(year, rule.m, 0); dt.setDate(dt.getDate() - (dt.getDay() - rule.wd + 7) % 7); }
+    if (rule.after) dt.setDate(dt.getDate() + rule.after);
+    return dt;
+  }
+  /** Days from today through the next `days` days, soonest first. */
+  function upcomingPostDays(from, days) {
+    var start = new Date(from.getFullYear(), from.getMonth(), from.getDate()), end = new Date(start.getTime() + days * 864e5), out = [];
+    [start.getFullYear(), start.getFullYear() + 1].forEach(function (y) {
+      POST_DAYS.forEach(function (x) { var dt = postDayDate(x[1], y); if (dt >= start && dt <= end) out.push({ name: x[0], date: dt, idea: x[2] }); });
+    });
+    return out.sort(function (a, b) { return a.date - b.date; });
+  }
+  var daysOpen = false;
+  function postDaysCard(d) {
+    var list = upcomingPostDays(new Date(), 45);
+    if (!list.length) return '';
+    return '<details class="card" id="pdays"' + (daysOpen ? ' open' : '') + '><summary class="card-h"><h3>Days coming up</h3><span class="small muted">' + list.length + ' in the next 45 days</span></summary><div class="tw"><table><tbody>' +
+      list.map(function (x, i) {
+        var days = Math.round((x.date - new Date(new Date().toDateString())) / 864e5);
+        return '<tr><td class="small">' + esc(x.date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) + '<div class="muted">' + (days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : 'In ' + days + ' days') + '</div></td>' +
+          '<td><b>' + esc(x.name) + '</b><div class="small muted">' + esc(x.idea) + '</div></td><td>' + (d.edit ? '<button class="btn btn-s" data-pday="' + i + '">Draft a post</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div><p class="small muted card-b">US holidays and observances. A draft opens set for 10 AM that day, with the idea as a starting point to rewrite.</p></details>';
+  }
   function postList(title, list, d, bulk) {
     if (!list.length) return '';
     bulk = bulk && (d.edit || d.approve) && list.length > 1;
@@ -3003,6 +3057,14 @@
     if ($('ps-new')) $('ps-new').addEventListener('click', function () {
       open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage && !d.gbpLocation) ? ['facebook'] : d.xAccount ? ['x'] : d.linkedInPage ? ['linkedin'] : ['google'], message: '', link_url: '', image_url: '', scheduled_at: '' });
     });
+    if ($('pdays')) $('pdays').addEventListener('toggle', function () { daysOpen = this.open; });
+    $('posts').querySelectorAll('[data-pday]').forEach(function (b) { b.addEventListener('click', function () {
+      var x = upcomingPostDays(new Date(), 45)[+b.dataset.pday]; if (!x) return;
+      var at = new Date(x.date.getFullYear(), x.date.getMonth(), x.date.getDate(), 10);
+      if (at < new Date()) at = null;
+      open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage && !d.gbpLocation) ? ['facebook'] : d.xAccount ? ['x'] : d.linkedInPage ? ['linkedin'] : ['google'],
+        message: x.name + ': ' + x.idea, link_url: '', image_url: '', scheduled_at: at ? at.toISOString() : '' });
+    }); });
     $('posts').querySelectorAll('[data-post]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.post; });
       if (p && d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) open(Object.assign({}, p));

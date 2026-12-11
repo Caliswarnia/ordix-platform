@@ -292,8 +292,8 @@ details.cluster table { margin-top: 8px; }
 .note-b { white-space: pre-wrap; margin-top: 2px; }
 
 /* Instagram grid preview */
-#ig-d > summary { cursor: pointer; list-style: none; }
-#ig-d > summary::-webkit-details-marker { display: none; }
+#ig-d > summary, #pdays > summary { cursor: pointer; list-style: none; }
+#ig-d > summary::-webkit-details-marker, #pdays > summary::-webkit-details-marker { display: none; }
 .ig-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; max-width: 480px; }
 .ig-t { position: relative; aspect-ratio: 1; padding: 0; border: 0; background: var(--surface-2); cursor: pointer; overflow: hidden; }
 .ig-t img { width: 100%; height: 100%; object-fit: cover; display: block; }
