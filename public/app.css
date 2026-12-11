@@ -186,6 +186,12 @@ ul.checks { list-style: none; padding: 0; display: grid; gap: 8px; } ul.checks l
 .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 12px; padding: 6px 9px; border-radius: 6px; white-space: nowrap; transform: translate(-50%, -115%); }
 .up { color: var(--good); } .down { color: var(--bad); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Backlink analytics tables hug their content; long anchors and addresses are cut short and open up on hover or focus. */
+table.lp-t { width: auto; min-width: 60%; }
+table.lp-t th, table.lp-t td { padding-right: 24px; }
+table.lp-t td.num, table.lp-t th.num { white-space: nowrap; }
+.clip { display: inline-block; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.clip:hover, .clip:focus { white-space: normal; overflow-wrap: anywhere; max-width: 60ch; }
 .field input[type=radio], .field input[type=checkbox] { width: 16px; height: 16px; flex: none; min-height: 0; margin: 0; accent-color: var(--accent); }
 label.row { gap: 8px; padding: 4px 0; cursor: pointer; }
 #panel { display: grid; gap: 20px; }
