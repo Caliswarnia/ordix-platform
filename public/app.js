@@ -2889,6 +2889,7 @@
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
       html += rhythmCard(d);
+      html += hashtagCard(d);
       html += igGrid(d.posts);
       html += postDaysCard(d);
       html += repostCard(d);
@@ -3207,6 +3208,33 @@
       }
     });
     return weeks;
+  }
+  // Hashtags, last 90 days: for each hashtag used on 2+ published posts with numbers, the average score per post
+  // (likes + 2× comments + 3× shares) beside the client's average, so tags that go with stronger posts stand out.
+  function hashtagStats(posts, now) {
+    var score = function (p) { var k = Object.keys(p.metrics || {}); return k.length ? k.reduce(function (n, x) { var m = p.metrics[x]; return n + (m.likes || 0) + 2 * (m.comments || 0) + 3 * (m.shares || 0); }, 0) : null; };
+    var by = {}, all = 0, n = 0;
+    posts.forEach(function (p) {
+      if (!p.published_at || Date.parse(p.published_at) < now - 90 * 864e5 || (p.status !== 'published' && p.status !== 'partly_published')) return;
+      var sc = score(p); if (sc == null) return;
+      all += sc; n++;
+      var seen = {};
+      (String(p.message || '').match(/#[\p{L}\p{N}_]{2,60}/gu) || []).forEach(function (t) {
+        var k = t.toLowerCase(); if (seen[k]) return; seen[k] = 1;
+        var e = by[k] = by[k] || { tag: t, posts: 0, score: 0 }; e.posts++; e.score += sc;
+      });
+    });
+    var avg = n ? all / n : 0;
+    var rows = Object.keys(by).map(function (k) { var e = by[k]; return { tag: e.tag, posts: e.posts, avg: e.score / e.posts, lift: avg ? Math.round((e.score / e.posts / avg - 1) * 100) : null }; })
+      .filter(function (e) { return e.posts >= 2; }).sort(function (a, b) { return b.avg - a.avg || b.posts - a.posts; }).slice(0, 15);
+    return { avg: avg, posts: n, rows: rows };
+  }
+  function hashtagCard(d) {
+    var h = hashtagStats(d.posts, Date.now()); if (!h.rows.length) return '';
+    var r1 = function (x) { return Math.round(x * 10) / 10; };
+    return '<div class="card"><div class="card-h"><h3>Hashtags, last 90 days</h3><span class="small muted">' + num(h.posts) + ' posts with numbers, ' + r1(h.avg) + ' per post on average</span></div><div class="tw"><table><thead><tr><th>Hashtag</th><th>Posts</th><th>Score per post</th><th>Against average</th></tr></thead><tbody>' +
+      h.rows.map(function (e) { return '<tr><td>' + esc(e.tag) + '</td><td>' + e.posts + '</td><td>' + r1(e.avg) + '</td><td>' + (e.lift == null ? '—' : '<span class="pill ' + (e.lift >= 20 ? 'p-good' : e.lift <= -20 ? 'p-warn' : '') + '">' + (e.lift > 0 ? '+' : '') + e.lift + '%</span>') + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares, across networks. Hashtags used on at least 2 posts. A tag beside stronger posts isn’t proof it caused them; the topic and timing matter too.</p></div>';
   }
   function rhythmCard(d) {
     var w = postingWeeks(d.posts, Date.now()), total = w.reduce(function (n, x) { return n + x.posts; }, 0);
