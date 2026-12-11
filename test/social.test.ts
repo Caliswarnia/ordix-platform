@@ -644,3 +644,34 @@ test('team notes on posts: a thread per post, @mentions and the post’s author 
   const listed = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.id === p.id);
   assert.equal(listed.notes, 2);
 });
+
+test('automatic reply to new leads: sent once to fresh leads with an email, from the client, never to old ones', async () => {
+  const g = (await owner('GET', `/api/clients/${echelon}/lead-reply`)).data;
+  assert.equal(g.reply, null); assert.match(g.defaults.body, /\{first_name\}/);
+  assert.equal((await other('POST', `/api/clients/${echelon}/lead-reply`, {})).status, 403);
+  const save = (b: Record<string, unknown>) => buyer('POST', `/api/clients/${echelon}/lead-reply`, { replyTo: 'jobs@echelon.example', subject: 'Thanks, {first_name}', body: 'Hi {first_name}, thanks for applying via {form}. — {client}', ...b });
+  assert.match((await save({ replyTo: 'nope' })).data.error, /address replies/);
+  assert.equal((await save({ enabled: true })).status, 503, 'needs email set up');
+  mailOn = true;
+  let before = sent.length;
+  const t = await save({ enabled: true, test: true });
+  assert.equal(t.status, 200, JSON.stringify(t.data)); assert.equal(t.data.tested, true);
+  assert.deepEqual(sent.slice(before).map(m => [m.to, m.subject, m.fromName, m.replyTo]), [['max@ordix.example', '[Test] Thanks, Max', 'Echelon Staffing Solutions', 'jobs@echelon.example']]);
+
+  const hour = new Date(Date.now() - 3600_000).toISOString(), old = new Date(Date.now() - 10 * 86400_000).toISOString();
+  leadList = [
+    { id: 'lead-3', created_time: hour, field_data: [{ name: 'full_name', values: ['Cara Diaz'] }, { name: 'email', values: ['cara@example.com'] }] },
+    { id: 'lead-4', created_time: old, field_data: [{ name: 'full_name', values: ['Dev Old'] }, { name: 'email', values: ['dev@example.com'] }] },
+    { id: 'lead-5', created_time: hour, field_data: [{ name: 'full_name', values: ['Eli NoEmail'] }, { name: 'phone_number', values: ['+12145550199'] }] }];
+  before = sent.length;
+  const r = (await owner('POST', `/api/clients/${echelon}/leads/sync`, {})).data;
+  const replies = sent.slice(before).filter(m => m.replyTo === 'jobs@echelon.example');
+  assert.deepEqual(replies.map(m => [m.to, m.subject, m.text]), [['cara@example.com', 'Thanks, Cara', 'Hi Cara, thanks for applying via Forklift applicants. — Echelon Staffing Solutions']]);
+  assert.ok(r.leads.find((l: any) => l.name === 'Cara Diaz').repliedAt);
+  assert.equal(r.leads.find((l: any) => l.name === 'Dev Old').repliedAt, null, 'not the backlog');
+  before = sent.length;
+  await owner('POST', `/api/clients/${echelon}/leads/sync`, {});
+  mailOn = false;
+  assert.equal(sent.slice(before).filter(m => m.replyTo === 'jobs@echelon.example').length, 0, 'once per lead');
+  assert.equal((await owner('GET', `/api/clients/${echelon}/lead-reply`)).data.sent30, 1);
+});

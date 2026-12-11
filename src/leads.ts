@@ -9,15 +9,25 @@
 //   GET  /api/clients/:id/leads/csv          CSV download (server.ts)                         ads: view
 //   POST /api/leads/:id {status?, note?}     mark or note a lead                             ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
+//   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
+//   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
+//
+// Automatic reply (081): when on, each new lead with an email address that arrived in the last 2 days gets the
+// client's message once, from the client's name with replies to the client's address. {first_name}, {name}, {form}
+// and {client} are filled in. Never sent to leads read in from further back (the first check reads 90 days).
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta, type MetaLead } from './meta.ts';
 import type { Mailer } from './mail.ts';
 
 type Member = SignedIn & { workspace: Workspace };
+type Fresh = { id: string; name: string; email: string; formName: string; at: string };
+interface Reply { enabled: boolean; replyTo: string; subject: string; body: string; client: string; agency: string }
 interface Connections { accessToken(connectionId: string): Promise<string> }
 const STATUSES = ['new', 'contacted', 'qualified', 'not_fit'];
 const FIRST_LOOK_DAYS = 90;   // Meta keeps leads for 90 days
+const REPLY_WITHIN_MS = 2 * 86400_000;   // only fresh leads get the automatic reply
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 /** Name, email and phone from a lead form's answers (Meta's standard field names, then anything that looks like one). */
@@ -47,7 +57,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
       'counts', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) AS n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL GROUP BY status) x),
       'pages', (SELECT coalesce(json_agg(json_build_object('pageId', p.external_id, 'label', p.label, 'checkedAt', s.checked_at, 'forms', s.forms, 'error', s.error) ORDER BY p.label), '[]')
         FROM (SELECT DISTINCT ON (pr.external_id) pr.external_id, pr.label FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
@@ -58,12 +68,12 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
   }
 
   /** Reads new leads from each of the client's connected Pages. Returns the new leads. */
-  async function syncClient(clientId: string): Promise<{ id: string; name: string; formName: string }[]> {
+  async function syncClient(clientId: string): Promise<Fresh[]> {
     const pages = q<{ pageId: string; conn: string; since: string | null }[]>(`SELECT coalesce(json_agg(json_build_object('pageId', p.external_id, 'conn', p.conn, 'since', s.since)), '[]')
       FROM (SELECT DISTINCT ON (pr.external_id) pr.external_id, c.id AS conn FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
             WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND c.status = 'connected' ORDER BY pr.external_id, c.connected_at DESC) p
       LEFT JOIN ad_lead_syncs s ON s.client_id = :'c'::uuid AND s.page_id = p.external_id;`, { c: clientId });
-    const fresh: { id: string; name: string; formName: string }[] = [];
+    const fresh: Fresh[] = [];
     for (const p of pages) {
       let forms = 0, error = '', newest = p.since;
       try {
@@ -72,14 +82,14 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
         forms = r.forms;
         const rows = r.leads.map((l: MetaLead) => ({ ...l, ...leadContact(l.answers), answers: l.answers.slice(0, 50).map(a => ({ name: a.name.slice(0, 200), value: a.value.slice(0, 2000) })) }));
         for (const l of rows) if (!Number.isNaN(Date.parse(l.at)) && (!newest || Date.parse(l.at) > Date.parse(newest))) newest = new Date(l.at).toISOString();
-        if (rows.length) fresh.push(...q<{ id: string; name: string; formName: string }[]>(`WITH ins AS (
+        if (rows.length) fresh.push(...q<Fresh[]>(`WITH ins AS (
             INSERT INTO ad_leads (agency_id, client_id, source, ext_id, page_id, form_id, form_name, campaign, ad, platform, name, email, phone, answers, submitted_at)
             SELECT c.agency_id, c.id, 'meta', left(l.id, 100), :'pg', left(l."formId", 100), left(l."formName", 300), left(l.campaign, 300), left(l.ad, 300), left(l.platform, 20),
               l.name, l.email, l.phone, l.answers, l.at
             FROM clients c, jsonb_to_recordset(:'rows'::jsonb) AS l(id text, "formId" text, "formName" text, campaign text, ad text, platform text, name text, email text, phone text, answers jsonb, at timestamptz)
             WHERE c.id = :'c'::uuid
-            ON CONFLICT (source, ext_id) DO NOTHING RETURNING id, name, form_name)
-          SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'formName', form_name)), '[]') FROM ins;`, { c: clientId, pg: p.pageId, rows: JSON.stringify(rows) }));
+            ON CONFLICT (source, ext_id) DO NOTHING RETURNING id, name, email, form_name, submitted_at)
+          SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'formName', form_name, 'at', submitted_at)), '[]') FROM ins;`, { c: clientId, pg: p.pageId, rows: JSON.stringify(rows) }));
       } catch (e) {
         error = e instanceof MetaError ? (e.status === 403 ? 'Meta didn’t allow reading leads. Reconnect Meta with a Page admin and allow lead access.' : e.message)
           : e instanceof AuthError ? e.message : 'Couldn’t read leads';
@@ -91,6 +101,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
          SELECT 'null'::json;`, { c: clientId, pg: p.pageId, s: newest ?? '', f: String(forms), e: error.slice(0, 300) });
     }
     if (fresh.length) await tell(clientId, fresh).catch(e => console.error('lead email', (e as Error).message));
+    if (fresh.length) await autoReply(clientId, fresh).catch(e => console.error('lead reply', (e as Error).message));
     return fresh;
   }
 
@@ -127,6 +138,66 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
       (more ? `<p>${esc(more.trim())}</p>` : '') + `<p><a href="${esc(link)}">See and follow up</a></p></div>`;
     for (const to of d.to) await o.mailer.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead email', (e as Error).message));
+  }
+
+  /** {first_name}, {name}, {form} and {client} filled in. */
+  function fill(t: string, l: { name: string; formName: string }, client: string) {
+    const first = l.name.trim().split(/\s+/)[0] || 'there';
+    return t.replace(/\{(first_name|name|form|client)\}/g, (_, k) => k === 'first_name' ? first : k === 'name' ? (l.name.trim() || 'there') : k === 'form' ? l.formName : client);
+  }
+  function replyMail(r: Reply, l: { name: string; formName: string }, to: string) {
+    const text = fill(r.body, l, r.client);
+    return { to, subject: fill(r.subject, l, r.client).replace(/[\r\n]+/g, ' '), text, fromName: r.client, replyTo: r.replyTo,
+      html: `<div style="font-family:system-ui,sans-serif;max-width:600px;white-space:pre-wrap">${esc(text)}</div>` };
+  }
+  function replySettings(clientId: string): Reply | null {
+    return q<Reply | null>(`SELECT json_build_object('enabled', r.enabled, 'replyTo', r.reply_to, 'subject', r.subject, 'body', r.body, 'client', c.name, 'agency', a.name)
+      FROM ad_lead_replies r JOIN clients c ON c.id = r.client_id JOIN agencies a ON a.id = c.agency_id WHERE r.client_id = :'c'::uuid;`, { c: clientId });
+  }
+
+  /** Sends the client's automatic reply to each new lead with an email address that arrived in the last 2 days. */
+  async function autoReply(clientId: string, fresh: Fresh[]) {
+    const r = replySettings(clientId);
+    if (!r?.enabled || !o.mailer?.enabled) return;
+    const cutoff = now().getTime() - REPLY_WITHIN_MS;
+    for (const l of fresh) {
+      if (!EMAIL.test(l.email) || Date.parse(l.at) < cutoff) continue;
+      let error = '';
+      try { await o.mailer.send(replyMail(r, l, l.email)); }
+      catch (e) { error = `Couldn’t send: ${String((e as Error).message).slice(0, 200)}`; }
+      q(`UPDATE ad_leads SET replied_at = CASE WHEN :'e' = '' THEN now() END, reply_error = nullif(:'e', '') WHERE id = :'l'::uuid AND replied_at IS NULL; SELECT 'null'::json;`, { l: l.id, e: error });
+    }
+  }
+
+  function getReply(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const r = as<Record<string, unknown> | null>(m, `SELECT json_build_object('enabled', enabled, 'replyTo', reply_to, 'subject', subject, 'body', body, 'updatedBy', updated_by, 'updatedAt', updated_at)
+      FROM ad_lead_replies WHERE client_id = :'c'::uuid;`, { c: clientId });
+    const sent = as<number>(m, `SELECT to_json(count(*)) FROM ad_leads WHERE client_id = :'c'::uuid AND replied_at > now() - interval '30 days';`, { c: clientId });
+    return { reply: r, sent30: sent, mailReady: !!o.mailer?.enabled,
+      defaults: { subject: 'Thanks for reaching out to {client}', body: 'Hi {first_name},\n\nThanks for your interest. We got your details and someone from our team will contact you within one business day.\n\n{client}' } };
+  }
+
+  async function saveReply(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const replyTo = String(b.replyTo ?? '').trim().toLowerCase(), subject = String(b.subject ?? '').replace(/\s+/g, ' ').trim(), body = String(b.body ?? '').replace(/\r\n/g, '\n').trim();
+    if (!EMAIL.test(replyTo) || replyTo.length > 200) throw new AuthError(400, 'Enter the address replies should go to');
+    if (!subject || subject.length > 150) throw new AuthError(400, 'Write a subject of up to 150 characters');
+    if (!body || body.length > 3000) throw new AuthError(400, 'Write a message of up to 3,000 characters');
+    const enabled = b.enabled === true;
+    if ((enabled || b.test === true) && !o.mailer?.enabled) throw new AuthError(503, 'Email isn’t set up on this server yet, so replies can’t be sent');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ad_lead_replies (client_id, agency_id, enabled, reply_to, subject, body, updated_by) SELECT id, agency_id, :'en'::boolean, :'rt', :'s', :'b', :'actor' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled, reply_to = EXCLUDED.reply_to, subject = EXCLUDED.subject, body = EXCLUDED.body, updated_by = EXCLUDED.updated_by, updated_at = now(); COMMIT;`,
+      { actor: m.email, c: clientId, en: String(enabled), rt: replyTo, s: subject, b: body });
+    let tested = false;
+    if (b.test === true) {
+      const r = replySettings(clientId)!;
+      const me = q<string>(`SELECT to_json(coalesce((SELECT full_name FROM people WHERE email = :'e'), ''));`, { e: m.email });
+      await o.mailer!.send({ ...replyMail(r, { name: me || 'Sample Lead', formName: 'Sample form' }, m.email), subject: `[Test] ${fill(r.subject, { name: me, formName: 'Sample form' }, r.client)}` });
+      tested = true;
+    }
+    return { ...getReply(m, clientId), tested };
   }
 
   function lead(m: Member, id: string) {
@@ -171,6 +242,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply };
 }
 export type Leads = ReturnType<typeof createLeads>;

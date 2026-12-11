@@ -1573,6 +1573,32 @@
       leadData = r.data; renderLeads(clientId);
     });
   }
+  // Automatic reply to new leads: the client's message, emailed to each new lead with an email address.
+  var leadReplyOpen = false;
+  function loadLeadReply(clientId, edit) {
+    api('GET', '/api/clients/' + clientId + '/lead-reply').then(function (r) {
+      var box = $('ml-reply'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, rp = d.reply || { enabled: false, replyTo: '', subject: d.defaults.subject, body: d.defaults.body };
+      if (!edit && !d.reply) return;
+      box.innerHTML = '<details class="field"' + (leadReplyOpen ? ' open' : '') + '><summary><b>Automatic reply</b> ' + (d.reply && d.reply.enabled ? '<span class="pill p-good">On</span> <span class="small muted">' + num(d.sent30) + ' sent in 30 days</span>' : '<span class="pill">Off</span>') + '</summary>' +
+        '<p class="small muted">Emails each new lead with an email address within minutes, from the client’s name, with replies going to the address below. Leads older than 2 days never get it. {first_name}, {name}, {form} and {client} are filled in.</p>' +
+        (d.mailReady ? '' : '<p class="small err">Email isn’t set up on this server yet, so replies can’t be sent.</p>') +
+        '<label class="row small"><input type="checkbox" id="mr-on"' + (rp.enabled ? ' checked' : '') + (edit ? '' : ' disabled') + '> Send the automatic reply</label>' +
+        '<div class="field"><label for="mr-to">Replies go to</label><input id="mr-to" type="email" maxlength="200" value="' + esc(rp.replyTo) + '" placeholder="jobs@client.com"' + (edit ? '' : ' disabled') + '></div>' +
+        '<div class="field"><label for="mr-subj">Subject</label><input id="mr-subj" maxlength="150" value="' + esc(rp.subject) + '"' + (edit ? '' : ' disabled') + '></div>' +
+        '<div class="field"><label for="mr-body">Message</label><textarea id="mr-body" rows="6" maxlength="3000"' + (edit ? '' : ' disabled') + '>' + esc(rp.body) + '</textarea></div>' +
+        (edit ? '<p class="err" id="mr-err"></p><div class="row"><button class="btn btn-s btn-p" id="mr-save">Save</button><button class="btn btn-s" id="mr-test">Save and email me a test</button></div>' : '') + '</details>';
+      box.querySelector('details').addEventListener('toggle', function () { leadReplyOpen = this.open; });
+      function go(test) {
+        $('mr-err').textContent = '';
+        api('POST', '/api/clients/' + clientId + '/lead-reply', { enabled: $('mr-on').checked, replyTo: $('mr-to').value, subject: $('mr-subj').value, body: $('mr-body').value, test: test }).then(function (x) {
+          if (x.status !== 200) { $('mr-err').textContent = x.data.error; return; }
+          toast(x.data.tested ? 'Saved; a test is on its way to you' : x.data.reply.enabled ? 'Automatic reply is on' : 'Saved; the automatic reply is off'); loadLeadReply(clientId, edit);
+        });
+      }
+      if ($('mr-save')) { $('mr-save').addEventListener('click', function () { go(false); }); $('mr-test').addEventListener('click', function () { go(true); }); }
+    });
+  }
   function renderLeads(clientId) {
     var box = $('mlead'), d = leadData; if (!box || !d) return;
     var total = Object.keys(d.counts).reduce(function (s, k) { return s + d.counts[k]; }, 0);
@@ -1591,7 +1617,7 @@
       return '<tr><td><b>' + esc(l.name || 'No name given') + '</b>' + (l.email ? '<div class="small"><a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a></div>' : '') +
         (l.phone ? '<div class="small"><a href="tel:' + esc(l.phone) + '">' + esc(l.phone) + '</a></div>' : '') +
         (l.answers.length ? '<details class="small"><summary>Answers</summary>' + l.answers.map(function (a) { return '<div><span class="muted">' + esc(a.name.replace(/_/g, ' ')) + ':</span> ' + esc(a.value) + '</div>'; }).join('') + '</details>' : '') +
-        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + '</td>' +
+        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
           return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') + '</td>' +
@@ -1599,7 +1625,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">No leads with this status.</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '</div></div>';
+    box.innerHTML = html + '<div id="ml-reply"></div></div></div>';
+    loadLeadReply(clientId, d.edit);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {
       var b = this; b.disabled = true; b.textContent = 'Checking…';
       api('POST', '/api/clients/' + clientId + '/leads/sync', {}).then(function (x) {
