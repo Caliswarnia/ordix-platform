@@ -753,7 +753,7 @@ test('the week across clients: next post, next 7 days, waiting, failed, leads wa
       SELECT agency_id, id, ARRAY['facebook'], m, s::text, now() + (h || ' hours')::interval, 'seed' FROM clients,
         (VALUES ('Soon', 'scheduled', 20), ('Later', 'scheduled', 300), ('Check me', 'waiting_approval', 40)) x(m, s, h) WHERE id = '${c4}';
     INSERT INTO ad_leads (agency_id, client_id, ext_id, name, submitted_at) SELECT agency_id, id, 'wk-1', 'Old lead', now() - interval '2 days' FROM clients WHERE id = '${c4}';
-    INSERT INTO ad_leads (agency_id, client_id, ext_id, name, status, submitted_at, follow_up_on) SELECT agency_id, id, x.e, 'Call back', x.s, now(), current_date - x.d
+    INSERT INTO ad_leads (agency_id, client_id, ext_id, name, status, submitted_at, follow_up_on) SELECT agency_id, id, x.e, 'Call back', x.s, now(), (now() AT TIME ZONE 'UTC')::date - x.d
       FROM clients, (VALUES ('wk-2', 'contacted', 0), ('wk-3', 'qualified', 3), ('wk-4', 'won', 0), ('wk-5', 'contacted', -2)) x(e, s, d) WHERE id = '${c4}';
     SELECT 'null'::json;`);
   const r = await owner('GET', '/api/week');

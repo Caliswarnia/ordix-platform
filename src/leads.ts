@@ -182,7 +182,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     may(m, clientId, 'view');
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
-          'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
+          'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by, 'updatedAt', updated_at,
           'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to, 'source', source, 'followUpOn', follow_up_on,
           'notes', (SELECT coalesce(json_agg(json_build_object('body', n.body, 'by', n.written_by, 'at', n.written_at) ORDER BY n.written_at DESC), '[]') FROM (SELECT * FROM ad_lead_notes n WHERE n.lead_id = l.id ORDER BY n.written_at DESC LIMIT 10) n),
           'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e

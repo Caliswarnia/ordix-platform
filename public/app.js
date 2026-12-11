@@ -1880,7 +1880,7 @@
       });
     });
   }
-  var leadSearch = '', leadMine = false, leadDue = false;
+  var leadSearch = '', leadMine = false, leadDue = false, leadQuiet = false;
   // Today in the viewer's own time zone as YYYY-MM-DD, to compare with follow-up dates.
   function localDay(t) { var x = t ? new Date(t) : new Date(); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }
   function renderLeads(clientId) {
@@ -1901,11 +1901,16 @@
     var who = function (e) { var t = (d.team || []).filter(function (x) { return x.email === e; })[0]; return t ? t.name : e; };
     var today = localDay(), isDue = function (l) { return !l.erased && l.followUpOn && l.followUpOn <= today && l.status !== 'won' && l.status !== 'not_fit'; };
     var dueN = (d.leads || []).filter(isDue).length;
+    // Gone quiet: contacted or qualified, nothing changed on it for 14 days, and no follow-up date ahead.
+    var quietDays = function (l) { var t = Date.parse(l.updatedAt || l.contactedAt || l.submittedAt); return Math.floor((Date.now() - t) / 864e5); };
+    var isQuiet = function (l) { return !l.erased && (l.status === 'contacted' || l.status === 'qualified') && quietDays(l) >= 14 && !(l.followUpOn && l.followUpOn >= today); };
+    var quietN = (d.leads || []).filter(isQuiet).length;
     var fuText = function (l) { return l.followUpOn < today ? 'Follow-up was due ' + new Date(l.followUpOn + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'Follow up today'; };
     if (total) html += '<div class="row" role="group" aria-label="Show leads">' + [['', 'All (' + total + ')']].concat(Object.keys(LEAD_STATUS).map(function (k) { return [k, LEAD_STATUS[k][0] + ' (' + (d.counts[k] || 0) + ')']; })).map(function (f) {
       return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') +
       (mineN || leadMine ? '<button class="btn btn-s' + (leadMine ? ' btn-p' : '') + '" id="ml-mine" aria-pressed="' + leadMine + '">Assigned to me (' + mineN + ')</button>' : '') +
-      (dueN || leadDue ? '<button class="btn btn-s' + (leadDue ? ' btn-p' : '') + '" id="ml-due" aria-pressed="' + leadDue + '">Follow-ups due (' + dueN + ')</button>' : '') + '</div>';
+      (dueN || leadDue ? '<button class="btn btn-s' + (leadDue ? ' btn-p' : '') + '" id="ml-due" aria-pressed="' + leadDue + '">Follow-ups due (' + dueN + ')</button>' : '') +
+      (quietN || leadQuiet ? '<button class="btn btn-s' + (leadQuiet ? ' btn-p' : '') + '" id="ml-quiet" aria-pressed="' + leadQuiet + '" title="Contacted or qualified, no change in 14 days, no follow-up date ahead">Gone quiet (' + quietN + ')</button>' : '') + '</div>';
     if (total) html += '<div class="field field-narrow"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>';
     var qtext = leadSearch.trim().toLowerCase(), qdigits = qtext.replace(/[^0-9]/g, '');
     var matches = function (l) {
@@ -1914,7 +1919,7 @@
       var hay = [l.name, l.email, l.note, l.formName, l.campaign, l.ad].concat((l.answers || []).map(function (a) { return a.value; })).join(' ').toLowerCase();
       return hay.indexOf(qtext) >= 0 || (qdigits.length >= 4 && (l.phone || '').replace(/[^0-9]/g, '').indexOf(qdigits) >= 0);
     };
-    var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && (!leadMine || (l.assignedTo === d.me && !l.erased)) && (!leadDue || isDue(l)) && matches(l); });
+    var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && (!leadMine || (l.assignedTo === d.me && !l.erased)) && (!leadDue || isDue(l)) && (!leadQuiet || isQuiet(l)) && matches(l); });
     // Bulk: tick several leads, then set a status and/or an assignee for all of them (one update per lead, in turn).
     var bulk = d.edit && list.filter(function (l) { return !l.erased; }).length > 1;
     if (list.length && bulk) html += '<div class="row" id="mlb-bar" role="group" aria-label="Selected leads"><span class="small muted" id="mlb-n">Tick leads to update several at once</span>' +
@@ -1940,6 +1945,7 @@
           (l.assignedTo && !d.team.some(function (t) { return t.email === l.assignedTo; }) ? '<option value="' + esc(l.assignedTo) + '" selected>' + esc(l.assignedTo) + '</option>' : '') + '</select></div>'
           : l.assignedTo ? '<div class="small muted">Assigned to ' + esc(who(l.assignedTo)) + '</div>' : '') +
         (isDue(l) ? '<div><span class="pill p-warn">' + esc(fuText(l)) + '</span></div>' : '') +
+        (isQuiet(l) ? '<div><span class="pill" title="Nothing changed on this lead since then; set a follow-up date or move it on">Quiet ' + quietDays(l) + ' days</span></div>' : '') +
         (d.edit ? '<div class="small"><label class="muted">Follow up <input type="date" class="inline small" data-mlu="' + l.id + '" value="' + esc(l.followUpOn || '') + '" min="' + today + '" aria-label="Follow-up date for ' + esc(l.name || 'this lead') + '"></label></div>'
           : l.followUpOn && !isDue(l) ? '<div class="small muted">Follow up ' + esc(new Date(l.followUpOn + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' })) + '</div>' : '') + '</td>' +
         '<td>' + (d.edit ? '<div class="row">' + (l.email || l.phone ? '<button class="btn btn-s" data-mlm="' + l.id + '">Message</button>' : '') + '<button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div><div id="mlm-' + l.id + '" class="small mlm-panel" hidden></div>' : '') + '</td></tr>';
@@ -1963,6 +1969,7 @@
     box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
     if ($('ml-mine')) $('ml-mine').addEventListener('click', function () { leadMine = !leadMine; renderLeads(clientId); });
     if ($('ml-due')) $('ml-due').addEventListener('click', function () { leadDue = !leadDue; renderLeads(clientId); });
+    if ($('ml-quiet')) $('ml-quiet').addEventListener('click', function () { leadQuiet = !leadQuiet; renderLeads(clientId); });
     box.querySelectorAll('[data-mlm]').forEach(function (b) { b.addEventListener('click', function () {
       var l = d.leads.filter(function (x) { return x.id === b.dataset.mlm; })[0], panel = $('mlm-' + l.id);
       if (!panel.hidden) { panel.hidden = true; return; }
