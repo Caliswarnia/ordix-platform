@@ -1632,6 +1632,32 @@
   // Cost per lead and per qualified lead by Meta campaign: which campaigns bring leads that turn into real candidates.
   // Answers to the forms' own questions, with the share of each answer's leads that were qualified.
   var ansOpen = false;
+  // When leads come in: weekday by 4-hour block in the viewer's own time zone, shaded by count, to plan who answers the
+  // phone when, and when ads should run.
+  var timeOpen = false;
+  function loadLeadTiming(clientId) {
+    var tz = ''; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    api('GET', '/api/clients/' + clientId + '/leads/timing?tz=' + encodeURIComponent(tz)).then(function (r) {
+      var box = $('ml-time'); if (!box || route.client !== clientId || r.status !== 200 || r.data.total < 5) return;
+      var d = r.data, DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], BLOCKS = ['12–4am', '4–8am', '8am–12pm', '12–4pm', '4–8pm', '8pm–12am'];
+      var max = 0; d.grid.forEach(function (row) { row.forEach(function (c) { if (c.leads > max) max = c.leads; }); });
+      var shade = function (n) { return n ? 'hm-' + Math.max(1, Math.ceil(n / max * 4)) : 'hm-0'; };
+      var bestDay = d.days.map(function (x, i) { return { i: i, share: x.leads >= 3 ? x.qualified / x.leads : -1 }; }).sort(function (a, b) { return b.share - a.share; })[0];
+      var notes = [];
+      if (d.busiest) notes.push('Busiest: <b>' + DAYS[d.busiest.day] + ' ' + BLOCKS[d.busiest.block] + '</b>.');
+      notes.push('<b>' + d.afterHours + '%</b> come in after hours (weekends, or before 8am and after 6pm)' + (d.afterHours >= 40 ? ', so plan a quick reply then: an instant reply email, or someone on call.' : '.'));
+      if (bestDay && bestDay.share > 0 && d.qualified >= 3) notes.push('Highest qualified share: <b>' + DAYS[bestDay.i] + '</b> (' + Math.round(bestDay.share * 100) + '%).');
+      box.innerHTML = '<details id="ml-time-d"' + (timeOpen ? ' open' : '') + '><summary><b>When leads come in</b> <span class="small muted">last 90 days, ' + esc(d.zone.replace(/_/g, ' ')) + ' time</span></summary>' +
+        '<p class="small muted">' + notes.join(' ') + '</p>' +
+        '<div class="tw"><table class="heat"><thead><tr><th></th>' + BLOCKS.map(function (b) { return '<th>' + b + '</th>'; }).join('') + '<th>Leads</th><th>Qualified</th></tr></thead><tbody>' +
+        d.grid.map(function (row, i) {
+          return '<tr><th>' + DAYS[i] + '</th>' + row.map(function (c, b) {
+            return '<td class="' + shade(c.leads) + '" title="' + DAYS[i] + ' ' + BLOCKS[b] + ': ' + c.leads + ' leads, ' + c.qualified + ' qualified">' + (c.leads || '') + '</td>';
+          }).join('') + '<td>' + num(d.days[i].leads) + '</td><td>' + num(d.days[i].qualified) + '</td></tr>';
+        }).join('') + '</tbody></table></div></details>';
+      $('ml-time-d').addEventListener('toggle', function () { timeOpen = this.open; });
+    });
+  }
   function loadLeadAnswers(clientId) {
     api('GET', '/api/clients/' + clientId + '/leads/answers').then(function (r) {
       var box = $('ml-ans'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.questions.length) return;
@@ -1763,8 +1789,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
-    if (total) { loadLeadCampaigns(clientId); loadLeadAnswers(clientId); }
+    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
+    if (total) { loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {

@@ -12,6 +12,7 @@
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
 //   GET  /api/clients/:id/leads/campaigns    cost per lead and per qualified lead, by Meta campaign   ads: view
+//   GET  /api/clients/:id/leads/timing?tz=   when the last 90 days' leads came in, by weekday and 4-hour block (viewer's zone)   ads: view
 //   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
 //
 // Lead quality (082): when on, marking a Meta lead contacted or qualified sends that step to the client's Meta dataset
@@ -48,6 +49,24 @@ export function leadContact(answers: { name: string; value: string }[]) {
 
 const CONTACT_FIELDS = new Set(['full_name', 'name', 'first_name', 'last_name', 'email', 'work_email', 'phone_number', 'phone', 'work_phone_number', 'street_address', 'post_code', 'zip_code', 'date_of_birth']);
 export interface AnswerRow { value: string; leads: number; qualified: number; notFit: number; qualifiedShare: number }
+/** When leads arrive, by weekday (Mon first) and 4-hour block, with qualified counts; "after hours" is weekends and
+ *  weekdays before 8:00 or from 18:00. Rows are local times: dow 1-7 (ISO, Monday = 1), hour 0-23. */
+export function leadTiming(rows: { dow: number; hour: number; status: string }[]) {
+  const cell = () => ({ leads: 0, qualified: 0 });
+  const grid = Array.from({ length: 7 }, () => Array.from({ length: 6 }, cell)), days = Array.from({ length: 7 }, cell);
+  let after = 0, qualified = 0;
+  for (const r of rows) {
+    if (!(r.dow >= 1 && r.dow <= 7 && r.hour >= 0 && r.hour <= 23)) continue;
+    const q = r.status === 'qualified' ? 1 : 0, g = grid[r.dow - 1][Math.floor(r.hour / 4)], d = days[r.dow - 1];
+    g.leads++; g.qualified += q; d.leads++; d.qualified += q; qualified += q;
+    if (r.dow >= 6 || r.hour < 8 || r.hour >= 18) after++;
+  }
+  const total = days.reduce((n, d) => n + d.leads, 0);
+  let busiest: { day: number; block: number; leads: number } | null = null;
+  grid.forEach((row, d) => row.forEach((c, b) => { if (c.leads && (!busiest || c.leads > busiest.leads)) busiest = { day: d, block: b, leads: c.leads }; }));
+  return { total, qualified, afterHours: total ? Math.round(after / total * 100) : 0, grid, days, busiest };
+}
+
 /** Multiple-choice style answers per form question: how many leads gave each answer and how many of them were qualified.
  *  Contact fields are left out, and so are questions with free text (more than 8 different answers) or under 3 answers. */
 export function answerSummary(leads: { form: string; status: string; answers: { name: string; value: string }[] }[]) {
@@ -442,6 +461,16 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { questions: answerSummary(leads) };
   }
 
+  /** When the last 90 days' leads came in, in the viewer's time zone (an IANA name; UTC when unknown). */
+  function timing(m: Member, clientId: string, tz: string) {
+    may(m, clientId, 'view');
+    const zone = /^[A-Za-z][A-Za-z0-9_+\-\/]{0,63}$/.test(tz) && q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = :'z'));`, { z: tz }) ? tz : 'UTC';
+    const rows = as<{ dow: number; hour: number; status: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('dow', extract(isodow FROM submitted_at AT TIME ZONE :'z')::int,
+        'hour', extract(hour FROM submitted_at AT TIME ZONE :'z')::int, 'status', status)), '[]')
+      FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '90 days';`, { c: clientId, z: zone });
+    return { zone, ...leadTiming(rows) };
+  }
+
   /** Cost per lead and per qualified lead for each Meta campaign over Meta's last 28 days. */
   async function byCampaign(m: Member, clientId: string) {
     may(m, clientId, 'view');
@@ -496,6 +525,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers, nudge, linkPage };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers, timing, nudge, linkPage };
 }
 export type Leads = ReturnType<typeof createLeads>;

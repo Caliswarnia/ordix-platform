@@ -326,3 +326,10 @@ details.cluster table { margin-top: 8px; }
 .rh-w { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
 .tab-badge { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.heat td, .heat th { text-align: center; }
+.heat tbody th { text-align: left; font-weight: 600; }
+.heat td.hm-0 { color: var(--muted); }
+.heat td.hm-1 { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.heat td.hm-2 { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.heat td.hm-3 { background: color-mix(in srgb, var(--accent) 48%, transparent); font-weight: 600; }
+.heat td.hm-4 { background: color-mix(in srgb, var(--accent) 70%, transparent); color: #fff; font-weight: 700; }

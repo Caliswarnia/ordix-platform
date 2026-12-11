@@ -841,3 +841,22 @@ test('one-tap lead links in emails: per recipient, update the lead without signi
   assert.equal(r.status, 404);
   assert.match(r.headers.get('content-security-policy') ?? '', /form-action 'self'/);
 });
+
+test('when leads come in: weekday and 4-hour blocks in the viewer\'s time zone, after-hours share, qualified counts', async () => {
+  const { leadTiming } = await import('../src/leads.ts');
+  const t = leadTiming([{ dow: 2, hour: 19, status: 'qualified' }, { dow: 2, hour: 18, status: 'new' }, { dow: 3, hour: 10, status: 'new' }, { dow: 6, hour: 10, status: 'not_fit' }, { dow: 9, hour: 1, status: 'new' }]);
+  assert.equal(t.total, 4);
+  assert.equal(t.afterHours, 75);
+  assert.deepEqual(t.grid[1][4], { leads: 2, qualified: 1 });
+  assert.deepEqual(t.busiest, { day: 1, block: 4, leads: 2 });
+  assert.deepEqual(t.days[1], { leads: 2, qualified: 1 });
+  const c8 = (await owner('POST', '/api/clients', { name: 'Timing Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at) SELECT agency_id, id, 'tm-1', 'Apply', 'A', 'qualified', '2026-12-08 02:30+00'::timestamptz
+    FROM clients WHERE id = '${c8}'; SELECT 'null'::json;`);
+  const ny = (await owner('GET', `/api/clients/${c8}/leads/timing?tz=America/New_York`)).data;
+  assert.equal(ny.zone, 'America/New_York');
+  assert.deepEqual(ny.grid[0][5], { leads: 1, qualified: 1 }, 'Monday 21:30 in New York');
+  const bad = (await owner('GET', `/api/clients/${c8}/leads/timing?tz=Nowhere/Land'`)).data;
+  assert.equal(bad.zone, 'UTC');
+  assert.deepEqual(bad.grid[1][0], { leads: 1, qualified: 1 }, 'Tuesday 02:30 UTC');
+});
