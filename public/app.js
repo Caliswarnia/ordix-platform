@@ -4456,6 +4456,8 @@
       '<form id="of" class="card-b" novalidate><div class="form-grid">' +
       '<div class="field"><label for="o-name">Full name</label><input id="o-name" autocomplete="off"></div>' +
       '<div class="field"><label for="o-email">Email</label><input id="o-email" type="email" autocomplete="off"></div>' +
+      '<div class="field"><label for="o-for">Owner of</label><select id="o-for"><option value="">The whole agency</option>' + clients.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + ' only</option>'; }).join('') + '</select>' +
+      '<span class="small muted">A client owner has full access to that client only: never other clients, billing, team or branding.</span></div>' +
       '<div class="field"><label for="o-pass">Password for their first sign-in</label><div class="row"><input id="o-pass" autocomplete="new-password" spellcheck="false" placeholder="At least 12 characters"><button class="btn btn-s" type="button" id="o-gen">Generate</button></div>' +
       '<span class="small muted">They can keep it or choose their own when they first sign in.</span></div>' +
       '</div><p class="err" id="o-err"></p><div><button class="btn btn-p" type="submit">Add owner</button></div><div id="o-msg"></div></form></div>';
@@ -4483,15 +4485,16 @@
       });
       $('of').addEventListener('submit', function (e) {
         e.preventDefault();
-        var name = $('o-name').value.trim(), email = $('o-email').value.trim(), typed = $('o-pass').value;
+        var name = $('o-name').value.trim(), email = $('o-email').value.trim(), typed = $('o-pass').value, forId = $('o-for').value;
+        var forName = forId ? $('o-for').selectedOptions[0].textContent.replace(/ only$/, '') : '';
         if (!typed && !confirm('No password entered. Generate one for them?')) return;
-        api('POST', '/api/team/owner', { fullName: name, email: email, password: typed }).then(function (r) {
+        api('POST', '/api/team/owner', { fullName: name, email: email, password: typed, clientId: forId }).then(function (r) {
           if (r.status !== 200) { $('o-err').textContent = r.data.error; return; }
-          var first = name.split(/\s+/)[0] || name, agency = S.agency.name, url = location.origin + '/';
+          var first = name.split(/\s+/)[0] || name, agency = forName || S.agency.name, url = location.origin + '/', product = forId ? S.agency.name : BRAND;   // client owners see the agency's white-label portal
           var msg = r.data.password
-            ? 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + BRAND + '.\n\nSign in: ' + url + '\nEmail: ' + email + '\nPassword: ' + r.data.password +
+            ? 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + product + '.\n\nSign in: ' + url + '\nEmail: ' + email + '\nPassword: ' + r.data.password +
               '\n\nWhen you first sign in you’ll set up an authenticator app, then you can keep this password or choose your own.'
-            : 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + BRAND + '.\n\nSign in with your usual ' + BRAND + ' login at ' + url + ' and choose ' + agency + ' as the workspace.';
+            : 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + product + '.\n\nSign in with your usual login at ' + url + ' and choose ' + agency + ' as the workspace.';
           loadTeam();
           setTimeout(function () {
             if (!$('o-msg')) return;

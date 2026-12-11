@@ -11,7 +11,7 @@
 //   POST /api/clients                     { name, domain, cms }                         team: edit
 //   GET  /api/team                        people and their access                       team: view
 //   POST /api/team                        { email, fullName, template, clientId? }      team: edit
-//   POST /api/team/owner                  { email, fullName, password? } add another owner; new people get that password (keep or change at first sign-in)   owners
+//   POST /api/team/owner                  { email, fullName, password?, clientId? } add another owner (clientId: a client owner, full access to that client only); new people get that password (keep or change at first sign-in)   owners
 //   POST /api/team/:id/access             { module, level }                             team: edit
 //   POST /api/team/:id/active             { active }                                    team: edit
 //   POST /api/agency/branding             { name, brandColor, portalDomain }            branding: edit
@@ -385,13 +385,19 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (!m.workspace.isOwner || m.workspace.clientId) throw new AuthError(403, 'Only an owner can add another owner');
       const b = await body(req);
       const email = str(b, 'email').toLowerCase(), fullName = str(b, 'fullName', 120), typed = typeof b.password === 'string' ? b.password : '';
+      const forClient = str(b, 'clientId');   // set: an owner of that one client (its team, full access there; owners proper are agency-wide)
+      if (forClient && !(UUID.test(forClient) && query<boolean>(o.db, `SELECT to_json(EXISTS (SELECT 1 FROM clients WHERE id = :'c'::uuid AND agency_id = (SELECT agency_id FROM memberships WHERE id = :'me'::uuid) AND archived_at IS NULL));`, { c: forClient, me: m.workspace.membershipId })))
+        throw new AuthError(400, 'Choose one of your clients');
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new AuthError(400, 'Enter a valid email');
       if (!fullName) throw new AuthError(400, 'Enter their name');
       if (typed) { const problem = passwordProblem(typed); if (problem) throw new AuthError(400, `Password: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`); }
       let membershipId: string;
       try {
-        membershipId = addMember(o.db, m.workspace.membershipId, m.email, { email, fullName, template: 'analyst', title: 'Owner' });
-        query(o.db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+        if (forClient) {
+          const access = Object.fromEntries(query<string[]>(o.db, `SELECT coalesce(json_agg(code), '[]') FROM modules WHERE NOT agency_only;`).map(c => [c, 'approve']));
+          membershipId = addMember(o.db, m.workspace.membershipId, m.email, { email, fullName, template: 'client_admin', clientId: forClient, title: 'Client owner', access });
+        } else membershipId = addMember(o.db, m.workspace.membershipId, m.email, { email, fullName, template: 'analyst', title: 'Owner' });
+        if (!forClient) query(o.db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
           UPDATE memberships SET is_owner = true WHERE id = :'id'::uuid AND agency_id = (SELECT agency_id FROM memberships WHERE id = :'me'::uuid); SELECT 'null'::json; COMMIT;`,
           { actor: m.email, id: membershipId, me: m.workspace.membershipId });
       } catch (e) { throw new AuthError(400, dbMessage(e, 'Check the details and try again')); }

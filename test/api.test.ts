@@ -188,3 +188,22 @@ test('owners add another owner with a password they set; the new owner may keep 
   assert.equal(k.status, 200, JSON.stringify(k.data)); assert.equal(k.data.password, null); assert.equal(k.data.existing, true);
   assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'memberships' AND actor = 'dana@brightline.example';`) >= 2);
 });
+
+test('an owner of one client: full access to that client only, nothing agency-wide', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Rx Client', domain: 'rx.example' })).data.id;
+  const other = (await owner('POST', '/api/clients', { name: 'Other Client', domain: 'other.example' })).data.id;
+  assert.equal((await owner('POST', '/api/team/owner', { fullName: 'Ana Cruz', email: 'ana@rx.example', clientId: 'not-a-client' })).status, 400);
+  const r = await owner('POST', '/api/team/owner', { fullName: 'Ana Cruz', email: 'ana@rx.example', password: 'Rx-owner-pass-2026', clientId: c });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const row = query<any>(cfg, `SELECT json_build_object('owner', is_owner, 'client', client_id, 'title', title, 'ads', access_level(id, 'ads'), 'team', access_level(id, 'team'), 'margins', access_level(id, 'margins')) FROM memberships WHERE id = '${r.data.membershipId}';`);
+  assert.deepEqual(row, { owner: false, client: c, title: 'Client owner', ads: 'approve', team: 'none', margins: 'none' });
+  const ana = client();
+  const s = await ana('POST', '/auth/sign-in', { email: 'ana@rx.example', password: 'Rx-owner-pass-2026' });
+  psql(cfg, `UPDATE person_sign_in SET last_totp_step = NULL WHERE person_id = '${personId('ana@rx.example')}';`);
+  assert.equal((await ana('POST', '/auth/verify', { challenge: s.data.challenge, code: totp(fromBase32(s.data.secret), Math.floor(Date.now() / 30000)) })).status, 200);
+  assert.equal((await ana('POST', '/auth/password/keep', {})).status, 200);
+  const list = (await ana('GET', '/api/clients')).data.map((x: any) => x.id);
+  assert.deepEqual(list, [c]);
+  assert.ok(!list.includes(other));
+  assert.equal((await ana('POST', '/api/team/owner', { fullName: 'Z', email: 'z@rx.example' })).status, 403);
+});
