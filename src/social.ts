@@ -660,11 +660,15 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const claimed = q<unknown[]>(`BEGIN; SELECT set_config('app.actor', 'system:notices', true) \\g /dev/null
       WITH a AS (UPDATE social_posts SET approval_notified_at = now() WHERE approval_notified_at IS NULL AND status = 'waiting_approval'
                  RETURNING id, client_id, 'approval' AS kind, message, scheduled_at, created_by, results, created_at),
+           r AS (UPDATE social_posts SET approval_reminded_for = approval_notified_at WHERE status = 'waiting_approval' AND approval_notified_at < now() - interval '4 hours'
+                   AND approval_reminded_for IS DISTINCT FROM approval_notified_at
+                   AND (scheduled_at < now() + interval '24 hours' OR approval_notified_at < now() - interval '48 hours') AND id NOT IN (SELECT id FROM a)
+                 RETURNING id, client_id, 'reminder' AS kind, message, scheduled_at, created_by, results, created_at),
            f AS (UPDATE social_posts SET failure_notified_at = now() WHERE failure_notified_at IS NULL AND status IN ('failed', 'partly_published')
                  RETURNING id, client_id, 'failure' AS kind, message, scheduled_at, created_by, results, created_at)
-      SELECT coalesce(json_agg(x), '[]') FROM (SELECT * FROM a UNION ALL SELECT * FROM f) x; COMMIT;`) ?? [];
+      SELECT coalesce(json_agg(x), '[]') FROM (SELECT * FROM a UNION ALL SELECT * FROM r UNION ALL SELECT * FROM f) x; COMMIT;`) ?? [];
     if (!claimed.length || !o.mailer?.enabled) return 0;
-    type Notice = { email: string; clientId: string; client: string; agency: string; replyTo: string | null; kind: 'approval' | 'failure'; posts: { message: string; at: string | null; results: Post['results'] }[] };
+    type Notice = { email: string; clientId: string; client: string; agency: string; replyTo: string | null; kind: 'approval' | 'reminder' | 'failure'; posts: { message: string; at: string | null; results: Post['results'] }[] };
     const due = q<Notice[]>(`
       SELECT coalesce(json_agg(x), '[]') FROM (
         SELECT pe.email, c.id AS "clientId", c.name AS client, a.name AS agency, a.email_sender AS "replyTo", n.kind,
@@ -673,7 +677,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         JOIN clients c ON c.id = n.client_id AND c.archived_at IS NULL JOIN agencies a ON a.id = c.agency_id AND a.status = 'active'
         JOIN memberships m ON m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id)
         JOIN people pe ON pe.id = m.person_id
-        WHERE (n.kind = 'approval' AND has_access(m.id, 'social', 'approve'))
+        WHERE (n.kind IN ('approval', 'reminder') AND has_access(m.id, 'social', 'approve'))
            OR (n.kind = 'failure' AND has_access(m.id, 'social', 'view') AND (pe.email = lower(n.created_by)
                OR (has_access(m.id, 'social', 'edit') AND NOT EXISTS (SELECT 1 FROM people p2 JOIN memberships m2 ON m2.person_id = p2.id AND m2.active AND m2.agency_id = c.agency_id
                      AND (m2.client_id IS NULL OR m2.client_id = c.id) WHERE p2.email = lower(n.created_by)))))
@@ -683,13 +687,19 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     let sent = 0;
     for (const d of due) {
       const link = `${o.publicUrl.replace(/\/$/, '')}/?client=${d.clientId}&tab=social`, n = d.posts.length, many = n === 1 ? '' : 's';
-      const subject = d.kind === 'approval' ? `${d.client}: ${n} post${many} waiting for your approval` : `${d.client}: ${n} scheduled post${many} didn’t fully publish`;
+      const subject = d.kind === 'approval' ? `${d.client}: ${n} post${many} waiting for your approval` : d.kind === 'reminder' ? `Reminder: ${d.client}: ${n} post${many} still waiting for your approval`
+        : `${d.client}: ${n} scheduled post${many} didn’t fully publish`;
+      const due = (at: string | null) => {
+        if (!at) return d.kind === 'reminder' ? ' (goes out once approved)' : '';
+        const h = Math.round((Date.parse(at) - Date.now()) / 3600_000);
+        return d.kind !== 'reminder' ? '' : h > 1 ? ` (goes out in ${h} hours)` : h >= 0 ? ' (goes out within the hour)' : ` (was due ${-h < 2 ? 'an hour' : `${-h} hours`} ago; it goes out once approved)`;
+      };
       const errs = (p: Notice['posts'][number]) => Object.entries(p.results ?? {}).filter(([, r]) => r?.error).map(([k, r]) => `${k}: ${r!.error}`);
-      const lines = d.posts.map(p => `• ${short(p.message)}` + (d.kind === 'failure' ? errs(p).map(e => `\n    ${e}`).join('') : ''));
-      const text = `${subject}\n\n${lines.join('\n')}\n\n${d.kind === 'approval' ? 'Approve or reject them' : 'Fix and send them again'} in ${d.agency}: ${link}`;
+      const lines = d.posts.map(p => `• ${short(p.message)}${due(p.at)}` + (d.kind === 'failure' ? errs(p).map(e => `\n    ${e}`).join('') : ''));
+      const text = `${subject}\n\n${lines.join('\n')}\n\n${d.kind !== 'failure' ? 'Approve or reject them' : 'Fix and send them again'} in ${d.agency}: ${link}`;
       const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(d.client)}</h2><p style="color:#555">${esc(subject.slice(d.client.length + 2))}</p><ul style="padding-left:18px">` +
-        d.posts.map(p => `<li>${esc(short(p.message))}` + (d.kind === 'failure' ? errs(p).map(e => `<br><span style="color:#b42318">${esc(e)}</span>`).join('') : '') + '</li>').join('') +
-        `</ul><p><a href="${esc(link)}">${d.kind === 'approval' ? 'Approve or reject them' : 'Fix and send them again'} in ${esc(d.agency)}</a></p></div>`;
+        d.posts.map(p => `<li>${esc(short(p.message) + due(p.at))}` + (d.kind === 'failure' ? errs(p).map(e => `<br><span style="color:#b42318">${esc(e)}</span>`).join('') : '') + '</li>').join('') +
+        `</ul><p><a href="${esc(link)}">${d.kind !== 'failure' ? 'Approve or reject them' : 'Fix and send them again'} in ${esc(d.agency)}</a></p></div>`;
       try { await o.mailer.send({ to: d.email, subject, text, html, fromName: d.agency, replyTo: d.replyTo }); sent++; }
       catch (e) { console.error('social notice', d.kind, (e as Error).message); }
     }

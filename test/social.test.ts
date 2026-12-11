@@ -878,3 +878,27 @@ test('saved replies: per client, Social edit adds and removes, another agency ca
   assert.equal(query<number>(cfg, `SELECT to_json(count(*)) FROM social_saved_replies WHERE removed_by = 'max@ordix.example';`), 1);
   assert.throws(() => psql(cfg, `DELETE FROM social_saved_replies;`));
 });
+
+test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {
+  const mail: Mail[] = [];
+  const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' }), meta, mediaDir, publicUrl: 'https://app.ordixit.com',
+    mailer: { enabled: true, async send(m) { mail.push(m); } } });
+  await social.notify(); mail.length = 0;
+  await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Open interviews Friday', scheduled_at: later() })).data;
+  assert.equal((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.waiting, true);
+  await owner('POST', '/api/agency/live-actions', { mode: 'immediate' });
+  await social.notify();
+  assert.equal(mail.length, 1); assert.match(mail[0].subject, /waiting for your approval/);
+  assert.equal(await social.notify(), 0, 'too soon, and not due within a day');
+  psql(cfg, `UPDATE social_posts SET approval_notified_at = now() - interval '5 hours', scheduled_at = now() + interval '3 hours 10 minutes' WHERE id = '${d.id}';`);
+  assert.equal(await social.notify(), 1);
+  assert.equal(mail[1].subject, 'Reminder: Echelon Staffing Solutions: 1 post still waiting for your approval');
+  assert.match(mail[1].text, /Open interviews Friday \(goes out in 3 hours\)/);
+  assert.equal(await social.notify(), 0, 'one reminder per round');
+  psql(cfg, `UPDATE social_posts SET status = 'draft' WHERE id = '${d.id}'; UPDATE social_posts SET status = 'waiting_approval' WHERE id = '${d.id}';
+    UPDATE social_posts SET approval_notified_at = now() - interval '49 hours', scheduled_at = now() - interval '3 hours' WHERE id = '${d.id}';`);
+  assert.equal(await social.notify(), 1, 'sent back for approval: a new round');
+  assert.match(mail.at(-1)!.text, /was due 3 hours ago; it goes out once approved/);
+});
