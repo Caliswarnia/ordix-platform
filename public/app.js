@@ -2647,7 +2647,7 @@
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
       html += igGrid(d.posts);
-      html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d, true) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
@@ -2889,9 +2889,13 @@
       });
     });
   }
-  function postList(title, list, d) {
+  function postList(title, list, d, bulk) {
     if (!list.length) return '';
-    return '<div class="card"><div class="card-h"><h3>' + esc(title) + '</h3></div><div class="tw"><table><thead><tr><th>Post</th><th>Where</th><th>When</th><th>Status</th><th></th></tr></thead><tbody>' +
+    bulk = bulk && (d.edit || d.approve) && list.length > 1;
+    return '<div class="card"><div class="card-h"><h3>' + esc(title) + '</h3>' + (bulk ? '<div class="row" id="pb-bar" role="group" aria-label="Selected posts"><span class="small muted" id="pb-n">Tick posts to act on several at once</span>' +
+        (d.approve ? '<button class="btn btn-s btn-p" data-pb="approve" hidden>Approve</button>' : '') + (d.edit ? '<button class="btn btn-s" data-pb="submit" hidden>Schedule / send for approval</button><button class="btn btn-s" data-pb="queue" hidden>Add to queue</button>' +
+        '<button class="btn btn-s" data-pb="labels" hidden>Add a label</button><button class="btn btn-s" data-pb="unschedule" hidden>Back to draft</button>' : '') + '</div>' : '') +
+      '</div><div class="tw"><table><thead><tr>' + (bulk ? '<th><input type="checkbox" id="pb-all" aria-label="Select all"></th>' : '') + '<th>Post</th><th>Where</th><th>When</th><th>Status</th><th></th></tr></thead><tbody>' +
       list.map(function (p) {
         var st = POST_STATUS[p.status] || [p.status, ''], acts = '';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
@@ -2910,7 +2914,7 @@
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : x.pending ? '<span class="small muted">' + esc(netName(n)) + ': processing</span>' : ''; }).join(' ');
         var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ') +
           (p.repeat_weeks ? ' <span class="pill">Repeats every ' + (p.repeat_weeks === 1 ? 'week' : p.repeat_weeks + ' weeks') + ', ' + p.repeat_left + ' more</span>' : '') + (p.repeat_of ? ' <span class="pill">Repeat</span>' : '') + (p.notes ? ' <span class="pill">' + p.notes + (p.notes === 1 ? ' note' : ' notes') + '</span>' : '');
-        return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
+        return '<tr>' + (bulk ? '<td><input type="checkbox" data-pick="' + p.id + '" aria-label="Select post: ' + esc((p.message || 'image post').slice(0, 40)) + '"></td>' : '') + '<td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
@@ -2986,6 +2990,37 @@
       else if (p) toast((POST_STATUS[p.status] || [p.status])[0] + ': ' + (p.message || 'image post').slice(0, 80));
     }); });
     $('posts').querySelectorAll('[data-lf]').forEach(function (b) { b.addEventListener('click', function () { labelFilter = b.dataset.lf; loadPosts(); }); });
+    // Bulk actions: each ticked post that the action fits, one after another; the rest are skipped and counted.
+    var BULK_FITS = { approve: ['waiting_approval'], submit: ['draft', 'failed', 'rejected'], queue: ['draft', 'failed', 'rejected'], unschedule: ['scheduled', 'waiting_approval'], labels: null };
+    var picked = function () { return [].slice.call($('posts').querySelectorAll('[data-pick]:checked')).map(function (c) { return d.posts.find(function (x) { return x.id === c.dataset.pick; }); }).filter(Boolean); };
+    var bulkBar = function () {
+      var sel = picked(); if (!$('pb-n')) return;
+      $('pb-n').textContent = sel.length ? sel.length + ' selected' : 'Tick posts to act on several at once';
+      $('posts').querySelectorAll('[data-pb]').forEach(function (b) {
+        var fits = BULK_FITS[b.dataset.pb], n = fits ? sel.filter(function (p) { return fits.indexOf(p.status) >= 0; }).length : sel.length;
+        b.hidden = !n; b.textContent = b.textContent.replace(/ \(\d+\)$/, '') + (n && n < sel.length ? ' (' + n + ')' : '');
+      });
+    };
+    $('posts').querySelectorAll('[data-pick]').forEach(function (c) { c.addEventListener('change', bulkBar); });
+    if ($('pb-all')) $('pb-all').addEventListener('change', function () { var on = this.checked; $('posts').querySelectorAll('[data-pick]').forEach(function (c) { c.checked = on; }); bulkBar(); });
+    $('posts').querySelectorAll('[data-pb]').forEach(function (b) { b.addEventListener('click', function () {
+      var act = b.dataset.pb, fits = BULK_FITS[act], sel = picked(), todo = fits ? sel.filter(function (p) { return fits.indexOf(p.status) >= 0; }) : sel;
+      if (!todo.length) return;
+      var label = '';
+      if (act === 'labels') { label = (prompt('Label to add to ' + todo.length + ' posts', '') || '').trim(); if (!label) return; }
+      if (act === 'approve' && !confirm('Approve ' + todo.length + ' post' + (todo.length === 1 ? '' : 's') + '? Scheduled ones go out at their times; any whose time has passed are published now.')) return;
+      $('posts').querySelectorAll('[data-pb]').forEach(function (x) { x.disabled = true; });
+      var ok = 0, failed = [], i = 0;
+      var next = function () {
+        if (i >= todo.length) {
+          toast((ok ? ok + ' done' : 'Nothing changed') + (failed.length ? '; ' + failed.length + ' didn’t work: ' + failed[0] : '') + (sel.length > todo.length ? '; ' + (sel.length - todo.length) + ' skipped (not in a state for that)' : ''));
+          return loadPosts();
+        }
+        var p = todo[i++], body = act === 'labels' ? { labels: (p.labels || []).filter(function (l) { return l.toLowerCase() !== label.toLowerCase(); }).concat([label]) } : {};
+        api('POST', '/api/posts/' + p.id + '/' + act, body).then(function (x) { if (x.status === 200) ok++; else failed.push((x.data && x.data.error) || 'error'); next(); });
+      };
+      next();
+    }); });
     if ($('ig-d')) $('ig-d').addEventListener('toggle', function () { igOpen = this.open; });
     $('posts').querySelectorAll('[data-pl]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.pl; }); if (!p) return;
