@@ -1680,7 +1680,7 @@
     api('GET', '/api/clients/' + clientId + '/leads/sources').then(function (r) {
       var box = $('ml-src'); if (!box || route.client !== clientId || r.status !== 200 || r.data.rows.length < 2) return;
       var rows = r.data.rows, wins = rows.some(function (x) { return x.won; });
-      var name = function (x) { return x.source === 'web' ? 'Website' + (x.platform ? ' (' + esc(x.platform) + ')' : ' (direct)') : x.platform === 'instagram' ? 'Instagram lead form' : 'Facebook lead form'; };
+      var name = function (x) { return x.source === 'import' ? 'Imported' + (x.platform ? ' (' + esc(x.platform) + ')' : '') : x.source === 'web' ? 'Website' + (x.platform ? ' (' + esc(x.platform) + ')' : ' (direct)') : x.platform === 'instagram' ? 'Instagram lead form' : 'Facebook lead form'; };
       var pct = function (a, b) { return b ? ' <span class="small muted">(' + Math.round(a / b * 100) + '%)</span>' : ''; };
       var best = rows.filter(function (x) { return x.leads >= 5; }).sort(function (a, b) { return b.qualified / b.leads - a.qualified / a.leads; })[0];
       box.innerHTML = '<h4>Where leads come from (last 90 days)</h4><div class="tw"><table><thead><tr><th>Source</th><th>Leads</th><th>Reached</th><th>Qualified</th>' + (wins ? '<th>Won</th>' : '') + '</tr></thead><tbody>' +
@@ -1937,7 +1937,7 @@
         (l.notes && l.notes.length > 1 ? '<details class="small"><summary>Earlier notes (' + (l.notes.length - 1) + ')</summary>' + l.notes.slice(1).map(function (n) {
           return '<div class="muted">' + esc(when(n.at)) + ' · ' + esc(who(n.by)) + ': ' + esc(n.body) + '</div>'; }).join('') + '</details>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') +
         (l.qualitySent && l.qualitySent.length ? '<div class="small muted">Sent to Meta: ' + esc(l.qualitySent.join(', ')) + '</div>' : '') + (l.qualityError ? '<div class="small err">Meta: ' + esc(l.qualityError) + '</div>' : '') + '</td>' +
-        '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.source === 'web' ? '<div class="muted">Website' + (l.platform ? ' (' + esc(l.platform) + ')' : '') + '</div>' : l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
+        '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.source === 'import' ? '' : l.source === 'web' ? '<div class="muted">Website' + (l.platform ? ' (' + esc(l.platform) + ')' : '') + '</div>' : l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + (l.duplicateOf ? ' <span class="pill" title="Same email or phone as ' + esc(l.duplicateOf.name || 'an earlier lead') + ', ' + esc(when(l.duplicateOf.submittedAt)) + '">Repeat of ' + esc((l.duplicateOf.name || 'earlier lead').split(' ')[0]) + '’s earlier form</span>' : '') + (l.status === 'new' && Date.parse(l.submittedAt) < Date.now() - 864e5 ? ' <span class="pill p-warn">Waiting</span>' : '') + (l.contactedAt ? '<div class="muted">Reached after ' + dur((Date.parse(l.contactedAt) - Date.parse(l.submittedAt)) / 60000) + '</div>' : '') + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
           return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') +
         (d.edit && d.team && d.team.length ? '<div><select class="inline small" data-mla="' + l.id + '" aria-label="Assign ' + esc(l.name || 'this lead') + '"><option value="">Unassigned</option>' +
@@ -1952,9 +1952,24 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-tpl"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
+    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-imp"></div><div id="ml-tpl"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
     if (total) { loadLeadTeam(clientId); loadLeadSources(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadTemplates(clientId);
+    if (d.edit && $('ml-imp')) {
+      $('ml-imp').innerHTML = '<details id="ml-imp-d"><summary><b>Import leads from a CSV</b> <span class="small muted">job boards, event sign-ups, another CRM</span></summary>' +
+        '<p class="small muted">Columns are matched by name: name (or first and last name), email, phone and a date such as applied or created; other columns are kept as answers. Importing the same file again skips leads already in. No emails or automatic replies go out for imported leads.</p>' +
+        '<form id="mli-f" class="row" novalidate><input id="mli-s" class="inline" maxlength="20" placeholder="Where from, e.g. Indeed" aria-label="Where these leads came from"><input id="mli-file" type="file" accept=".csv,.txt" aria-label="CSV file"><button class="btn btn-s btn-p">Import</button></form></details>';
+      $('mli-f').addEventListener('submit', function (e) {
+        e.preventDefault(); var f = $('mli-file').files[0];
+        if (!$('mli-s').value.trim()) return toast('Say where these leads came from');
+        if (!f) return toast('Choose a CSV file'); if (f.size > 1900000) return toast('That file is too large; keep it under 2 MB');
+        f.text().then(function (csv) { api('POST', '/api/clients/' + clientId + '/leads/import', { csv: csv, source: $('mli-s').value }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error || 'That didn’t work');
+          toast(x.data.added + (x.data.added === 1 ? ' lead' : ' leads') + ' imported' + (x.data.already ? '; ' + x.data.already + ' already in' : '') + (x.data.skipped ? '; ' + x.data.skipped + ' rows without a name, email or phone' : ''));
+          loadLeads(clientId);
+        }); });
+      });
+    }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     loadLeadRotation(clientId);

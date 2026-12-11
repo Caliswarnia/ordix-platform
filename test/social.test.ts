@@ -877,6 +877,29 @@ test('lead message templates: Ads edit adds and removes, Ads view lists, others 
   assert.equal((await buyer('POST', `/api/lead-templates/${id}/remove`, {})).data.items.length, 0);
 });
 
+test('lead CSV import: columns by name, others as answers, re-import skipped, rows without contact skipped, no emails', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Import Staffing' })).data.id;
+  const csv = '\uFEFFFirst Name,Last Name,Email Address,Phone,Date Applied,Job Title\r\nAna,Ruiz,ana@example.com,602-555-0101,2026-12-01,Forklift\r\n,,,,2026-12-02,Picker\r\n"Lee, Bo",,,(602) 555-0102,,"Night, weekend"\r\n';
+  assert.equal((await other('POST', `/api/clients/${c}/leads/import`, { csv, source: 'Indeed' })).status, 403);
+  assert.equal((await owner('POST', `/api/clients/${c}/leads/import`, { csv, source: '' })).status, 400);
+  mailOn = true; const n = sent.length;
+  try {
+    const r = await buyer('POST', `/api/clients/${c}/leads/import`, { csv, source: 'Indeed' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data, { added: 2, already: 0, skipped: 1 });
+    assert.equal(sent.length, n, 'nobody emailed');
+  } finally { mailOn = false; }
+  assert.deepEqual((await buyer('POST', `/api/clients/${c}/leads/import`, { csv, source: 'Indeed' })).data, { added: 0, already: 2, skipped: 1 });
+  const leads = (await owner('GET', `/api/clients/${c}/leads`)).data.leads;
+  const ana = leads.find((l: any) => l.name === 'Ana Ruiz'), bo = leads.find((l: any) => l.name === 'Lee, Bo');
+  assert.deepEqual([ana.email, ana.phone, ana.source, ana.platform, new Date(ana.submittedAt).toISOString().slice(0, 13)], ['ana@example.com', '602-555-0101', 'import', 'Indeed', '2026-12-01T12']);
+  assert.deepEqual(ana.answers, [{ name: 'job_title', value: 'Forklift' }]);
+  assert.equal(ana.formName, 'Indeed (imported)');
+  assert.deepEqual(bo.answers, [{ name: 'job_title', value: 'Night, weekend' }]);
+  const src = (await owner('GET', `/api/clients/${c}/leads/sources`)).data.rows;
+  assert.deepEqual(src.map((x: any) => [x.source, x.platform, x.leads]), [['import', 'indeed', 2]]);
+});
+
 test('lead note history: each new note kept with who and when, repeats not doubled, erased with the lead', async () => {
   const c = (await owner('POST', '/api/clients', { name: 'Notes Staffing' })).data.id;
   query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'nh1', 'Apply', 'Nora', now() FROM clients WHERE id = '${c}'; SELECT 'null'::json;`);

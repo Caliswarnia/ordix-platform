@@ -9,6 +9,7 @@
 //   GET  /api/clients/:id/leads/csv          CSV download (server.ts)                         ads: view
 //   POST /api/leads/:id {status?, note?, assignedTo?, followUpOn?}   mark, note, assign a lead ('' unassigns; emails the assignee) or set a follow-up date (YYYY-MM-DD, '' clears; 096)   ads: edit
 //   POST /api/clients/:id/leads/bulk {ids, status?, assignedTo?}   the same change on up to 200 leads; one email per assignee   ads: edit
+//   POST /api/clients/:id/leads/import {csv, source}   leads from a CSV (up to 2,000 rows; 099); re-importing skips ones already in   ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
@@ -32,6 +33,7 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta, type MetaLead } from './meta.ts';
 import type { Mailer } from './mail.ts';
+import { parseCsv } from './social.ts';
 
 type Member = SignedIn & { workspace: Workspace };
 type Nudged = { id: string; name: string; formName: string; at: string; assignedTo?: string | null; followUpOn?: string };
@@ -729,12 +731,47 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { rows: rows.map(r => ({ ...r, name: r.email ? names.get(r.email) ?? r.email : null })), assigned: rows.some(r => r.email) };
   }
 
+  /** Leads from a CSV exported elsewhere (a job board, an event sheet, another CRM). Columns are matched by name (name or
+   *  first/last name, email, phone, a date); the rest become answers. The same person and date imported again is skipped.
+   *  Nobody is emailed and no automatic reply goes out (they're usually older), but ones left New join the daily reminder. */
+  function importCsv(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const csv = typeof b.csv === 'string' ? b.csv : '', source = String(b.source ?? '').trim().slice(0, 20);
+    if (!source) throw new AuthError(400, 'Say where these leads came from (for example Indeed)');
+    if (!csv.trim() || csv.length > 2_000_000) throw new AuthError(400, 'Choose a CSV file under 2 MB');
+    const rows = parseCsv(csv.replace(/^\uFEFF/, ''));
+    if (rows.length < 2) throw new AuthError(400, 'The file needs a header row and at least one lead');
+    if (rows.length > 2001) throw new AuthError(400, 'Up to 2,000 leads at a time');
+    const head = rows[0].map(h => h.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60));
+    const pick = (r: string[], ...keys: string[]) => { for (const k of keys) { const i = head.indexOf(k); if (i >= 0 && r[i]?.trim()) return r[i].trim(); } return ''; };
+    const dateKeys = ['date', 'submitted', 'submitted_at', 'applied', 'applied_on', 'applied_date', 'date_applied', 'created', 'created_at', 'created_time', 'signed_up'];
+    const used = new Set(['name', 'full_name', 'first_name', 'last_name', 'email', 'email_address', 'phone', 'phone_number', 'mobile', 'cell', ...dateKeys]);
+    const out: Record<string, unknown>[] = []; let skipped = 0;
+    for (const r of rows.slice(1)) {
+      const name = (pick(r, 'name', 'full_name') || [pick(r, 'first_name'), pick(r, 'last_name')].filter(Boolean).join(' ')).slice(0, 300);
+      const email = pick(r, 'email', 'email_address').slice(0, 300), phone = pick(r, 'phone', 'phone_number', 'mobile', 'cell').slice(0, 100);
+      if (!name && !email && !phone) { skipped++; continue; }
+      const raw = pick(r, ...dateKeys); let t = raw ? Date.parse(raw) : NaN;
+      if (Number.isFinite(t) && !raw.includes(':')) { const x = new Date(t), iso = /^\d{4}-\d{2}-\d{2}$/.test(raw);   // a date alone: noon UTC, so it shows on that day
+        t = Date.UTC(iso ? x.getUTCFullYear() : x.getFullYear(), iso ? x.getUTCMonth() : x.getMonth(), iso ? x.getUTCDate() : x.getDate(), 12); }
+      const at = Number.isFinite(t) && t <= now().getTime() && t > now().getTime() - 5 * 365 * 86400_000 ? new Date(t).toISOString() : now().toISOString();
+      const answers = head.map((h, i) => ({ name: h, value: (r[i] ?? '').trim().slice(0, 2000) })).filter(a => a.name && a.value && !used.has(a.name)).slice(0, 30);
+      const ext = 'imp-' + createHash('sha256').update([clientId, name.toLowerCase(), email.toLowerCase(), phone.replace(/\D/g, ''), raw].join('|')).digest('hex').slice(0, 40);
+      out.push({ ext, name, email, phone, at, answers });
+    }
+    const added = out.length ? q<number>(`WITH ins AS (INSERT INTO ad_leads (agency_id, client_id, source, ext_id, form_name, platform, name, email, phone, answers, submitted_at)
+        SELECT c.agency_id, c.id, 'import', l.ext, left(:'src' || ' (imported)', 300), :'src', l.name, l.email, l.phone, l.answers, l.at
+        FROM clients c, jsonb_to_recordset(:'rows'::jsonb) AS l(ext text, name text, email text, phone text, answers jsonb, at timestamptz) WHERE c.id = :'c'::uuid
+        ON CONFLICT (source, ext_id) DO NOTHING RETURNING 1) SELECT to_json(count(*)) FROM ins;`, { c: clientId, src: source, rows: JSON.stringify(out) }) : 0;
+    return { added, already: out.length - added, skipped };
+  }
+
   /** Leads of the last 90 days by where they came from: Meta lead forms split into Facebook and Instagram, website
    *  form leads split by utm_source ('' when none). How many, reached (contacted or later), qualified (incl. won), won. */
   function sourceStats(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const rows = as<{ source: string; platform: string; leads: number; reached: number; qualified: number; won: number }[]>(m, `SELECT coalesce(json_agg(x ORDER BY x.leads DESC, x.source, x.platform), '[]') FROM (
-        SELECT source, CASE WHEN source = 'web' THEN lower(platform) WHEN platform = 'ig' THEN 'instagram' ELSE 'facebook' END AS platform, count(*) AS leads,
+        SELECT source, CASE WHEN source IN ('web', 'import') THEN lower(platform) WHEN platform = 'ig' THEN 'instagram' ELSE 'facebook' END AS platform, count(*) AS leads,
           count(*) FILTER (WHERE status IN ('contacted', 'qualified', 'won') OR contacted_at IS NOT NULL) AS reached,
           count(*) FILTER (WHERE status IN ('qualified', 'won')) AS qualified, count(*) FILTER (WHERE status = 'won') AS won
         FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '90 days' GROUP BY 1, 2) x;`, { c: clientId });
@@ -754,6 +791,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, bulk, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, bulk, importCsv, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;
