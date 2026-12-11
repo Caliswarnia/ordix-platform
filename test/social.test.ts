@@ -690,7 +690,7 @@ test('lead quality: contacted and qualified steps go to the client’s Meta data
   const list = (await owner('POST', `/api/clients/${echelon}/leads/sync`, {})).data.leads;
   const fay = list.find((l: any) => l.name === 'Fay Gomez'), textId = list.find((l: any) => l.name === 'Cara Diaz');
   const sentTo = () => posts.filter(x => x.path === '555000111/events');
-  assert.deepEqual((await buyer('POST', `/api/leads/${fay.id}`, { status: 'contacted' })).data, { ok: true, quality: 'sent' });
+  assert.deepEqual({ ...(await buyer('POST', `/api/leads/${fay.id}`, { status: 'contacted' })).data, followUpSet: undefined }, { ok: true, quality: 'sent', followUpSet: undefined });
   const ev = sentTo().at(-1)!.body.get('data')!;
   assert.match(ev, /"event_name":"contacted"/); assert.match(ev, /"lead_id":1234567890123456789\}/, 'the id is not rounded');
   assert.match(ev, /"action_source":"system_generated"/); assert.match(ev, /"event_source":"crm","lead_event_source":"Ordix"/);
@@ -841,6 +841,14 @@ test('lead follow-ups: a date on a lead, listed in the daily reminder when due o
   assert.doesNotMatch(mine[0].text, /Won Wes|Later Lee|still marked New/);
   assert.equal((await owner('POST', `/api/leads/${ids['Today Tia']}`, { followUpOn: '' })).status, 200);
   assert.equal((await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'Today Tia').followUpOn, null, 'cleared');
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, x.e, 'Apply', x.n, now() FROM clients, (VALUES ('fu5', 'New Nia'), ('fu6', 'New Ned')) x(e, n) WHERE id = '${c}'; SELECT 'null'::json;`);
+  const ids2 = (await owner('GET', `/api/clients/${c}/leads`)).data.leads.reduce((a: any, l: any) => ({ ...a, [l.name]: l.id }), {});
+  const utc = (n: number) => { const t = new Date(); return new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + n)).toISOString().slice(0, 10); };
+  assert.deepEqual((await owner('POST', `/api/leads/${ids2['New Nia']}`, { status: 'contacted' })).data, { ok: true, quality: null, followUpSet: utc(2) }, 'contacted: a follow-up in 2 days');
+  assert.equal((await owner('POST', `/api/leads/${ids2['New Nia']}`, { status: 'qualified' })).data.followUpSet, undefined, 'a date already set is kept');
+  assert.equal((await owner('POST', `/api/leads/${ids2['New Ned']}`, { status: 'qualified', followUpOn: '' })).data.followUpSet, undefined, 'an explicit date (or none) wins');
+  assert.equal((await owner('POST', `/api/leads/${ids2['Today Tia']}`, { status: 'qualified' })).data.followUpSet, utc(7), 'qualified: 7 days');
+  assert.equal((await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'New Nia').followUpOn, utc(2));
 });
 
 test('bulk lead updates: one status and assignee for several leads, one email to the assignee, other clients\' leads refused', async () => {

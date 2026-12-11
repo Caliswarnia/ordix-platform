@@ -600,6 +600,15 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
         if (t < today - 86400_000 || t > today + 366 * 86400_000) throw new AuthError(400, 'Choose a follow-up date from today to a year ahead');
       }
     }
+    // Moving a lead to Contacted (or Qualified) with no follow-up date sets one: 2 days (7 for Qualified) from today, UTC.
+    let autoFollow: string | null = null;
+    if (follow === null && (status === 'contacted' || status === 'qualified')) {
+      const cur = as<{ status: string; follow: string | null }>(m, `SELECT json_build_object('status', status, 'follow', follow_up_on) FROM ad_leads WHERE id = :'l'::uuid;`, { l: id });
+      if (cur.status !== status && !cur.follow) {
+        const t = now(); autoFollow = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + (status === 'contacted' ? 2 : 7))).toISOString().slice(0, 10);
+        follow = autoFollow;
+      }
+    }
     const before = assign === null ? null : as<string | null>(m, `SELECT to_json(assigned_to) FROM ad_leads WHERE id = :'l'::uuid;`, { l: id });
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
       INSERT INTO ad_lead_notes (lead_id, agency_id, client_id, body, written_by) SELECT id, agency_id, client_id, :'n', :'actor' FROM ad_leads
@@ -613,7 +622,8 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const told = !!assign && assign !== before && assign !== m.email.toLowerCase();
     if (told && !quiet) await tellAssigned(l.clientId, id, assign, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
     const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
-    return quiet ? { ok: true, quality, told } : { ok: true, quality };
+    const auto = autoFollow ? { followUpSet: autoFollow } : {};
+    return quiet ? { ok: true, quality, told, ...auto } : { ok: true, quality, ...auto };
   }
 
   /** The same status and/or assignee on several of a client's leads (up to 200); newly assigned ones go to the

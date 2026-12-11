@@ -2062,7 +2062,7 @@
     });
     box.querySelectorAll('[data-mls]').forEach(function (sel) {
       sel.addEventListener('change', function () {
-        api('POST', '/api/leads/' + sel.dataset.mls, { status: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); if (x.data.quality === 'sent') toast('Marked and sent to Meta'); else if (x.data.quality === 'failed') toast('Marked, but sending to Meta didn’t work'); loadLeads(clientId); });
+        api('POST', '/api/leads/' + sel.dataset.mls, { status: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); var fu = x.data.followUpSet ? ' Follow-up set for ' + new Date(x.data.followUpSet + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + '; change it in the row.' : ''; if (x.data.quality === 'sent') toast('Marked and sent to Meta.' + fu); else if (x.data.quality === 'failed') toast('Marked, but sending to Meta didn’t work.' + fu); else if (fu) toast(fu.trim()); loadLeads(clientId); });
       });
     });
     box.querySelectorAll('[data-mln]').forEach(function (b) {
