@@ -21,6 +21,9 @@ const change = (cur: number | null | undefined, prev: number | null | undefined,
 };
 const PAID_CHANNELS = [{ key: 'google', name: 'Google Ads' }, { key: 'microsoft', name: 'Microsoft Advertising' }, { key: 'tiktok', name: 'TikTok' }, { key: 'linkedin', name: 'LinkedIn' }, { key: 'pinterest', name: 'Pinterest' }] as const;
 const day = (d: Date) => d.toISOString().slice(0, 10);
+/** 95 → "1 h 35 min", 3000 → "2 days 2 h". */
+export const duration = (m: number) => { const min = Math.round(m); return min < 60 ? `${Math.max(0, Math.round(min))} min` : min < 1440 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${Math.round(min % 60)} min` : ''}`
+  : `${Math.floor(min / 1440)} day${Math.floor(min / 1440) === 1 ? '' : 's'}${Math.floor((min % 1440) / 60) ? ` ${Math.floor((min % 1440) / 60)} h` : ''}`; };
 const longDate = (s: string) => new Date(`${s}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
 /** The period a report covers: the previous calendar month, or the 7 or 30 days ending yesterday. */
@@ -177,6 +180,8 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         'status', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL
           AND submitted_at::date BETWEEN :'s'::date AND :'e'::date GROUP BY status) x),
         'replied', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND replied_at IS NOT NULL AND submitted_at::date BETWEEN :'s'::date AND :'e'::date),
+        'medianMinutes', (SELECT round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY contacted_at - submitted_at)) / 60) FROM ad_leads
+          WHERE client_id = :'c'::uuid AND contacted_at IS NOT NULL AND submitted_at::date BETWEEN :'s'::date AND :'e'::date),
         'forms', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (SELECT coalesce(nullif(form_name, ''), 'Lead form') AS name, nullif(campaign, '') AS campaign, count(*) n,
           count(*) FILTER (WHERE status = 'qualified') AS qualified FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date
           GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15) x));`, v);
@@ -289,6 +294,7 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         const st = x.status ?? {};
         doc.kpis([{ label: 'Leads', value: fmt(x.total), sub: change(x.total, x.prev) }, { label: 'Contacted', value: fmt((st.contacted ?? 0) + (st.qualified ?? 0)) },
           { label: 'Qualified', value: fmt(st.qualified ?? 0) }, { label: 'Got the automatic reply', value: fmt(x.replied) }]);
+        if (x.medianMinutes != null) doc.para(`Median time from a lead coming in to the team reaching them: ${duration(Number(x.medianMinutes))}.`, { size: 10 });
         doc.para('Contacted counts leads the team reached, including those later qualified. The change is against the period before.', { size: 9, color: '#666666' });
         doc.table(['Form', 'Campaign', 'Leads', 'Qualified'], (x.forms ?? []).map((f: any) => [f.name, f.campaign ?? '—', fmt(f.n), fmt(f.qualified)]), [CW * 0.38, CW * 0.38, CW * 0.12, CW * 0.12]);
       } else if (s === 'social') {

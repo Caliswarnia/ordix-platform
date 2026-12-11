@@ -713,3 +713,24 @@ test('lead quality by campaign: leads from the last 28 days grouped by campaign,
   const row = r.data.rows.find((x: any) => x.campaign === 'Forklift hiring');
   assert.ok(row && row.leads >= 1 && row.spend === null && row.costPerLead === null, JSON.stringify(r.data.rows));
 });
+
+test('speed to lead: first contact time is kept once; median over 30 days and new leads waiting over a day', async () => {
+  const c2 = (await owner('POST', '/api/clients', { name: 'Speedy Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, name, submitted_at) SELECT agency_id, id, 'sp-' || g, 'Lead ' || g, now() - (g || ' hours')::interval FROM clients, unnest(ARRAY[2, 4, 50]) g WHERE id = '${c2}';
+    SELECT 'null'::json;`);
+  const leads = (await owner('GET', `/api/clients/${c2}/leads`)).data.leads;
+  const byName = (n: string) => leads.find((l: any) => l.name === n);
+  assert.equal((await owner('POST', `/api/leads/${byName('Lead 2').id}`, { status: 'contacted' })).status, 200);
+  assert.equal((await owner('POST', `/api/leads/${byName('Lead 4').id}`, { status: 'qualified' })).status, 200);
+  const first = (await owner('GET', `/api/clients/${c2}/leads`)).data;
+  const at = first.leads.find((l: any) => l.name === 'Lead 2').contactedAt;
+  assert.ok(at);
+  assert.equal(first.speed.reached, 2);
+  assert.ok(Math.abs(first.speed.medianMinutes - 180) <= 2, `median of 2 h and 4 h: ${first.speed.medianMinutes}`);
+  assert.equal(first.speed.waiting, 1, 'Lead 50 has waited over a day');
+  await owner('POST', `/api/leads/${byName('Lead 2').id}`, { status: 'new' });
+  await owner('POST', `/api/leads/${byName('Lead 2').id}`, { status: 'contacted' });
+  assert.equal((await owner('GET', `/api/clients/${c2}/leads`)).data.leads.find((l: any) => l.name === 'Lead 2').contactedAt, at, 'the first contact time stays');
+  const { duration } = await import('../src/reports.ts');
+  assert.deepEqual([duration(12), duration(95), duration(120), duration(3000)], ['12 min', '1 h 35 min', '2 h', '2 days 2 h']);
+});

@@ -176,6 +176,7 @@ test('the leads section counts lead form leads by form and follow-up step; the s
   assert.match(pdf, /Leads from lead forms/);
   assert.match(pdf, /Forklift applicants/); assert.match(pdf, /Forklift hiring/);
   assert.match(pdf, /Got the automatic reply/);
+  assert.match(pdf, /Median time from a lead coming in to the team reaching them: \d+ days?/);
   assert.doesNotMatch(pdf, /Secret Person|secret\d@example/, 'no names or contact details');
   assert.match(pdf, /Link-in-bio page: 7 clicks in this period/);
   const sched = await owner('POST', `/api/clients/${echelon}/reports/schedules`, { name: 'Leads monthly', sections: ['leads'], frequency: 'monthly', recipients: ['client@echelon.example'], note: '', active: true });

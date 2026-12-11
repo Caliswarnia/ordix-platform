@@ -86,8 +86,12 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
       'counts', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) AS n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL GROUP BY status) x),
+      'speed', (SELECT json_build_object('medianMinutes', round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY contacted_at - submitted_at)) / 60),
+          'reached', count(*) FILTER (WHERE contacted_at IS NOT NULL),
+          'waiting', (SELECT count(*) FROM ad_leads w WHERE w.client_id = :'c'::uuid AND w.status = 'new' AND w.erased_at IS NULL AND w.submitted_at < now() - interval '1 day' AND w.submitted_at > now() - interval '30 days'))
+        FROM ad_leads WHERE client_id = :'c'::uuid AND contacted_at IS NOT NULL AND submitted_at > now() - interval '30 days'),
       'pages', (SELECT coalesce(json_agg(json_build_object('pageId', p.external_id, 'label', p.label, 'checkedAt', s.checked_at, 'forms', s.forms, 'error', s.error) ORDER BY p.label), '[]')
         FROM (SELECT DISTINCT ON (pr.external_id) pr.external_id, pr.label FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
               WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND c.status = 'connected') p
