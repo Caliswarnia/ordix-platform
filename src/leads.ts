@@ -45,6 +45,33 @@ export function leadContact(answers: { name: string; value: string }[]) {
   return { name: name.slice(0, 300), email: email.slice(0, 300), phone: phone.slice(0, 100) };
 }
 
+const CONTACT_FIELDS = new Set(['full_name', 'name', 'first_name', 'last_name', 'email', 'work_email', 'phone_number', 'phone', 'work_phone_number', 'street_address', 'post_code', 'zip_code', 'date_of_birth']);
+export interface AnswerRow { value: string; leads: number; qualified: number; notFit: number; qualifiedShare: number }
+/** Multiple-choice style answers per form question: how many leads gave each answer and how many of them were qualified.
+ *  Contact fields are left out, and so are questions with free text (more than 8 different answers) or under 3 answers. */
+export function answerSummary(leads: { form: string; status: string; answers: { name: string; value: string }[] }[]) {
+  const forms = new Map<string, Map<string, Map<string, AnswerRow>>>();
+  for (const l of leads) {
+    const qs = forms.get(l.form) ?? new Map(); forms.set(l.form, qs);
+    for (const a of l.answers ?? []) {
+      const key = String(a.name ?? '').trim(), v = String(a.value ?? '').trim().replace(/\s+/g, ' ');
+      if (!key || !v || CONTACT_FIELDS.has(key.toLowerCase())) continue;
+      const vals = qs.get(key) ?? new Map(); qs.set(key, vals);
+      const r = vals.get(v.toLowerCase()) ?? { value: v.slice(0, 120), leads: 0, qualified: 0, notFit: 0, qualifiedShare: 0 }; vals.set(v.toLowerCase(), r);
+      r.leads++; if (l.status === 'qualified') r.qualified++; if (l.status === 'not_fit') r.notFit++;
+    }
+  }
+  const label = (k: string) => { const t = k.replace(/[_?]+/g, ' ').replace(/\s+/g, ' ').trim(); return (t.charAt(0).toUpperCase() + t.slice(1)) + (k.includes('?') ? '?' : ''); };
+  const out: { form: string; question: string; answers: AnswerRow[] }[] = [];
+  for (const [form, qs] of forms) for (const [q, vals] of qs) {
+    const rows = [...vals.values()], total = rows.reduce((n, r) => n + r.leads, 0);
+    if (rows.length > 8 || total < 3) continue;
+    for (const r of rows) r.qualifiedShare = Math.round(r.qualified / r.leads * 100);
+    out.push({ form, question: label(q), answers: rows.sort((x, y) => y.leads - x.leads) });
+  }
+  return out;
+}
+
 export interface CampaignRow { campaign: string; spend: number | null; metaLeads: number | null; leads: number; reached: number; qualified: number; notFit: number;
   costPerLead: number | null; costPerQualified: number | null; qualifiedShare: number | null }
 /** Meta's spend per campaign (last 28 days) joined by campaign name with the leads tracked here over the same days.
@@ -280,6 +307,14 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return error ? 'failed' : 'sent';
   }
 
+  /** Answers to the lead forms' own questions over 90 days, with the qualified share per answer. */
+  function answers(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const leads = as<{ form: string; status: string; answers: { name: string; value: string }[] }[]>(m, `SELECT coalesce(json_agg(json_build_object('form', form_name, 'status', status, 'answers', answers)), '[]')
+      FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '90 days';`, { c: clientId });
+    return { questions: answerSummary(leads) };
+  }
+
   /** Cost per lead and per qualified lead for each Meta campaign over Meta's last 28 days. */
   async function byCampaign(m: Member, clientId: string) {
     may(m, clientId, 'view');
@@ -331,6 +366,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers };
 }
 export type Leads = ReturnType<typeof createLeads>;

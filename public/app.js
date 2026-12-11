@@ -1607,6 +1607,26 @@
     });
   }
   // Cost per lead and per qualified lead by Meta campaign: which campaigns bring leads that turn into real candidates.
+  // Answers to the forms' own questions, with the share of each answer's leads that were qualified.
+  var ansOpen = false;
+  function loadLeadAnswers(clientId) {
+    api('GET', '/api/clients/' + clientId + '/leads/answers').then(function (r) {
+      var box = $('ml-ans'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.questions.length) return;
+      var qs = r.data.questions, forms = qs.map(function (q) { return q.form; }).filter(function (f, i, a) { return a.indexOf(f) === i; });
+      box.innerHTML = '<details id="ml-ans-d"' + (ansOpen ? ' open' : '') + '><summary><b>Answers to the form questions</b> <span class="small muted">last 90 days</span></summary>' +
+        '<p class="small muted">How leads answered each multiple-choice question, and how many of them were marked Qualified. An answer with a much higher qualified share is worth asking about up front, or targeting.</p>' +
+        qs.map(function (q) {
+          var shares = q.answers.map(function (a) { return a.qualifiedShare; }), best = Math.max.apply(null, shares);
+          if (shares.filter(function (x) { return x === best; }).length > 1) best = 0;
+          return '<h4>' + esc(q.question) + (forms.length > 1 ? ' <span class="small muted">' + esc(q.form) + '</span>' : '') + '</h4><div class="tw"><table><thead><tr><th>Answer</th><th>Leads</th><th>Qualified</th><th>Not a fit</th></tr></thead><tbody>' +
+            q.answers.map(function (a) {
+              return '<tr><td>' + esc(a.value) + '</td><td>' + num(a.leads) + '</td><td>' + num(a.qualified) + ' <span class="small muted">(' + a.qualifiedShare + '%)</span>' +
+                (best > 0 && a.qualifiedShare === best && q.answers.length > 1 ? ' <span class="pill p-good">Best</span>' : '') + '</td><td>' + num(a.notFit) + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+        }).join('') + '</details>';
+      $('ml-ans-d').addEventListener('toggle', function () { ansOpen = this.open; });
+    });
+  }
   function loadLeadCampaigns(clientId) {
     api('GET', '/api/clients/' + clientId + '/leads/campaigns').then(function (r) {
       var box = $('ml-camp'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.rows.length) return;
@@ -1702,8 +1722,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">No leads with this status.</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
-    if (total) loadLeadCampaigns(clientId);
+    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
+    if (total) { loadLeadCampaigns(clientId); loadLeadAnswers(clientId); }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {

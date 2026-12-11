@@ -764,3 +764,15 @@ test('the week across clients: next post, next 7 days, waiting, failed, leads wa
   assert.equal(o.status, 200);
   assert.ok(!o.data.some((x: any) => x.id === c4 || x.id === echelon));
 });
+
+test('lead form answers: summary per question over 90 days; ads view needed', async () => {
+  assert.equal((await other('GET', `/api/clients/${echelon}/leads/answers`)).status, 403);
+  const c5 = (await owner('POST', '/api/clients', { name: 'Answers Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at, status, answers) SELECT agency_id, id, 'an-' || g, 'Apply', 'L' || g, now(),
+      CASE WHEN g <= 2 THEN 'qualified' ELSE 'new' END, jsonb_build_array(jsonb_build_object('name', 'forklift_certified', 'value', CASE WHEN g <= 3 THEN 'Yes' ELSE 'No' END))
+    FROM clients, generate_series(1, 5) g WHERE id = '${c5}'; SELECT 'null'::json;`);
+  const r = await owner('GET', `/api/clients/${c5}/leads/answers`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.questions.map((q: any) => [q.form, q.question, q.answers.map((a: any) => [a.value, a.leads, a.qualifiedShare])]),
+    [['Apply', 'Forklift certified', [['Yes', 3, 67], ['No', 2, 0]]]]);
+});
