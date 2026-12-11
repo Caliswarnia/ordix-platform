@@ -563,6 +563,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'POST' && parts[3] === 'lead-web-form' && parts.length === 4) return o.leads.saveWebForm(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'lead-rotation' && parts.length === 4) return o.leads.getRotation(m, clientId);
       if (method === 'POST' && parts[3] === 'lead-rotation' && parts.length === 4) return o.leads.saveRotation(m, clientId, await body(req));
+      if (method === 'GET' && parts[3] === 'lead-goal' && parts.length === 4) return o.leads.getGoal(m, clientId);
+      if (method === 'POST' && parts[3] === 'lead-goal' && parts.length === 4) return o.leads.saveGoal(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'lead-quality' && parts.length === 4) return o.leads.getQuality(m, clientId);
       if (method === 'POST' && parts[3] === 'lead-quality' && parts.length === 4) return o.leads.saveQuality(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'lead-reply' && parts.length === 4) return await o.leads.saveReply(m, clientId, await body(req));

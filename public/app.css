@@ -365,3 +365,6 @@ details.cluster table { margin-top: 8px; }
 .mlm-ideas { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; }
 .mlm-ideas .sc-idea { text-align: left; white-space: pre-wrap; max-width: 100%; }
 .pcopy-panel { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; flex-basis: 100%; }
+.lead-goal { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.lg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.lg-row meter { width: 140px; }

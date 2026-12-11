@@ -714,6 +714,34 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
       sent30: as<number>(m, `SELECT to_json(count(*)) FROM ad_leads WHERE client_id = :'c'::uuid AND cardinality(quality_sent) > 0 AND updated_at > now() - interval '30 days';`, { c: clientId }) };
   }
 
+  /** This month's leads and qualified leads (Qualified or Won) against the client's monthly goal, with a straight-line
+   *  projection to the month's end. Months are UTC calendar months, by when the lead came in. */
+  function getGoal(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const now = o.now ? o.now() : new Date();
+    const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1), end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+    const d = as<{ goal: { leads: number | null; qualified: number | null; updatedBy: string; updatedAt: string } | null; leads: number; qualified: number }>(m, `SELECT json_build_object(
+      'goal', (SELECT json_build_object('leads', monthly_leads, 'qualified', monthly_qualified, 'updatedBy', updated_by, 'updatedAt', updated_at) FROM ad_lead_goals WHERE client_id = :'c'::uuid),
+      'leads', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at >= :'s'::timestamptz AND submitted_at < :'e'::timestamptz),
+      'qualified', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND status IN ('qualified', 'won') AND submitted_at >= :'s'::timestamptz AND submitted_at < :'e'::timestamptz));`,
+      { c: clientId, s: new Date(start).toISOString(), e: new Date(end).toISOString() });
+    const share = Math.min(1, Math.max(0.01, (now.getTime() - start) / (end - start)));
+    const proj = (n: number) => Math.round(n / share);
+    return { ...d, month: new Date(start).toISOString().slice(0, 7), days: Math.round((end - start) / 864e5), dayOf: now.getUTCDate(), share: Math.round(share * 1000) / 1000,
+      projectedLeads: proj(d.leads), projectedQualified: proj(d.qualified) };
+  }
+
+  function saveGoal(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const n = (v: unknown) => { if (v === null || v === undefined || v === '' || v === 0 || v === '0') return ''; const x = Number(v); if (!Number.isInteger(x) || x < 1 || x > 100000) throw new AuthError(400, 'Goals are whole numbers from 1 to 100,000 (leave empty for none)'); return String(x); };
+    const ld = n(b.leads), qd = n(b.qualified);
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ad_lead_goals (client_id, agency_id, monthly_leads, monthly_qualified, updated_by) SELECT id, agency_id, nullif(:'l', '')::int, nullif(:'q', '')::int, :'actor' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET monthly_leads = EXCLUDED.monthly_leads, monthly_qualified = EXCLUDED.monthly_qualified, updated_by = EXCLUDED.updated_by, updated_at = now(); COMMIT;`,
+      { actor: m.email, c: clientId, l: ld, q: qd });
+    return getGoal(m, clientId);
+  }
+
   function saveQuality(m: Member, clientId: string, b: Record<string, unknown>) {
     may(m, clientId, 'edit');
     const ds = String(b.datasetId ?? '').replace(/\s+/g, '');
@@ -849,6 +877,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, notFitStats, bulk, importCsv, merge, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, getGoal, saveGoal, byCampaign, answers, timing, teamStats, sourceStats, notFitStats, bulk, importCsv, merge, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;

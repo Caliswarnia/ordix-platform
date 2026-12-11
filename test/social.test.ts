@@ -954,6 +954,25 @@ test('not a fit reasons: saved with Not a fit, cleared when the status moves on,
   assert.match(csv.data, /"Platform","Not a fit reason"/); assert.match(csv.data, /"nf2","","","not fit",.*,"location"\r\n/);
 });
 
+test('monthly lead goal: this month’s leads and qualified against the goal, with a projection; Ads edit to set, empty clears', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Goal Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, name, status, submitted_at) SELECT agency_id, id, x.e, x.e, x.s, x.t FROM clients,
+    (VALUES ('g1', 'qualified', date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), ('g2', 'won', now()), ('g3', 'new', now()),
+      ('g4', 'qualified', (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '1 minute')) x(e, s, t) WHERE id = '${c}'; SELECT 'null'::json;`);
+  const path = `/api/clients/${c}/lead-goal`;
+  let g = (await buyer('GET', path)).data;
+  assert.deepEqual([g.goal, g.leads, g.qualified], [null, 3, 2], 'last month’s lead isn’t counted');
+  assert.equal(g.month, new Date().toISOString().slice(0, 7));
+  assert.ok(g.projectedLeads >= 3);
+  assert.equal((await owner('POST', path, { leads: 2.5 })).status, 400);
+  assert.equal((await other('POST', path, { leads: 40 })).status, 403);
+  g = (await owner('POST', path, { leads: '40', qualified: 10 })).data;
+  assert.deepEqual([g.goal.leads, g.goal.qualified, g.goal.updatedBy], [40, 10, 'owner@ordix.example']);
+  g = (await owner('POST', path, { leads: 40, qualified: '' })).data;
+  assert.equal(g.goal.qualified, null, 'empty clears that goal');
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'ad_lead_goals' AND actor = 'owner@ordix.example';`) >= 2, true, 'audited');
+});
+
 test('lead CSV import: columns by name, others as answers, re-import skipped, rows without contact skipped, no emails', async () => {
   const c = (await owner('POST', '/api/clients', { name: 'Import Staffing' })).data.id;
   const csv = '\uFEFFFirst Name,Last Name,Email Address,Phone,Date Applied,Job Title\r\nAna,Ruiz,ana@example.com,602-555-0101,2026-12-01,Forklift\r\n,,,,2026-12-02,Picker\r\n"Lee, Bo",,,(602) 555-0102,,"Night, weekend"\r\n';

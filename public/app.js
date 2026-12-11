@@ -1818,6 +1818,35 @@
   }
   // Lead quality to Meta: contacted and qualified steps go to the client's Meta dataset so campaigns find better leads.
   var leadQualityOpen = false;
+  // Monthly lead goal: this month's leads and qualified leads against the goal, with where the month is heading.
+  var leadGoalEdit = false;
+  function loadLeadGoal(clientId, edit) {
+    api('GET', '/api/clients/' + clientId + '/lead-goal').then(function (r) {
+      var box = $('ml-goal'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, g = d.goal || {}, has = g.leads || g.qualified;
+      if (!has && !edit) { box.innerHTML = ''; return; }
+      var line = function (name, got, goal, proj) {
+        if (!goal) return '';
+        var pace = goal * d.share, cls = got >= goal ? 'p-good' : proj >= goal ? 'p-good' : got >= pace * 0.8 ? '' : 'p-warn';
+        var word = got >= goal ? 'Goal reached' : proj >= goal ? 'On pace' : got >= pace * 0.8 ? 'A little behind' : 'Behind';
+        return '<div class="lg-row"><span>' + name + ': <b>' + num(got) + '</b> of ' + num(goal) + '</span><meter min="0" max="' + goal + '" value="' + Math.min(got, goal) + '" aria-label="' + name + '"></meter>' +
+          '<span class="pill ' + cls + '">' + word + '</span><span class="small muted">heading for about ' + num(proj) + '</span></div>';
+      };
+      var month = new Date(d.month + '-15T12:00:00Z').toLocaleDateString([], { month: 'long', timeZone: 'UTC' });
+      box.innerHTML = '<div class="lead-goal"><div class="row"><b>' + esc(month) + ' goal</b><span class="small muted">day ' + d.dayOf + ' of ' + d.days + '</span>' + (edit ? '<button class="btn btn-s" id="lg-edit">' + (has ? 'Change' : 'Set a monthly goal') + '</button>' : '') + '</div>' +
+        (has ? line('Leads', d.leads, g.leads, d.projectedLeads) + line('Qualified', d.qualified, g.qualified, d.projectedQualified) : '<p class="small muted">Set how many leads and qualified leads this client should get each month to see whether the month is on pace.</p>') +
+        (edit && leadGoalEdit ? '<form class="row" id="lg-f"><div class="field field-narrow"><label for="lg-l" class="small">Leads a month</label><input id="lg-l" type="number" min="1" max="100000" value="' + esc(g.leads || '') + '"></div>' +
+          '<div class="field field-narrow"><label for="lg-q" class="small">Qualified a month</label><input id="lg-q" type="number" min="1" max="100000" value="' + esc(g.qualified || '') + '"></div><button class="btn btn-s btn-p">Save</button></form><p class="small muted">Leave a box empty for no goal. Qualified counts leads marked Qualified or Won. Months run by UTC date.</p>' : '') + '</div>';
+      if ($('lg-edit')) $('lg-edit').addEventListener('click', function () { leadGoalEdit = !leadGoalEdit; loadLeadGoal(clientId, edit); });
+      if ($('lg-f')) $('lg-f').addEventListener('submit', function (e) {
+        e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/lead-goal', { leads: $('lg-l').value, qualified: $('lg-q').value }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error || 'That didn’t work');
+          leadGoalEdit = false; toast('Goal saved'); loadLeadGoal(clientId, edit);
+        });
+      });
+    });
+  }
   function loadLeadQuality(clientId, edit) {
     api('GET', '/api/clients/' + clientId + '/lead-quality').then(function (r) {
       var box = $('ml-quality'); if (!box || route.client !== clientId || r.status !== 200) return;
@@ -1909,6 +1938,7 @@
     var dur = function (m) { m = Math.round(m); return m < 60 ? Math.round(m) + ' min' : m < 1440 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + Math.round(m % 60) + ' min' : '') : Math.floor(m / 1440) + (m < 2880 ? ' day' : ' days') + (Math.floor((m % 1440) / 60) ? ' ' + Math.floor((m % 1440) / 60) + ' h' : ''); };
     var dups = (d.leads || []).filter(function (l) { return l.duplicateOf; }).length;
     if (dups) html += '<p class="small muted">' + num(dups) + (dups === 1 ? ' lead is a repeat' : ' leads are repeats') + ' (same email or phone as an earlier lead): contact them once, then use Merge on the repeat so its answers and notes join the earlier lead and it doesn’t count twice.</p>';
+    html += '<div id="ml-goal"></div>';
     if (total && d.speed) html += '<p class="small">' + (d.speed.medianMinutes != null ? 'Median time to first contact, last 30 days: <b>' + dur(d.speed.medianMinutes) + '</b> (' + num(d.speed.reached) + ' reached). ' : 'Mark leads Contacted as you reach them to see how fast the team follows up. ') +
       (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span> <span class="small muted">The team gets a reminder email each morning while leads wait.</span>' : '') + '</p>';
     var mineN = (d.leads || []).filter(function (l) { return !l.erased && l.assignedTo && l.assignedTo === d.me; }).length;
@@ -1999,6 +2029,7 @@
     }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
+    loadLeadGoal(clientId, d.edit);
     loadLeadRotation(clientId);
     loadLeadWeb(clientId);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {
