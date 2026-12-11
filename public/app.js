@@ -1601,9 +1601,10 @@
     });
   }
   function loadLeads(clientId, fresh) {
+    if (!leadData || leadData.clientId !== clientId) leadSearch = '';
     (fresh ? Promise.resolve(fresh) : api('GET', '/api/clients/' + clientId + '/leads')).then(function (r) {
       if (!$('mlead') || route.client !== clientId || r.status !== 200) return;
-      leadData = r.data; renderLeads(clientId);
+      leadData = r.data; leadData.clientId = clientId; renderLeads(clientId);
     });
   }
   // Cost per lead and per qualified lead by Meta campaign: which campaigns bring leads that turn into real candidates.
@@ -1699,6 +1700,7 @@
       });
     });
   }
+  var leadSearch = '';
   function renderLeads(clientId) {
     var box = $('mlead'), d = leadData; if (!box || !d) return;
     var total = Object.keys(d.counts).reduce(function (s, k) { return s + d.counts[k]; }, 0);
@@ -1715,7 +1717,15 @@
       (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span> <span class="small muted">The team gets a reminder email each morning while leads wait.</span>' : '') + '</p>';
     if (total) html += '<div class="row" role="group" aria-label="Show leads">' + [['', 'All (' + total + ')']].concat(Object.keys(LEAD_STATUS).map(function (k) { return [k, LEAD_STATUS[k][0] + ' (' + (d.counts[k] || 0) + ')']; })).map(function (f) {
       return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') + '</div>';
-    var list = d.leads.filter(function (l) { return !leadFilter || (l.status === leadFilter && !l.erased); });
+    if (total) html += '<div class="field" style="max-width:360px"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>';
+    var qtext = leadSearch.trim().toLowerCase(), qdigits = qtext.replace(/[^0-9]/g, '');
+    var matches = function (l) {
+      if (!qtext) return true;
+      if (l.erased) return false;
+      var hay = [l.name, l.email, l.note, l.formName, l.campaign, l.ad].concat((l.answers || []).map(function (a) { return a.value; })).join(' ').toLowerCase();
+      return hay.indexOf(qtext) >= 0 || (qdigits.length >= 4 && (l.phone || '').replace(/[^0-9]/g, '').indexOf(qdigits) >= 0);
+    };
+    var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && matches(l); });
     if (list.length) html += '<div class="tw"><table><thead><tr><th>Lead</th><th>Form</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (l) {
       if (l.erased) return '<tr><td class="muted">Erased</td><td class="small">' + esc(l.formName) + '</td><td class="small">' + esc(when(l.submittedAt)) + '</td><td></td><td></td></tr>';
       var st = LEAD_STATUS[l.status] || ['', ''];
@@ -1729,7 +1739,7 @@
           return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') + '</td>' +
         '<td>' + (d.edit ? '<div class="row"><button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div>' : '') + '</td></tr>';
     }).join('') + '</tbody></table></div>';
-    else if (total) html += '<p class="small muted">No leads with this status.</p>';
+    else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
     box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
     if (total) { loadLeadCampaigns(clientId); loadLeadAnswers(clientId); }
@@ -1743,6 +1753,10 @@
       });
     });
     box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
+    if ($('ml-q')) $('ml-q').addEventListener('input', function () {
+      leadSearch = this.value; var pos = this.selectionStart; renderLeads(clientId);
+      var q = $('ml-q'); if (q) { q.focus(); try { q.setSelectionRange(pos, pos); } catch (e) {} }
+    });
     box.querySelectorAll('[data-mls]').forEach(function (sel) {
       sel.addEventListener('change', function () {
         api('POST', '/api/leads/' + sel.dataset.mls, { status: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); if (x.data.quality === 'sent') toast('Marked and sent to Meta'); else if (x.data.quality === 'failed') toast('Marked, but sending to Meta didn’t work'); loadLeads(clientId); });
