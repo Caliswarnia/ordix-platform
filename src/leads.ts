@@ -72,6 +72,25 @@ export function answerSummary(leads: { form: string; status: string; answers: { 
   return out;
 }
 
+/** Leads per ad (the creative people answered), with how many were reached, qualified or not a fit. Empty when the
+ *  leads came from fewer than two ads, since there is nothing to compare. */
+export function adQuality(leads: { campaign: string; ad: string; status: string }[]) {
+  const by = new Map<string, { ad: string; campaign: string; leads: number; reached: number; qualified: number; notFit: number; qualifiedShare: number }>();
+  for (const l of leads) {
+    const ad = (l.ad || '').trim(); if (!ad) continue;
+    const k = `${l.campaign}\u0000${ad}`;
+    const r = by.get(k) ?? { ad, campaign: l.campaign || '', leads: 0, reached: 0, qualified: 0, notFit: 0, qualifiedShare: 0 }; by.set(k, r);
+    r.leads++;
+    if (l.status === 'contacted' || l.status === 'qualified') r.reached++;
+    if (l.status === 'qualified') r.qualified++;
+    if (l.status === 'not_fit') r.notFit++;
+  }
+  const rows = [...by.values()];
+  if (rows.length < 2) return [];
+  for (const r of rows) r.qualifiedShare = Math.round(r.qualified / r.leads * 100);
+  return rows.sort((a, b) => b.leads - a.leads || b.qualified - a.qualified).slice(0, 20);
+}
+
 export interface CampaignRow { campaign: string; spend: number | null; metaLeads: number | null; leads: number; reached: number; qualified: number; notFit: number;
   costPerLead: number | null; costPerQualified: number | null; qualifiedShare: number | null }
 /** Meta's spend per campaign (last 28 days) joined by campaign name with the leads tracked here over the same days.
@@ -358,11 +377,11 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     may(m, clientId, 'view');
     const ads = o.connections.adsData ? await o.connections.adsData(clientId) : { connected: false };
     const through: string = ads.through ?? new Date(now().getTime() - 86400_000).toISOString().slice(0, 10);
-    const leads = as<{ campaign: string; status: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('campaign', campaign, 'status', status)), '[]') FROM ad_leads
+    const leads = as<{ campaign: string; ad: string; status: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('campaign', campaign, 'ad', ad, 'status', status)), '[]') FROM ad_leads
       WHERE client_id = :'c'::uuid AND source = 'meta' AND submitted_at::date BETWEEN :'t'::date - 27 AND :'t'::date;`, { c: clientId, t: through });
     const campaigns = ads.connected && !ads.error ? (ads.campaigns ?? []).map((c: any) => ({ name: String(c.name ?? ''), spend: Number(c.spend ?? 0), leads: Number(c.leads ?? 0) })) : [];
     return { connected: !!ads.connected, error: ads.error ?? null, currency: ads.currency ?? null, from: new Date(Date.parse(through) - 27 * 86400_000).toISOString().slice(0, 10), through,
-      rows: campaignQuality(campaigns, leads) };
+      rows: campaignQuality(campaigns, leads), ads: adQuality(leads) };
   }
 
   function getQuality(m: Member, clientId: string) {

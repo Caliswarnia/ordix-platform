@@ -1639,7 +1639,12 @@
         '<div class="tw"><table><thead><tr><th>Campaign</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Reached</th><th>Qualified</th><th>Cost per qualified</th></tr></thead><tbody>' + d.rows.map(function (x) {
           return '<tr><td>' + esc(x.campaign) + (x.metaLeads != null && x.metaLeads !== x.leads ? '<div class="small muted">Meta counts ' + num(x.metaLeads) + ' leads</div>' : '') + '</td><td>' + money(x.spend) + '</td><td>' + num(x.leads) + '</td><td>' + money(x.costPerLead) + '</td>' +
             '<td>' + num(x.reached) + '</td><td>' + num(x.qualified) + (x.qualifiedShare != null ? ' <span class="small muted">(' + x.qualifiedShare + '%)</span>' : '') + '</td><td>' + money(x.costPerQualified) + '</td></tr>';
-        }).join('') + '</tbody></table></div>';
+        }).join('') + '</tbody></table></div>' +
+        (d.ads && d.ads.length ? '<h4>By ad</h4><p class="small muted">Which creative brings leads that qualify. Leads that didn’t say which ad they came from are left out.</p>' +
+          '<div class="tw"><table><thead><tr><th>Ad</th><th>Campaign</th><th>Leads</th><th>Reached</th><th>Qualified</th><th>Not a fit</th></tr></thead><tbody>' + d.ads.map(function (x) {
+            return '<tr><td>' + esc(x.ad) + '</td><td class="small">' + esc(x.campaign || '—') + '</td><td>' + num(x.leads) + '</td><td>' + num(x.reached) + '</td><td>' + num(x.qualified) +
+              ' <span class="small muted">(' + x.qualifiedShare + '%)</span></td><td>' + num(x.notFit) + '</td></tr>';
+          }).join('') + '</tbody></table></div>' : '');
     });
   }
   // Automatic reply to new leads: the client's message, emailed to each new lead with an email address.

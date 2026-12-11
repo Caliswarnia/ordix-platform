@@ -30,3 +30,12 @@ test('answer summary: multiple-choice answers per question with qualified share;
   assert.deepEqual(out[0].answers.map(a => [a.value, a.leads, a.qualified, a.qualifiedShare, a.notFit]), [['No', 7, 0, 0, 1], ['Yes', 3, 2, 67, 0]]);
   assert.deepEqual(answerSummary([lead('new', 'Yes', 'Days')]), [], 'under 3 answers: left out');
 });
+
+test('leads by ad: grouped by campaign and ad, with qualified share; nothing when only one ad', async () => {
+  const { adQuality } = await import('../src/leads.ts');
+  const L = (ad: string, status: string, campaign = 'Forklift hiring') => ({ campaign, ad, status });
+  const rows = adQuality([L('Photo', 'qualified'), L('Photo', 'new'), L('Photo', 'not_fit'), L('Video', 'qualified'), L('Video', 'contacted'), L('Photo', 'new', 'Nights'), L('', 'new')]);
+  assert.deepEqual(rows.map(r => [r.campaign, r.ad, r.leads, r.reached, r.qualified, r.notFit, r.qualifiedShare]),
+    [['Forklift hiring', 'Photo', 3, 1, 1, 1, 33], ['Forklift hiring', 'Video', 2, 2, 1, 0, 50], ['Nights', 'Photo', 1, 0, 0, 0, 0]]);
+  assert.deepEqual(adQuality([L('Photo', 'new'), L('Photo', 'qualified')]), []);
+});
