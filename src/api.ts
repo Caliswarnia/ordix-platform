@@ -69,6 +69,7 @@
 //   POST /api/social-comments/:id/reply   { text } reply publicly as the page   social: approve, or edit when live actions are immediate
 //   POST /api/social-comments/:id/done|reopen  mark handled without replying   social: edit
 //   GET/POST /api/clients/:id/saved-replies, POST /api/saved-replies/:id/remove   saved replies to comments (savedreplies.ts)   social: view / edit
+//   GET/POST /api/clients/:id/lead-templates, POST /api/lead-templates/:id/remove   lead message templates (savedreplies.ts, 098)   ads: view / edit
 //   POST /api/posts/:id/submit            publish now or schedule (approve_first: waits)  social: edit
 //   POST /api/posts/:id/unschedule        back to a draft                                 social: edit
 //   POST /api/posts/:id/queue             schedule a draft at the client's next free posting time    social: edit
@@ -290,7 +291,7 @@ export function dbMessage(e: unknown, fallback: string): string {
 
 export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; rules: MediaRules; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds; review: Review; bio: Bio; leads: Leads; postNotes: PostNotes }) {
   const budgets = createBudgets({ db: o.db });
-  const savedReplies = createSavedReplies({ db: o.db });
+  const savedReplies = createSavedReplies({ db: o.db }), leadTemplates = createSavedReplies({ db: o.db, kind: 'leads' });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
   const need = (m: Member, mod: Module, lvl: Level) => {
@@ -541,6 +542,10 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'saved-replies' && parts.length === 4) {
         if (method === 'GET') return savedReplies.list(m, clientId);
         if (method === 'POST') return savedReplies.add(m, clientId, await body(req));
+      }
+      if (parts[3] === 'lead-templates' && parts.length === 4) {
+        if (method === 'GET') return leadTemplates.list(m, clientId);
+        if (method === 'POST') return leadTemplates.add(m, clientId, await body(req));
       }
       if (method === 'GET' && parts[3] === 'posting-queue' && parts.length === 4) return o.social.queue(m, clientId);
       if (method === 'GET' && parts[3] === 'snippets' && parts.length === 4) return o.social.snippets(m, clientId);
@@ -842,6 +847,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.feeds.removeFeed(m, parts[2]);
     if (method === 'GET' && parts[1] === 'posts' && UUID.test(parts[2] ?? '') && parts[3] === 'notes' && parts.length === 4) return o.postNotes.list(m, parts[2]);
     if (method === 'POST' && parts[1] === 'saved-replies' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return savedReplies.remove(m, parts[2]);
+    if (method === 'POST' && parts[1] === 'lead-templates' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return leadTemplates.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'post-notes' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.postNotes.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts.length === 3) return await o.leads.update(m, parts[2], await body(req));
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts[3] === 'erase' && parts.length === 4) return o.leads.erase(m, parts[2]);

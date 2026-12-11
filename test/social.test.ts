@@ -862,6 +862,19 @@ test('bulk lead updates: one status and assignee for several leads, one email to
   assert.deepEqual(after.map((l: any) => [l.name, l.status, l.assignedTo]).sort(), [['Ana', 'contacted', 'max@ordix.example'], ['Bo', 'contacted', 'max@ordix.example'], ['Cy', 'new', null]]);
 });
 
+test('lead message templates: Ads edit adds and removes, Ads view lists, others refused', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Template Staffing' })).data.id;
+  assert.equal((await other('GET', `/api/clients/${c}/lead-templates`)).status, 403);
+  assert.equal((await owner('POST', `/api/clients/${c}/lead-templates`, { label: 'Thanks', body: '' })).status, 400);
+  const r = await buyer('POST', `/api/clients/${c}/lead-templates`, { label: 'Thanks for applying', body: 'Hi {first_name}, thanks for applying to {client}.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.items.length, 1); assert.equal(r.data.edit, true);
+  assert.equal((await owner('GET', `/api/clients/${c}/saved-replies`)).data.items.length, 0, 'kept apart from saved comment replies');
+  const id = r.data.items[0].id;
+  assert.equal((await other('POST', `/api/lead-templates/${id}/remove`, {})).status, 404);
+  assert.equal((await buyer('POST', `/api/lead-templates/${id}/remove`, {})).data.items.length, 0);
+});
+
 test('lead note history: each new note kept with who and when, repeats not doubled, erased with the lead', async () => {
   const c = (await owner('POST', '/api/clients', { name: 'Notes Staffing' })).data.id;
   query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'nh1', 'Apply', 'Nora', now() FROM clients WHERE id = '${c}'; SELECT 'null'::json;`);

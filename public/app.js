@@ -1689,6 +1689,26 @@
         }).join('') + '</tbody></table></div><p class="small muted">Website sources come from utm_source on the page with the form. Best qualified share needs at least 5 leads.</p>';
     });
   }
+  // Lead message templates: saved first messages per client, filled in a lead's Message panel with {first_name},
+  // {name}, {form} and {client}. Ads view sees them; Ads edit adds and removes them.
+  var leadTpl = {}, tplOpen = false;
+  function loadLeadTemplates(clientId) {
+    api('GET', '/api/clients/' + clientId + '/lead-templates').then(function (r) {
+      var box = $('ml-tpl'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var t = leadTpl[clientId] = r.data;
+      if (!t.items.length && !t.edit) { box.innerHTML = ''; return; }
+      box.innerHTML = '<details id="ml-tpl-d"' + (tplOpen ? ' open' : '') + '><summary><b>Message templates</b> <span class="small muted">' + (t.items.length ? t.items.length + ' for this client' : 'none yet') + '</span></summary>' +
+        '<p class="small muted">First messages to send leads from your own email or phone. Use Message on a lead to start from one; <code>{first_name}</code>, <code>{name}</code>, <code>{form}</code> and <code>{client}</code> are filled in.</p>' +
+        t.items.map(function (x) { return '<div class="sv-item"><b class="small">' + esc(x.label) + '</b><div class="small">' + esc(x.body) + '</div>' + (t.edit ? '<button class="btn btn-s" data-mltr="' + x.id + '">Remove</button>' : '') + '</div>'; }).join('') +
+        (t.edit ? '<form id="mlt-f" class="form-grid"><div class="field"><label for="mlt-l">Name</label><input id="mlt-l" maxlength="60" placeholder="Thanks for applying"></div>' +
+          '<div class="field full"><label for="mlt-b">Message</label><textarea id="mlt-b" maxlength="1250" rows="3" placeholder="Hi {first_name}, thanks for applying to {client}. When is a good time to call?"></textarea></div><div class="full"><button class="btn btn-s btn-p" type="submit">Save template</button></div></form>' : '') + '</details>';
+      $('ml-tpl-d').addEventListener('toggle', function () { tplOpen = this.open; });
+      if ($('mlt-f')) $('mlt-f').addEventListener('submit', function (e) { e.preventDefault();
+        api('POST', '/api/clients/' + clientId + '/lead-templates', { label: $('mlt-l').value, body: $('mlt-b').value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Template saved'); tplOpen = true; loadLeadTemplates(clientId); }); });
+      box.querySelectorAll('[data-mltr]').forEach(function (b) { b.addEventListener('click', function () {
+        api('POST', '/api/lead-templates/' + b.dataset.mltr + '/remove', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Removed'); loadLeadTemplates(clientId); }); }); });
+    });
+  }
   function loadLeadTiming(clientId) {
     var tz = ''; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
     api('GET', '/api/clients/' + clientId + '/leads/timing?tz=' + encodeURIComponent(tz)).then(function (r) {
@@ -1921,12 +1941,13 @@
         (isDue(l) ? '<div><span class="pill p-warn">' + esc(fuText(l)) + '</span></div>' : '') +
         (d.edit ? '<div class="small"><label class="muted">Follow up <input type="date" class="inline small" data-mlu="' + l.id + '" value="' + esc(l.followUpOn || '') + '" min="' + today + '" aria-label="Follow-up date for ' + esc(l.name || 'this lead') + '"></label></div>'
           : l.followUpOn && !isDue(l) ? '<div class="small muted">Follow up ' + esc(new Date(l.followUpOn + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' })) + '</div>' : '') + '</td>' +
-        '<td>' + (d.edit ? '<div class="row"><button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div>' : '') + '</td></tr>';
+        '<td>' + (d.edit ? '<div class="row">' + (l.email || l.phone ? '<button class="btn btn-s" data-mlm="' + l.id + '">Message</button>' : '') + '<button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div><div id="mlm-' + l.id + '" class="small mlm-panel" hidden></div>' : '') + '</td></tr>';
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
+    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-tpl"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
     if (total) { loadLeadTeam(clientId); loadLeadSources(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
+    loadLeadTemplates(clientId);
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     loadLeadRotation(clientId);
@@ -1941,6 +1962,27 @@
     box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
     if ($('ml-mine')) $('ml-mine').addEventListener('click', function () { leadMine = !leadMine; renderLeads(clientId); });
     if ($('ml-due')) $('ml-due').addEventListener('click', function () { leadDue = !leadDue; renderLeads(clientId); });
+    box.querySelectorAll('[data-mlm]').forEach(function (b) { b.addEventListener('click', function () {
+      var l = d.leads.filter(function (x) { return x.id === b.dataset.mlm; })[0], panel = $('mlm-' + l.id);
+      if (!panel.hidden) { panel.hidden = true; return; }
+      var tpls = (leadTpl[clientId] || { items: [] }).items, cname = (clients.find(function (c) { return c.id === clientId; }) || {}).name || '';
+      var fill = function (t) { var first = String(l.name || '').trim().split(/\s+/)[0] || 'there';
+        return t.replace(/\{first_name\}/g, first).replace(/\{name\}/g, l.name || 'there').replace(/\{form\}/g, l.formName || '').replace(/\{client\}/g, cname); };
+      panel.innerHTML = (tpls.length ? '<select class="inline small" data-mlmt aria-label="Template"><option value="">Template…</option>' + tpls.map(function (t, i) { return '<option value="' + i + '">' + esc(t.label) + '</option>'; }).join('') + '</select>'
+          : '<p class="muted">Save message templates below to start from one.</p>') +
+        '<textarea rows="4" maxlength="1250" data-mlmb aria-label="Message to ' + esc(l.name || 'this lead') + '"></textarea><div class="row">' +
+        '<button class="btn btn-s" data-mlmc>Copy</button>' + (l.email ? '<a class="btn btn-s" data-mlme href="#">Email</a>' : '') + (l.phone ? '<a class="btn btn-s" data-mlms href="#">Text</a>' : '') + '</div>' +
+        '<span class="muted">Opens your own email or messages app; ' + BRAND + ' doesn’t send it. Mark the lead Contacted after.</span>';
+      panel.hidden = false;
+      var ta = panel.querySelector('[data-mlmb]'), sel = panel.querySelector('[data-mlmt]');
+      var links = function () { var t = ta.value, em = panel.querySelector('[data-mlme]'), sm = panel.querySelector('[data-mlms]');
+        if (em) em.href = 'mailto:' + String(l.email).replace(/[^A-Za-z0-9.!#$%&'*+\/=^_`{|}~@-]/g, '') + '?subject=' + encodeURIComponent(cname || 'Your application') + '&body=' + encodeURIComponent(t);
+        if (sm) sm.href = 'sms:' + String(l.phone).replace(/[^0-9+]/g, '') + '?&body=' + encodeURIComponent(t); };
+      if (sel) sel.addEventListener('change', function () { if (sel.value !== '') { ta.value = fill(tpls[Number(sel.value)].body); links(); } });
+      ta.addEventListener('input', links); links();
+      panel.querySelector('[data-mlmc]').addEventListener('click', function () { var t = ta.value;
+        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Copied'); }, function () { ta.select(); toast('Select it and copy'); }); });
+    }); });
     if ($('mlb-bar')) {
       var ticked = function () { return [].slice.call(box.querySelectorAll('[data-mlk]:checked')).map(function (c) { return c.dataset.mlk; }); };
       var bar = function () { var n = ticked().length; $('mlb-n').textContent = n ? n + ' selected' : 'Tick leads to update several at once';

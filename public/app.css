@@ -356,3 +356,7 @@ details.cluster table { margin-top: 8px; }
 #sv-d { margin-top: 12px; }
 
 .rot-list { display: grid; gap: 4px; margin: 6px 0 10px; }
+
+/* Lead Message panel: room to read and edit the message inside the narrow actions column. */
+.mlm-panel { min-width: 280px; margin-top: 6px; }
+.mlm-panel textarea { width: 100%; margin: 6px 0; }
