@@ -572,6 +572,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'POST' && parts[3] === 'leads' && parts[4] === 'import' && parts.length === 5) return o.leads.importCsv(m, clientId, await body(req, 2.1e6));
       if (method === 'POST' && parts[3] === 'leads' && parts[4] === 'bulk' && parts.length === 5) return await o.leads.bulk(m, clientId, await body(req));
       if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'sources' && parts.length === 5) return o.leads.sourceStats(m, clientId);
+      if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'not-fit' && parts.length === 5) return o.leads.notFitStats(m, clientId);
       if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'timing' && parts.length === 5) return o.leads.timing(m, clientId, new URL(req.url ?? '/', 'http://x').searchParams.get('tz') ?? '');
       if (method === 'POST' && parts[3] === 'bio' && parts.length === 4) return o.bio.save(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'review-links' && parts.length === 4) return o.review.make(m, clientId, await body(req));

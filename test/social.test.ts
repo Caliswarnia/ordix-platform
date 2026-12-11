@@ -620,7 +620,7 @@ test('lead ads: leads are read from each connected Page, emailed, marked, downlo
   assert.equal((await other('POST', `/api/leads/${ana.id}`, { status: 'qualified' })).status, 404);
   const csv = await owner('GET', `/api/clients/${echelon}/leads/csv`);
   assert.equal(csv.status, 200);
-  assert.match(csv.data, /^"Submitted","Name","Email","Phone","Status","Note","Assigned to","Form","Campaign","Ad","Platform",.*"years_experience"\r\n/);
+  assert.match(csv.data, /^"Submitted","Name","Email","Phone","Status","Note","Assigned to","Form","Campaign","Ad","Platform","Not a fit reason",.*"years_experience"\r\n/);
   assert.match(csv.data, /"Ana Reyes","ana@example.com","\+12145550101","contacted","Called, interview Monday",""/);
   assert.match(csv.data, /"'=2\+3"/, 'formulas made harmless');
   assert.equal((await other('GET', `/api/clients/${echelon}/leads/csv`)).status, 403);
@@ -928,6 +928,30 @@ test('merge a repeat lead: notes and answers move to the earliest lead, gaps fil
   assert.ok(!byName(ls, 'Ana R'), 'the repeat is erased');
   assert.equal(ls.find((l: any) => l.id === rep.id).erased, true);
   assert.equal((await owner('POST', `/api/leads/${rep.id}/merge`, {})).status, 400, 'already removed');
+});
+
+test('not a fit reasons: saved with Not a fit, cleared when the status moves on, counted by reason and campaign, in the CSV', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Fit Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, campaign, name, submitted_at) SELECT agency_id, id, x.e, 'Apply', x.c, x.e, now() - interval '2 days'
+    FROM clients, (VALUES ('nf1', 'Warehouse'), ('nf2', 'Warehouse'), ('nf3', 'Warehouse'), ('nf4', 'Drivers'), ('nf5', 'Drivers')) x(e, c) WHERE id = '${c}'; SELECT 'null'::json;`);
+  const ids = (await owner('GET', `/api/clients/${c}/leads`)).data.leads.reduce((a: any, l: any) => ({ ...a, [l.name]: l.id }), {});
+  assert.equal((await owner('POST', `/api/leads/${ids.nf1}`, { status: 'not_fit', notFitReason: 'astrology' })).status, 400);
+  for (const [n, r] of [['nf1', 'location'], ['nf2', 'location'], ['nf4', 'experience']]) assert.equal((await owner('POST', `/api/leads/${ids[n]}`, { status: 'not_fit', notFitReason: r })).status, 200);
+  await owner('POST', `/api/leads/${ids.nf5}`, { status: 'not_fit' });
+  await owner('POST', `/api/leads/${ids.nf3}`, { status: 'contacted', notFitReason: 'pay' });
+  let ls = (await owner('GET', `/api/clients/${c}/leads`)).data.leads;
+  const reason = (n: string) => ls.find((l: any) => l.name === n).notFitReason;
+  assert.deepEqual(['nf1', 'nf3', 'nf4', 'nf5'].map(reason), ['location', null, 'experience', null], 'a reason only sticks to Not a fit');
+  const s = (await buyer('GET', `/api/clients/${c}/leads/not-fit`)).data;
+  assert.equal(s.total, 4);
+  assert.deepEqual(s.reasons, [{ reason: 'location', n: 2 }, { reason: 'experience', n: 1 }, { reason: null, n: 1 }]);
+  assert.deepEqual(s.campaigns, [{ campaign: 'Drivers', leads: 2, notFit: 2, top: 'experience' }, { campaign: 'Warehouse', leads: 3, notFit: 2, top: 'location' }]);
+  assert.equal((await other('GET', `/api/clients/${c}/leads/not-fit`)).status, 403);
+  await owner('POST', `/api/leads/${ids.nf1}`, { status: 'qualified' });
+  ls = (await owner('GET', `/api/clients/${c}/leads`)).data.leads;
+  assert.equal(reason('nf1'), null, 'cleared when it moves on');
+  const csv = await owner('GET', `/api/clients/${c}/leads/csv`);
+  assert.match(csv.data, /"Platform","Not a fit reason"/); assert.match(csv.data, /"nf2","","","not fit",.*,"location"\r\n/);
 });
 
 test('lead CSV import: columns by name, others as answers, re-import skipped, rows without contact skipped, no emails', async () => {

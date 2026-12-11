@@ -10,6 +10,7 @@
 //   POST /api/leads/:id {status?, note?, assignedTo?, followUpOn?}   mark, note, assign a lead ('' unassigns; emails the assignee) or set a follow-up date (YYYY-MM-DD, '' clears; 096)   ads: edit
 //   POST /api/clients/:id/leads/bulk {ids, status?, assignedTo?}   the same change on up to 200 leads; one email per assignee   ads: edit
 //   POST /api/clients/:id/leads/import {csv, source}   leads from a CSV (up to 2,000 rows; 099); re-importing skips ones already in   ads: edit
+//   GET  /api/clients/:id/leads/not-fit      Not a fit leads of the last 90 days by reason and by campaign (102)   ads: view
 //   POST /api/leads/:id/merge                     a repeat form into the person's earliest lead, then the repeat is erased  ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
@@ -42,6 +43,7 @@ type Fresh = { id: string; name: string; email: string; formName: string; at: st
 interface Reply { enabled: boolean; replyTo: string; subject: string; body: string; client: string; agency: string }
 interface Connections { accessToken(connectionId: string): Promise<string>; adsData?(clientId: string): Promise<Record<string, any>> }
 const STATUSES = ['new', 'contacted', 'qualified', 'won', 'not_fit'];
+const NOT_FIT_REASONS = ['location', 'experience', 'availability', 'pay', 'unreachable', 'duplicate', 'spam', 'other'];
 const QUALITY_STEPS = ['contacted', 'qualified', 'won'];   // the steps sent to Meta
 /** Won (hired, signed, a customer) counts as qualified, and both count as reached. */
 const isQual = (s: string) => s === 'qualified' || s === 'won', isReached = (s: string) => s === 'contacted' || isQual(s);
@@ -185,7 +187,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     may(m, clientId, 'view');
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
-          'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by, 'updatedAt', updated_at,
+          'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'notFitReason', not_fit_reason, 'note', note, 'updatedBy', updated_by, 'updatedAt', updated_at,
           'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to, 'source', source, 'followUpOn', follow_up_on,
           'notes', (SELECT coalesce(json_agg(json_build_object('body', n.body, 'by', n.written_by, 'at', n.written_at) ORDER BY n.written_at DESC), '[]') FROM (SELECT * FROM ad_lead_notes n WHERE n.lead_id = l.id ORDER BY n.written_at DESC LIMIT 10) n),
           'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e
@@ -587,6 +589,8 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     if (l.erased) throw new AuthError(409, 'This lead was erased');
     const status = b.status === undefined ? null : String(b.status);
     if (status !== null && !STATUSES.includes(status)) throw new AuthError(400, 'Choose new, contacted, qualified, won or not a fit');
+    const reason = b.notFitReason === undefined ? null : String(b.notFitReason ?? '');
+    if (reason !== null && reason !== '' && !NOT_FIT_REASONS.includes(reason)) throw new AuthError(400, 'Choose a reason from the list');
     const note = b.note === undefined ? null : String(b.note).trim();
     if (note !== null && note.length > 2000) throw new AuthError(400, 'Keep the note to 2,000 characters');
     const assign = b.assignedTo === undefined ? null : String(b.assignedTo).trim().toLowerCase();
@@ -616,9 +620,10 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
       UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END,
         assigned_to = CASE WHEN :'ha' = '1' THEN nullif(:'a', '') ELSE assigned_to END, assigned_at = CASE WHEN :'ha' = '1' THEN now() ELSE assigned_at END,
         follow_up_on = CASE WHEN :'hf' = '1' THEN nullif(:'f', '')::date ELSE follow_up_on END,
+        not_fit_reason = CASE WHEN coalesce(nullif(:'s', ''), status) <> 'not_fit' THEN NULL WHEN :'hr' = '1' THEN nullif(:'r', '') ELSE not_fit_reason END,
         updated_by = :'actor', updated_at = now()
       WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '', ha: assign === null || assign === before ? '0' : '1', a: assign ?? '',
-        hf: follow === null ? '0' : '1', f: follow ?? '' });
+        hf: follow === null ? '0' : '1', f: follow ?? '', hr: reason === null ? '0' : '1', r: reason ?? '' });
     const told = !!assign && assign !== before && assign !== m.email.toLowerCase();
     if (told && !quiet) await tellAssigned(l.clientId, id, assign, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
     const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
@@ -807,6 +812,20 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
 
   /** Leads of the last 90 days by where they came from: Meta lead forms split into Facebook and Instagram, website
    *  form leads split by utm_source ('' when none). How many, reached (contacted or later), qualified (incl. won), won. */
+  /** Leads marked Not a fit in the last 90 days (by when they came in): how many per reason, and per campaign with its
+   *  most common reason. Leads without a reason count as "not given". */
+  function notFitStats(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    return as<{ total: number; reasons: { reason: string | null; n: number }[]; campaigns: { campaign: string; leads: number; notFit: number; top: string | null }[] }>(m, `
+      WITH l AS (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '90 days')
+      SELECT json_build_object('total', (SELECT count(*) FROM l WHERE status = 'not_fit'),
+        'reasons', (SELECT coalesce(json_agg(x ORDER BY x.n DESC, x.reason NULLS LAST), '[]') FROM (SELECT not_fit_reason AS reason, count(*) AS n FROM l WHERE status = 'not_fit' GROUP BY 1) x),
+        'campaigns', (SELECT coalesce(json_agg(x ORDER BY x."notFit" DESC, x.campaign), '[]') FROM (
+          SELECT campaign, count(*) AS leads, count(*) FILTER (WHERE status = 'not_fit') AS "notFit",
+            (SELECT r.not_fit_reason FROM l r WHERE r.campaign = l.campaign AND r.status = 'not_fit' AND r.not_fit_reason IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1) AS top
+          FROM l WHERE campaign <> '' GROUP BY campaign HAVING count(*) FILTER (WHERE status = 'not_fit') > 0 LIMIT 15) x));`, { c: clientId });
+  }
+
   function sourceStats(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const rows = as<{ source: string; platform: string; leads: number; reached: number; qualified: number; won: number }[]>(m, `SELECT coalesce(json_agg(x ORDER BY x.leads DESC, x.source, x.platform), '[]') FROM (
@@ -820,16 +839,16 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
   function csv(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const d = as<{ client: string; rows: Record<string, any>[] }>(m, `SELECT json_build_object('client', (SELECT name FROM clients WHERE id = :'c'::uuid),
-      'rows', (SELECT coalesce(json_agg(l ORDER BY l.submitted_at DESC), '[]') FROM (SELECT submitted_at, name, email, phone, status, note, assigned_to, form_name, campaign, ad, platform, answers
+      'rows', (SELECT coalesce(json_agg(l ORDER BY l.submitted_at DESC), '[]') FROM (SELECT submitted_at, name, email, phone, status, not_fit_reason, note, assigned_to, form_name, campaign, ad, platform, answers
         FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL) l));`, { c: clientId });
     const keys: string[] = [];
     for (const r of d.rows) for (const a of r.answers as { name: string }[]) if (!keys.includes(a.name)) keys.push(a.name);
-    const head = ['Submitted', 'Name', 'Email', 'Phone', 'Status', 'Note', 'Assigned to', 'Form', 'Campaign', 'Ad', 'Platform', ...keys];
-    const lines = d.rows.map(r => [r.submitted_at, r.name, r.email, r.phone, r.status.replace('_', ' '), r.note, r.assigned_to ?? '', r.form_name, r.campaign, r.ad, r.platform,
+    const head = ['Submitted', 'Name', 'Email', 'Phone', 'Status', 'Note', 'Assigned to', 'Form', 'Campaign', 'Ad', 'Platform', 'Not a fit reason', ...keys];
+    const lines = d.rows.map(r => [r.submitted_at, r.name, r.email, r.phone, r.status.replace('_', ' '), r.note, r.assigned_to ?? '', r.form_name, r.campaign, r.ad, r.platform, r.not_fit_reason ?? '',
       ...keys.map(k => (r.answers as { name: string; value: string }[]).find(a => a.name === k)?.value ?? '')].map(cell).join(','));
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, bulk, importCsv, merge, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, notFitStats, bulk, importCsv, merge, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;

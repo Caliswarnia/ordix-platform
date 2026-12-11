@@ -1632,6 +1632,7 @@
   var RULE_OUT = { done: ['Done', 'p-good'], proposed: ['Proposed', 'p-info'], waiting_approval: ['Waiting for approval', 'p-warn'], blocked: ['Stopped by guardrails', 'p-warn'], failed: ['Failed', 'p-bad'] };
   var ruleForm = null;
   // Lead ads: people who filled in the client's Facebook or Instagram lead forms, with follow-up status and notes.
+  var NOT_FIT = { location: 'Wrong location', experience: 'Not enough experience', availability: 'Schedule or availability', pay: 'Pay didn’t suit', unreachable: 'Couldn’t reach them', duplicate: 'Duplicate', spam: 'Spam or fake', other: 'Other' };
   var LEAD_STATUS = { 'new': ['New', 'p-info'], contacted: ['Contacted', ''], qualified: ['Qualified', 'p-good'], won: ['Won', 'p-good'], not_fit: ['Not a fit', 'p-warn'] };
   var leadFilter = '', leadData = null;
   // Tired Meta ads: seen often this week with a falling click rate. Shown only when there is something to say.
@@ -1749,6 +1750,19 @@
             }).join('') + '</tbody></table></div>';
         }).join('') + '</details>';
       $('ml-ans-d').addEventListener('toggle', function () { ansOpen = this.open; });
+    });
+  }
+  // Why leads weren't a fit, last 90 days: per reason, and per campaign with its most common reason.
+  function loadLeadNotFit(clientId) {
+    api('GET', '/api/clients/' + clientId + '/leads/not-fit').then(function (r) {
+      var box = $('ml-nf'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.total) return;
+      var d = r.data, name = function (k) { return k ? NOT_FIT[k] || k : 'No reason given'; };
+      box.innerHTML = '<h4>Why leads weren’t a fit, last 90 days</h4><p class="small">' + num(d.total) + (d.total === 1 ? ' lead' : ' leads') + ' marked Not a fit: ' +
+        d.reasons.map(function (x) { return esc(name(x.reason)) + ' <b>' + num(x.n) + '</b>'; }).join(' · ') + '</p>' +
+        (d.campaigns.length ? '<div class="tw"><table class="lp-t"><thead><tr><th>Campaign</th><th class="num">Leads</th><th class="num">Not a fit</th><th>Most common reason</th></tr></thead><tbody>' + d.campaigns.map(function (x) {
+          return '<tr><td>' + esc(x.campaign) + '</td><td class="num">' + num(x.leads) + '</td><td class="num">' + num(x.notFit) + ' <span class="small muted">(' + Math.round(x.notFit / x.leads * 100) + '%)</span></td><td>' + (x.top ? esc(name(x.top)) : '<span class="muted">—</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '') +
+        '<p class="small muted">Pick a reason when you mark a lead Not a fit. A campaign where many leads are in the wrong place or lack experience usually needs tighter targeting or clearer ad text.</p>';
     });
   }
   function loadLeadCampaigns(clientId) {
@@ -1950,6 +1964,9 @@
         '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.source === 'import' ? '' : l.source === 'web' ? '<div class="muted">Website' + (l.platform ? ' (' + esc(l.platform) + ')' : '') + '</div>' : l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + (l.duplicateOf ? ' <span class="pill" title="Same email or phone as ' + esc(l.duplicateOf.name || 'an earlier lead') + ', ' + esc(when(l.duplicateOf.submittedAt)) + '">Repeat of ' + esc((l.duplicateOf.name || 'earlier lead').split(' ')[0]) + '’s earlier form</span>' : '') + (l.status === 'new' && Date.parse(l.submittedAt) < Date.now() - 864e5 ? ' <span class="pill p-warn">Waiting</span>' : '') + (l.contactedAt ? '<div class="muted">Reached after ' + dur((Date.parse(l.contactedAt) - Date.parse(l.submittedAt)) / 60000) + '</div>' : '') + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
           return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') +
+        (l.status === 'not_fit' ? (d.edit ? '<div><select class="inline small" data-mlnf="' + l.id + '" aria-label="Why ' + esc(l.name || 'this lead') + ' isn’t a fit"><option value="">Why? (pick a reason)</option>' +
+          Object.keys(NOT_FIT).map(function (k) { return '<option value="' + k + '"' + (k === l.notFitReason ? ' selected' : '') + '>' + NOT_FIT[k] + '</option>'; }).join('') + '</select></div>'
+          : l.notFitReason ? '<div class="small muted">' + esc(NOT_FIT[l.notFitReason] || l.notFitReason) + '</div>' : '') : '') +
         (d.edit && d.team && d.team.length ? '<div><select class="inline small" data-mla="' + l.id + '" aria-label="Assign ' + esc(l.name || 'this lead') + '"><option value="">Unassigned</option>' +
           d.team.map(function (t) { return '<option value="' + esc(t.email) + '"' + (t.email === l.assignedTo ? ' selected' : '') + '>' + esc(t.name) + (t.email === d.me ? ' (me)' : '') + '</option>'; }).join('') +
           (l.assignedTo && !d.team.some(function (t) { return t.email === l.assignedTo; }) ? '<option value="' + esc(l.assignedTo) + '" selected>' + esc(l.assignedTo) + '</option>' : '') + '</select></div>'
@@ -1962,8 +1979,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-imp"></div><div id="ml-tpl"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
-    if (total) { loadLeadTeam(clientId); loadLeadSources(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
+    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-nf"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-imp"></div><div id="ml-tpl"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
+    if (total) { loadLeadTeam(clientId); loadLeadSources(clientId); loadLeadCampaigns(clientId); loadLeadNotFit(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadTemplates(clientId);
     if (d.edit && $('ml-imp')) {
       $('ml-imp').innerHTML = '<details id="ml-imp-d"><summary><b>Import leads from a CSV</b> <span class="small muted">job boards, event sign-ups, another CRM</span></summary>' +
@@ -1995,6 +2012,9 @@
     if ($('ml-mine')) $('ml-mine').addEventListener('click', function () { leadMine = !leadMine; renderLeads(clientId); });
     if ($('ml-due')) $('ml-due').addEventListener('click', function () { leadDue = !leadDue; renderLeads(clientId); });
     if ($('ml-quiet')) $('ml-quiet').addEventListener('click', function () { leadQuiet = !leadQuiet; renderLeads(clientId); });
+    box.querySelectorAll('[data-mlnf]').forEach(function (sel) { sel.addEventListener('change', function () {
+      api('POST', '/api/leads/' + sel.dataset.mlnf, { notFitReason: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Reason saved'); loadLeads(clientId); });
+    }); });
     if ($('ml-sort')) $('ml-sort').addEventListener('change', function () { leadSort = this.value; renderLeads(clientId); });
     box.querySelectorAll('[data-mlm]').forEach(function (b) { b.addEventListener('click', function () {
       var l = d.leads.filter(function (x) { return x.id === b.dataset.mlm; })[0], panel = $('mlm-' + l.id);
