@@ -2907,6 +2907,8 @@
       html += rhythmCard(d);
       html += hashtagCard(d);
       html += postTypeCard(d);
+      html += captionCard(d);
+      html += captionCard(d);
       html += igGrid(d.posts);
       html += postDaysCard(d);
       html += repostCard(d);
@@ -3282,6 +3284,58 @@
     return '<div class="card"><div class="card-h"><h3>Post types, last 90 days</h3><span class="small muted">' + num(h.posts) + ' posts with numbers, ' + r1(h.avg) + ' per post on average</span></div><div class="tw"><table><thead><tr><th>Type</th><th>Posts</th><th>Score per post</th><th>Against average</th><th>Does best on</th></tr></thead><tbody>' +
       h.rows.map(function (e) { return '<tr><td>' + KIND_NAME[e.kind] + '</td><td>' + e.posts + '</td><td>' + r1(e.avg) + '</td><td>' + (e.lift == null ? '—' : '<span class="pill ' + (e.lift >= 20 ? 'p-good' : e.lift <= -20 ? 'p-warn' : '') + '">' + (e.lift > 0 ? '+' : '') + e.lift + '%</span>') + '</td><td class="small">' + (e.best ? esc(netName(e.best.net)) + ' (' + r1(e.best.avg) + ')' : '—') + '</td></tr>'; }).join('') +
       '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares, across networks. Does best on: the network with the highest score per post for that type, where it has at least 2 posts.</p></div>';
+  }
+  // Caption length, last 90 days: short (under 80 characters), medium (80–250), long (over 250), links and hashtags
+  // left out of the count. Score per post for each against the client's average, so the team writes to what works.
+  var LEN_NAME = { short: 'Short (under 80 characters)', medium: 'Medium (80–250)', long: 'Long (over 250)' };
+  function captionLength(msg) { return String(msg || '').replace(/https?:\/\/\S+/g, '').replace(/#[\p{L}\p{N}_]+/gu, '').replace(/\s+/g, ' ').trim().length; }
+  function captionStats(posts, now) {
+    var sc = function (m) { return (m.likes || 0) + 2 * (m.comments || 0) + 3 * (m.shares || 0); };
+    var by = {}, all = 0, n = 0;
+    posts.forEach(function (p) {
+      if (!p.published_at || Date.parse(p.published_at) < now - 90 * 864e5 || (p.status !== 'published' && p.status !== 'partly_published')) return;
+      var keys = Object.keys(p.metrics || {}); if (!keys.length) return;
+      var total = keys.reduce(function (t, k) { return t + sc(p.metrics[k]); }, 0), len = captionLength(p.message);
+      var b = len < 80 ? 'short' : len <= 250 ? 'medium' : 'long';
+      all += total; n++;
+      var e = by[b] = by[b] || { band: b, posts: 0, score: 0 }; e.posts++; e.score += total;
+    });
+    var avg = n ? all / n : 0;
+    var rows = ['short', 'medium', 'long'].filter(function (b) { return by[b]; }).map(function (b) { var e = by[b]; return { band: b, posts: e.posts, avg: e.score / e.posts, lift: avg ? Math.round((e.score / e.posts / avg - 1) * 100) : null }; });
+    return { avg: avg, posts: n, rows: rows };
+  }
+  function captionCard(d) {
+    var h = captionStats(d.posts, Date.now()); if (h.rows.length < 2) return '';
+    var r1 = function (x) { return Math.round(x * 10) / 10; };
+    return '<div class="card"><div class="card-h"><h3>Caption length, last 90 days</h3><span class="small muted">' + num(h.posts) + ' posts with numbers, ' + r1(h.avg) + ' per post on average</span></div><div class="tw"><table><thead><tr><th>Length</th><th>Posts</th><th>Score per post</th><th>Against average</th></tr></thead><tbody>' +
+      h.rows.map(function (e) { return '<tr><td>' + LEN_NAME[e.band] + '</td><td>' + e.posts + '</td><td>' + r1(e.avg) + '</td><td>' + (e.lift == null ? '—' : '<span class="pill ' + (e.lift >= 20 ? 'p-good' : e.lift <= -20 ? 'p-warn' : '') + '">' + (e.lift > 0 ? '+' : '') + e.lift + '%</span>') + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares, across networks. Links and hashtags aren’t counted in the length.</p></div>';
+  }
+  // Caption length, last 90 days: short (under 80 characters), medium (80–250), long (over 250), links and hashtags
+  // left out of the count. Score per post for each against the client's average, so the team writes to what works.
+  var LEN_NAME = { short: 'Short (under 80 characters)', medium: 'Medium (80–250)', long: 'Long (over 250)' };
+  function captionLength(msg) { return String(msg || '').replace(/https?:\/\/\S+/g, '').replace(/#[\p{L}\p{N}_]+/gu, '').replace(/\s+/g, ' ').trim().length; }
+  function captionStats(posts, now) {
+    var sc = function (m) { return (m.likes || 0) + 2 * (m.comments || 0) + 3 * (m.shares || 0); };
+    var by = {}, all = 0, n = 0;
+    posts.forEach(function (p) {
+      if (!p.published_at || Date.parse(p.published_at) < now - 90 * 864e5 || (p.status !== 'published' && p.status !== 'partly_published')) return;
+      var keys = Object.keys(p.metrics || {}); if (!keys.length) return;
+      var total = keys.reduce(function (t, k) { return t + sc(p.metrics[k]); }, 0), len = captionLength(p.message);
+      var b = len < 80 ? 'short' : len <= 250 ? 'medium' : 'long';
+      all += total; n++;
+      var e = by[b] = by[b] || { band: b, posts: 0, score: 0 }; e.posts++; e.score += total;
+    });
+    var avg = n ? all / n : 0;
+    var rows = ['short', 'medium', 'long'].filter(function (b) { return by[b]; }).map(function (b) { var e = by[b]; return { band: b, posts: e.posts, avg: e.score / e.posts, lift: avg ? Math.round((e.score / e.posts / avg - 1) * 100) : null }; });
+    return { avg: avg, posts: n, rows: rows };
+  }
+  function captionCard(d) {
+    var h = captionStats(d.posts, Date.now()); if (h.rows.length < 2) return '';
+    var r1 = function (x) { return Math.round(x * 10) / 10; };
+    return '<div class="card"><div class="card-h"><h3>Caption length, last 90 days</h3><span class="small muted">' + num(h.posts) + ' posts with numbers, ' + r1(h.avg) + ' per post on average</span></div><div class="tw"><table><thead><tr><th>Length</th><th>Posts</th><th>Score per post</th><th>Against average</th></tr></thead><tbody>' +
+      h.rows.map(function (e) { return '<tr><td>' + LEN_NAME[e.band] + '</td><td>' + e.posts + '</td><td>' + r1(e.avg) + '</td><td>' + (e.lift == null ? '—' : '<span class="pill ' + (e.lift >= 20 ? 'p-good' : e.lift <= -20 ? 'p-warn' : '') + '">' + (e.lift > 0 ? '+' : '') + e.lift + '%</span>') + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares, across networks. Links and hashtags aren’t counted in the length.</p></div>';
   }
   function rhythmCard(d) {
     var w = postingWeeks(d.posts, Date.now()), total = w.reduce(function (n, x) { return n + x.posts; }, 0);
