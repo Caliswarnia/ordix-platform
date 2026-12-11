@@ -1023,3 +1023,22 @@ test('hiding comments: from the inbox (Facebook is_hidden, Instagram hide), and 
   assert.equal(items.items.find((c: any) => c.body.startsWith('My crypto')).hiddenAt, null);
   assert.deepEqual(items.filter, { enabled: true, words: ['crypto', 'onlyfans'] });
 });
+
+test('won leads: a status that counts as reached and qualified, with wins and cost per win', async () => {
+  const { campaignQuality, weeklyCost } = await import('../src/leads.ts');
+  const rows = campaignQuality([{ name: 'Forklift', spend: 300 }], [{ campaign: 'Forklift', status: 'won' }, { campaign: 'Forklift', status: 'qualified' }, { campaign: 'Forklift', status: 'new' }]);
+  assert.deepEqual([rows[0].reached, rows[0].qualified, rows[0].won, rows[0].costPerQualified, rows[0].costPerWin], [2, 2, 1, 150, 300]);
+  const wk = weeklyCost([{ weekEnding: '2026-12-07', spend: 200 }], [{ day: '2026-12-05', status: 'won' }, { day: '2026-12-06', status: 'won' }]);
+  assert.deepEqual([wk[0].qualified, wk[0].won, wk[0].costPerWin], [2, 2, 100]);
+  const c10 = (await owner('POST', '/api/clients', { name: 'Won Staffing' })).data.id;
+  const lid = query<string>(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'won-1', 'Apply', 'Win Lee', now() - interval '1 hour'
+    FROM clients WHERE id = '${c10}' RETURNING to_json(id);`);
+  assert.equal((await buyer('POST', `/api/leads/${lid}`, { status: 'won' })).status, 200);
+  assert.ok(query<string>(cfg, `SELECT to_json(contacted_at) FROM ad_leads WHERE id = '${lid}';`), 'won counts as reached');
+  const list = (await owner('GET', `/api/clients/${c10}/leads`)).data;
+  assert.equal(list.counts.won, 1);
+  query(cfg, `UPDATE ad_leads SET assigned_to = 'max@ordix.example' WHERE id = '${lid}'; SELECT 'null'::json;`);
+  const t = (await owner('GET', `/api/clients/${c10}/leads/team`)).data.rows[0];
+  assert.deepEqual([t.reached, t.qualified, t.won], [1, 1, 1]);
+  assert.equal((await buyer('POST', `/api/leads/${lid}`, { status: 'hired' })).status, 400);
+});

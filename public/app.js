@@ -1631,7 +1631,7 @@
   var RULE_OUT = { done: ['Done', 'p-good'], proposed: ['Proposed', 'p-info'], waiting_approval: ['Waiting for approval', 'p-warn'], blocked: ['Stopped by guardrails', 'p-warn'], failed: ['Failed', 'p-bad'] };
   var ruleForm = null;
   // Lead ads: people who filled in the client's Facebook or Instagram lead forms, with follow-up status and notes.
-  var LEAD_STATUS = { 'new': ['New', 'p-info'], contacted: ['Contacted', ''], qualified: ['Qualified', 'p-good'], not_fit: ['Not a fit', 'p-warn'] };
+  var LEAD_STATUS = { 'new': ['New', 'p-info'], contacted: ['Contacted', ''], qualified: ['Qualified', 'p-good'], won: ['Won', 'p-good'], not_fit: ['Not a fit', 'p-warn'] };
   var leadFilter = '', leadData = null;
   // Tired Meta ads: seen often this week with a falling click rate. Shown only when there is something to say.
   function loadFatigue(clientId, cur) {
@@ -1664,11 +1664,12 @@
   function loadLeadTeam(clientId) {
     api('GET', '/api/clients/' + clientId + '/leads/team').then(function (r) {
       var box = $('ml-team'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.assigned) return;
+      var wins = r.data.rows.some(function (x) { return x.won; });
       var dur = function (m) { return m == null ? '—' : m < 60 ? Math.round(m) + ' min' : m < 1440 ? Math.round(m / 60 * 10) / 10 + ' h' : Math.round(m / 1440 * 10) / 10 + ' days'; };
-      box.innerHTML = '<h4>Who’s working the leads (last 30 days)</h4><div class="tw"><table><thead><tr><th>Person</th><th>Leads</th><th>Reached</th><th>Qualified</th><th>Still new</th><th>Median time to contact</th></tr></thead><tbody>' +
+      box.innerHTML = '<h4>Who’s working the leads (last 30 days)</h4><div class="tw"><table><thead><tr><th>Person</th><th>Leads</th><th>Reached</th><th>Qualified</th>' + (wins ? '<th>Won</th>' : '') + '<th>Still new</th><th>Median time to contact</th></tr></thead><tbody>' +
         r.data.rows.map(function (x) {
           return '<tr><td>' + (x.email ? esc(x.name) : '<span class="muted">Unassigned</span>') + '</td><td>' + num(x.leads) + '</td><td>' + num(x.reached) + (x.leads ? ' <span class="small muted">(' + Math.round(x.reached / x.leads * 100) + '%)</span>' : '') +
-            '</td><td>' + num(x.qualified) + '</td><td>' + (x.waiting ? '<span class="pill p-warn">' + num(x.waiting) + '</span>' : '0') + '</td><td>' + dur(x.medianMinutes) + '</td></tr>';
+            '</td><td>' + num(x.qualified) + '</td>' + (wins ? '<td>' + num(x.won) + '</td>' : '') + '<td>' + (x.waiting ? '<span class="pill p-warn">' + num(x.waiting) + '</span>' : '0') + '</td><td>' + dur(x.medianMinutes) + '</td></tr>';
         }).join('') + '</tbody></table></div>';
     });
   }
@@ -1719,16 +1720,17 @@
       var d = r.data, money = function (n) { if (n == null) return '—'; try { return new Intl.NumberFormat([], { style: 'currency', currency: d.currency || 'USD' }).format(n); } catch (e) { return n.toFixed(2); } };
       var best = d.rows.filter(function (x) { return x.costPerQualified != null; }).sort(function (a, b) { return a.costPerQualified - b.costPerQualified; })[0];
       var dd = function (x) { return new Date(x + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
+      var wins = d.rows.some(function (x) { return x.won; });
       box.innerHTML = '<h4>By campaign, ' + esc(dd(d.from)) + ' to ' + esc(dd(d.through)) + '</h4>' +
         '<p class="small muted">' + (d.connected ? (d.error ? '<span class="err">Meta spend couldn’t be read: ' + esc(d.error) + '</span> ' : 'Spend is from Meta (its top 10 campaigns by spend); leads and their steps are from here. ') : 'Connect the client’s Meta ad account to see spend and cost per lead. ') +
-        'Qualified share counts leads marked Qualified; mark leads as you follow up for this to mean something.' + (best ? ' Cheapest qualified lead: <b>' + esc(best.campaign) + '</b> at ' + money(best.costPerQualified) + '.' : '') + '</p>' +
-        '<div class="tw"><table><thead><tr><th>Campaign</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Reached</th><th>Qualified</th><th>Cost per qualified</th></tr></thead><tbody>' + d.rows.map(function (x) {
+        'Qualified share counts leads marked Qualified or Won; mark leads as you follow up for this to mean something.' + (best ? ' Cheapest qualified lead: <b>' + esc(best.campaign) + '</b> at ' + money(best.costPerQualified) + '.' : '') + '</p>' +
+        '<div class="tw"><table><thead><tr><th>Campaign</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Reached</th><th>Qualified</th><th>Cost per qualified</th>' + (wins ? '<th>Won</th><th>Cost per win</th>' : '') + '</tr></thead><tbody>' + d.rows.map(function (x) {
           return '<tr><td>' + esc(x.campaign) + (x.metaLeads != null && x.metaLeads !== x.leads ? '<div class="small muted">Meta counts ' + num(x.metaLeads) + ' leads</div>' : '') + '</td><td>' + money(x.spend) + '</td><td>' + num(x.leads) + '</td><td>' + money(x.costPerLead) + '</td>' +
-            '<td>' + num(x.reached) + '</td><td>' + num(x.qualified) + (x.qualifiedShare != null ? ' <span class="small muted">(' + x.qualifiedShare + '%)</span>' : '') + '</td><td>' + money(x.costPerQualified) + '</td></tr>';
+            '<td>' + num(x.reached) + '</td><td>' + num(x.qualified) + (x.qualifiedShare != null ? ' <span class="small muted">(' + x.qualifiedShare + '%)</span>' : '') + '</td><td>' + money(x.costPerQualified) + '</td>' + (wins ? '<td>' + num(x.won) + '</td><td>' + money(x.costPerWin) + '</td>' : '') + '</tr>';
         }).join('') + '</tbody></table></div>' +
         (d.weeks && d.weeks.length ? '<h4>By week</h4><p class="small muted">Meta spend each week beside the leads that came in that week. A rising cost per qualified lead is the early sign to refresh ads or tighten targeting.</p>' +
-          '<div class="tw"><table><thead><tr><th>Week</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Qualified</th><th>Cost per qualified</th></tr></thead><tbody>' + d.weeks.map(function (w) {
-            return '<tr><td class="small">' + esc(dd(w.weekStart)) + ' to ' + esc(dd(w.weekEnding)) + '</td><td>' + money(w.spend) + '</td><td>' + num(w.leads) + '</td><td>' + money(w.costPerLead) + '</td><td>' + num(w.qualified) + '</td><td>' + money(w.costPerQualified) + '</td></tr>';
+          '<div class="tw"><table><thead><tr><th>Week</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Qualified</th><th>Cost per qualified</th>' + (wins ? '<th>Won</th><th>Cost per win</th>' : '') + '</tr></thead><tbody>' + d.weeks.map(function (w) {
+            return '<tr><td class="small">' + esc(dd(w.weekStart)) + ' to ' + esc(dd(w.weekEnding)) + '</td><td>' + money(w.spend) + '</td><td>' + num(w.leads) + '</td><td>' + money(w.costPerLead) + '</td><td>' + num(w.qualified) + '</td><td>' + money(w.costPerQualified) + '</td>' + (wins ? '<td>' + num(w.won) + '</td><td>' + money(w.costPerWin) + '</td>' : '') + '</tr>';
           }).join('') + '</tbody></table></div>' : '') +
         (d.ads && d.ads.length ? '<h4>By ad</h4><p class="small muted">Which creative brings leads that qualify. Leads that didn’t say which ad they came from are left out.</p>' +
           '<div class="tw"><table><thead><tr><th>Ad</th><th>Campaign</th><th>Leads</th><th>Reached</th><th>Qualified</th><th>Not a fit</th></tr></thead><tbody>' + d.ads.map(function (x) {

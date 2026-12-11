@@ -183,7 +183,7 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         'medianMinutes', (SELECT round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY contacted_at - submitted_at)) / 60) FROM ad_leads
           WHERE client_id = :'c'::uuid AND contacted_at IS NOT NULL AND submitted_at::date BETWEEN :'s'::date AND :'e'::date),
         'forms', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (SELECT coalesce(nullif(form_name, ''), 'Lead form') AS name, nullif(campaign, '') AS campaign, count(*) n,
-          count(*) FILTER (WHERE status = 'qualified') AS qualified FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date
+          count(*) FILTER (WHERE status IN ('qualified', 'won')) AS qualified FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date
           GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15) x));`, v);
     if (has('social')) out.bio = q(`SELECT json_build_object('total', coalesce(sum(n), 0), 'top', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (
         SELECT max(k.label) AS label, sum(k.n) AS n FROM bio_clicks k WHERE k.client_id = :'c'::uuid AND k.day BETWEEN :'s'::date AND :'e'::date GROUP BY k.target ORDER BY 2 DESC LIMIT 5) x))
@@ -292,10 +292,10 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
       } else if (s === 'leads') {
         if (!x?.total) { none('No leads came in from lead forms in this period.'); continue; }
         const st = x.status ?? {};
-        doc.kpis([{ label: 'Leads', value: fmt(x.total), sub: change(x.total, x.prev) }, { label: 'Contacted', value: fmt((st.contacted ?? 0) + (st.qualified ?? 0)) },
-          { label: 'Qualified', value: fmt(st.qualified ?? 0) }, { label: 'Got the automatic reply', value: fmt(x.replied) }]);
+        doc.kpis([{ label: 'Leads', value: fmt(x.total), sub: change(x.total, x.prev) }, { label: 'Contacted', value: fmt((st.contacted ?? 0) + (st.qualified ?? 0) + (st.won ?? 0)) },
+          { label: 'Qualified', value: fmt((st.qualified ?? 0) + (st.won ?? 0)) }, st.won ? { label: 'Won', value: fmt(st.won) } : { label: 'Got the automatic reply', value: fmt(x.replied) }]);
         if (x.medianMinutes != null) doc.para(`Median time from a lead coming in to the team reaching them: ${duration(Number(x.medianMinutes))}.`, { size: 10 });
-        doc.para('Contacted counts leads the team reached, including those later qualified. The change is against the period before.', { size: 9, color: '#666666' });
+        doc.para('Contacted counts leads the team reached, including those later qualified; qualified includes won. The change is against the period before.', { size: 9, color: '#666666' });
         doc.table(['Form', 'Campaign', 'Leads', 'Qualified'], (x.forms ?? []).map((f: any) => [f.name, f.campaign ?? '—', fmt(f.n), fmt(f.qualified)]), [CW * 0.38, CW * 0.38, CW * 0.12, CW * 0.12]);
       } else if (s === 'social') {
         const bio = d.bio;

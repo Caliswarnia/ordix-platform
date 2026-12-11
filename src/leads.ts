@@ -33,8 +33,10 @@ type Member = SignedIn & { workspace: Workspace };
 type Fresh = { id: string; name: string; email: string; formName: string; at: string };
 interface Reply { enabled: boolean; replyTo: string; subject: string; body: string; client: string; agency: string }
 interface Connections { accessToken(connectionId: string): Promise<string>; adsData?(clientId: string): Promise<Record<string, any>> }
-const STATUSES = ['new', 'contacted', 'qualified', 'not_fit'];
-const QUALITY_STEPS = ['contacted', 'qualified'];   // the steps sent to Meta
+const STATUSES = ['new', 'contacted', 'qualified', 'won', 'not_fit'];
+const QUALITY_STEPS = ['contacted', 'qualified', 'won'];   // the steps sent to Meta
+/** Won (hired, signed, a customer) counts as qualified, and both count as reached. */
+const isQual = (s: string) => s === 'qualified' || s === 'won', isReached = (s: string) => s === 'contacted' || isQual(s);
 const FIRST_LOOK_DAYS = 90;   // Meta keeps leads for 90 days
 const REPLY_WITHIN_MS = 2 * 86400_000;   // only fresh leads get the automatic reply
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -59,7 +61,7 @@ export function leadTiming(rows: { dow: number; hour: number; status: string }[]
   let after = 0, qualified = 0;
   for (const r of rows) {
     if (!(r.dow >= 1 && r.dow <= 7 && r.hour >= 0 && r.hour <= 23)) continue;
-    const q = r.status === 'qualified' ? 1 : 0, g = grid[r.dow - 1][Math.floor(r.hour / 4)], d = days[r.dow - 1];
+    const q = isQual(r.status) ? 1 : 0, g = grid[r.dow - 1][Math.floor(r.hour / 4)], d = days[r.dow - 1];
     g.leads++; g.qualified += q; d.leads++; d.qualified += q; qualified += q;
     if (r.dow >= 6 || r.hour < 8 || r.hour >= 18) after++;
   }
@@ -80,7 +82,7 @@ export function answerSummary(leads: { form: string; status: string; answers: { 
       if (!key || !v || CONTACT_FIELDS.has(key.toLowerCase())) continue;
       const vals = qs.get(key) ?? new Map(); qs.set(key, vals);
       const r = vals.get(v.toLowerCase()) ?? { value: v.slice(0, 120), leads: 0, qualified: 0, notFit: 0, qualifiedShare: 0 }; vals.set(v.toLowerCase(), r);
-      r.leads++; if (l.status === 'qualified') r.qualified++; if (l.status === 'not_fit') r.notFit++;
+      r.leads++; if (isQual(l.status)) r.qualified++; if (l.status === 'not_fit') r.notFit++;
     }
   }
   const label = (k: string) => { const t = k.replace(/[_?]+/g, ' ').replace(/\s+/g, ' ').trim(); return (t.charAt(0).toUpperCase() + t.slice(1)) + (k.includes('?') ? '?' : ''); };
@@ -103,8 +105,8 @@ export function adQuality(leads: { campaign: string; ad: string; status: string 
     const k = `${l.campaign}\u0000${ad}`;
     const r = by.get(k) ?? { ad, campaign: l.campaign || '', leads: 0, reached: 0, qualified: 0, notFit: 0, qualifiedShare: 0 }; by.set(k, r);
     r.leads++;
-    if (l.status === 'contacted' || l.status === 'qualified') r.reached++;
-    if (l.status === 'qualified') r.qualified++;
+    if (isReached(l.status)) r.reached++;
+    if (isQual(l.status)) r.qualified++;
     if (l.status === 'not_fit') r.notFit++;
   }
   const rows = [...by.values()];
@@ -119,30 +121,33 @@ export function weeklyCost(weeks: { weekEnding: string; spend: number }[], leads
   return weeks.slice(-8).map(w => {
     const end = w.weekEnding, start = new Date(Date.parse(end) - 6 * 86400_000).toISOString().slice(0, 10);
     const inWeek = leads.filter(l => l.day >= start && l.day <= end);
-    const n = inWeek.length, qualified = inWeek.filter(l => l.status === 'qualified').length;
+    const n = inWeek.length, qualified = inWeek.filter(l => isQual(l.status)).length;
     const round = (x: number) => Math.round(x * 100) / 100;
-    return { weekStart: start, weekEnding: end, spend: w.spend, leads: n, qualified, costPerLead: n ? round(w.spend / n) : null, costPerQualified: qualified ? round(w.spend / qualified) : null };
+    const won = inWeek.filter(l => l.status === 'won').length;
+    return { weekStart: start, weekEnding: end, spend: w.spend, leads: n, qualified, won, costPerLead: n ? round(w.spend / n) : null, costPerQualified: qualified ? round(w.spend / qualified) : null, costPerWin: won ? round(w.spend / won) : null };
   });
 }
 
-export interface CampaignRow { campaign: string; spend: number | null; metaLeads: number | null; leads: number; reached: number; qualified: number; notFit: number;
-  costPerLead: number | null; costPerQualified: number | null; qualifiedShare: number | null }
+export interface CampaignRow { campaign: string; spend: number | null; metaLeads: number | null; leads: number; reached: number; qualified: number; won: number; notFit: number;
+  costPerLead: number | null; costPerQualified: number | null; costPerWin: number | null; qualifiedShare: number | null }
 /** Meta's spend per campaign (last 28 days) joined by campaign name with the leads tracked here over the same days.
  *  "reached" counts leads marked contacted or qualified. Campaigns without spend data still list their leads. */
 export function campaignQuality(campaigns: { name: string; spend: number; leads?: number }[], leads: { campaign: string; status: string }[]): CampaignRow[] {
   const by = new Map<string, CampaignRow>();
-  const row = (name: string) => { let r = by.get(name); if (!r) by.set(name, r = { campaign: name, spend: null, metaLeads: null, leads: 0, reached: 0, qualified: 0, notFit: 0, costPerLead: null, costPerQualified: null, qualifiedShare: null }); return r; };
+  const row = (name: string) => { let r = by.get(name); if (!r) by.set(name, r = { campaign: name, spend: null, metaLeads: null, leads: 0, reached: 0, qualified: 0, won: 0, notFit: 0, costPerWin: null, costPerLead: null, costPerQualified: null, qualifiedShare: null }); return r; };
   for (const c of campaigns) { const r = row(c.name); r.spend = (r.spend ?? 0) + Number(c.spend || 0); r.metaLeads = (r.metaLeads ?? 0) + Number(c.leads || 0); }
   for (const l of leads) {
     const r = row(l.campaign || '(no campaign)'); r.leads++;
-    if (l.status === 'contacted' || l.status === 'qualified') r.reached++;
-    if (l.status === 'qualified') r.qualified++;
+    if (l.status === 'won') r.won++;
+    if (isReached(l.status)) r.reached++;
+    if (isQual(l.status)) r.qualified++;
     if (l.status === 'not_fit') r.notFit++;
   }
   const round = (x: number) => Math.round(x * 100) / 100;
   for (const r of by.values()) {
     if (r.spend != null && r.leads) r.costPerLead = round(r.spend / r.leads);
     if (r.spend != null && r.qualified) r.costPerQualified = round(r.spend / r.qualified);
+    if (r.spend != null && r.won) r.costPerWin = round(r.spend / r.won);
     if (r.leads) r.qualifiedShare = Math.round((r.qualified / r.leads) * 100);
   }
   return [...by.values()].filter(r => r.leads || (r.spend ?? 0) > 0).sort((a, b) => (b.spend ?? -1) - (a.spend ?? -1) || b.leads - a.leads);
@@ -318,7 +323,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     if (d.erased) throw new AuthError(409, 'This lead was erased.');
     return d;
   }
-  const PAGE_STATUS: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', not_fit: 'Not a fit' };
+  const PAGE_STATUS: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', won: 'Won', not_fit: 'Not a fit' };
   function linkHtml(title: string, body: string, agency: string) {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>${esc(title)}</title><link rel="stylesheet" href="/lead-link.css"></head><body><main>${body}<p class="foot">Sent by ${esc(agency)}</p></main></body></html>`;
@@ -332,7 +337,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     }
     let done = '';
     if (status !== undefined) {
-      if (!['contacted', 'qualified', 'not_fit'].includes(status)) return { status: 400, html: linkHtml('Lead', '<p>Choose contacted, qualified or not a fit.</p>', d.agency) };
+      if (!['contacted', 'qualified', 'won', 'not_fit'].includes(status)) return { status: 400, html: linkHtml('Lead', '<p>Choose contacted, qualified, won or not a fit.</p>', d.agency) };
       q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
         UPDATE ad_leads SET status = :'s', updated_by = :'actor', updated_at = now() WHERE id = :'l'::uuid AND erased_at IS NULL;
         UPDATE ad_lead_links SET used_at = now() WHERE token_sha256 = :'h'; COMMIT;`, { actor: `${d.to} (email link)`, s: status, l: d.lead, h: sha(token) });
@@ -343,7 +348,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { status: 200, html: linkHtml(`${d.name || 'Lead'} · ${d.client}`, `<p class="muted">${esc(d.client)} · ${esc(d.form)}</p><h1>${esc(d.name || 'No name given')}</h1>` +
       (d.phone ? `<p><a class="big" href="tel:${esc(d.phone)}">${esc(d.phone)}</a></p>` : '') + (d.email ? `<p><a href="mailto:${esc(d.email)}">${esc(d.email)}</a></p>` : '') +
       `<p class="muted">Came in ${esc(new Date(d.at).toUTCString().slice(0, 22))} UTC · now ${esc(PAGE_STATUS[d.status] ?? d.status)}</p>${done}` +
-      `<form method="post">${btn('contacted')}${btn('qualified')}${btn('not_fit')}</form>`, d.agency) };
+      `<form method="post">${btn('contacted')}${btn('qualified')}${btn('won')}${btn('not_fit')}</form>`, d.agency) };
   }
 
   /** Emails the team with Ads edit access for the client about new leads (names and forms only). */
@@ -489,7 +494,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const l = lead(m, id);
     if (l.erased) throw new AuthError(409, 'This lead was erased');
     const status = b.status === undefined ? null : String(b.status);
-    if (status !== null && !STATUSES.includes(status)) throw new AuthError(400, 'Choose new, contacted, qualified or not a fit');
+    if (status !== null && !STATUSES.includes(status)) throw new AuthError(400, 'Choose new, contacted, qualified, won or not a fit');
     const note = b.note === undefined ? null : String(b.note).trim();
     if (note !== null && note.length > 2000) throw new AuthError(400, 'Keep the note to 2,000 characters');
     const assign = b.assignedTo === undefined ? null : String(b.assignedTo).trim().toLowerCase();
@@ -588,9 +593,9 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
    *  still new, and the median time from the lead arriving to being marked contacted. Unassigned leads are one row too. */
   function teamStats(m: Member, clientId: string) {
     may(m, clientId, 'view');
-    const rows = as<{ email: string | null; leads: number; reached: number; qualified: number; waiting: number; medianMinutes: number | null }[]>(m, `SELECT coalesce(json_agg(x ORDER BY x.email IS NULL, x.leads DESC), '[]') FROM (
-        SELECT assigned_to AS email, count(*) AS leads, count(*) FILTER (WHERE status IN ('contacted', 'qualified') OR contacted_at IS NOT NULL) AS reached,
-          count(*) FILTER (WHERE status = 'qualified') AS qualified, count(*) FILTER (WHERE status = 'new') AS waiting,
+    const rows = as<{ email: string | null; leads: number; reached: number; qualified: number; won: number; waiting: number; medianMinutes: number | null }[]>(m, `SELECT coalesce(json_agg(x ORDER BY x.email IS NULL, x.leads DESC), '[]') FROM (
+        SELECT assigned_to AS email, count(*) AS leads, count(*) FILTER (WHERE status IN ('contacted', 'qualified', 'won') OR contacted_at IS NOT NULL) AS reached,
+          count(*) FILTER (WHERE status IN ('qualified', 'won')) AS qualified, count(*) FILTER (WHERE status = 'won') AS won, count(*) FILTER (WHERE status = 'new') AS waiting,
           round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY contacted_at - submitted_at)) / 60) AS "medianMinutes"
         FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '30 days' GROUP BY assigned_to) x;`, { c: clientId });
     const names = new Map(adsTeam(clientId).map(t => [t.email, t.name]));
