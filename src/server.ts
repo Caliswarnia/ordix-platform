@@ -65,6 +65,7 @@ import { createSesMailer, sesFromEnv, type Mailer } from './mail.ts';
 import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } from './billing.ts';
 import { createPublicApi } from './publicapi.ts';
 import { createReview } from './review.ts';
+import { createBio, BIO_HEADERS } from './bio.ts';
 import type { DbConfig } from './db.ts';
 import { BRAND } from './brand.ts';
 
@@ -183,6 +184,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, pinterest: pinterestApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
+  const bio = createBio({ db: o.db, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   if (o.socialSchedule) {
     // Scheduled posts: look every minute for posts that are due.
@@ -265,7 +267,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds, review });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds, review, bio });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
   const reviewPage = readFileSync(new URL('../public/review.html', import.meta.url));
@@ -313,6 +315,18 @@ export function createAppServer(o: AppOptions): Server {
       if (path === '/stripe/webhook' && req.method === 'POST') {
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e6) throw new AuthError(413, 'Request too large'); }
         return send(200, billing.webhook(raw, String(req.headers['stripe-signature'] ?? '')));
+      }
+      // Link-in-bio pages (public): the page, and the click counter that redirects to a saved address.
+      const bp = path.match(/^\/bio\/([a-z0-9-]{3,60})(?:\/go\/([a-z0-9-]{2,36}))?$/);
+      if (bp && req.method === 'GET') {
+        if (bp[2]) {
+          const to = bio.go(bp[1], bp[2]);
+          if (!to) return send(404, { error: 'Not found' });
+          res.writeHead(302, { location: to, 'cache-control': 'no-store', 'referrer-policy': 'strict-origin-when-cross-origin' }); res.end(); return;
+        }
+        const html = bio.page(bp[1]);
+        if (html === null) { res.writeHead(404, { ...BIO_HEADERS, 'cache-control': 'no-store' }); res.end('<!DOCTYPE html><title>Not found</title><p style="font-family:system-ui;text-align:center;margin-top:20vh">This page isn’t available.</p>'); return; }
+        res.writeHead(200, BIO_HEADERS); res.end(html); return;
       }
       // Client approval links (no session; the token is the access): the page, its data and the answers.
       const rv = path.match(/^\/review\/([A-Za-z0-9_-]{43})$/);

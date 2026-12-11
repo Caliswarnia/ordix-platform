@@ -521,3 +521,45 @@ test('client approval links by email: sent to the client from the agency, replie
     await owner('POST', `/api/review-links/${made.id}/remove`, {});
   } finally { mailOn = false; await owner('POST', '/api/agency/live-actions', { mode: 'immediate' }); }
 });
+
+test('link-in-bio page: social editors set it up; the public page shows links and image posts and counts clicks', async () => {
+  assert.equal((await other('GET', `/api/clients/${echelon}/bio`)).status, 403);
+  const empty = (await owner('GET', `/api/clients/${echelon}/bio`)).data;
+  assert.deepEqual([empty.page, empty.suggestedSlug, empty.edit], [null, 'echelon-staffing-solutions', true]);
+  const save = (b: Record<string, unknown>) => buyer('POST', `/api/clients/${echelon}/bio`, { slug: 'echelon', title: 'Echelon Staffing', intro: 'Jobs in <Dallas>', showPosts: true, ...b });
+  assert.match((await save({ slug: 'Ec' })).data.error, /3 to 60/);
+  assert.match((await save({ links: [{ label: 'Bad', url: 'javascript:alert(1)' }] })).data.error, /https:\/\//);
+  assert.match((await save({ links: [{ label: '', url: 'https://x.example' }] })).data.error, /button label/);
+  const r = await save({ links: [{ label: 'Open jobs', url: 'https://echelonstaffingsolutions.com/jobs' }, { label: '', url: '' }, { label: 'Call us', url: 'tel:+1 214 555 0100' }] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.url, 'https://app.ordixit.com/bio/echelon');
+  assert.equal(r.data.page.links.length, 2, 'empty rows dropped');
+  assert.equal((await fetch(`${base}/bio/echelon`)).status, 404, 'not shown until published');
+
+  const img = (await buyer('POST', `/api/clients/${echelon}/media`, { data: PNG })).data.url;
+  const post = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Forklift drivers wanted', image_url: img, link_url: 'https://echelonstaffingsolutions.com/forklift' })).data;
+  query(cfg, `UPDATE social_posts SET status = 'published', published_at = now() WHERE id = '${post.id}'; SELECT 'null'::json;`);
+  await save({ published: true, links: [{ label: 'Open jobs', url: 'https://echelonstaffingsolutions.com/jobs' }, { label: 'Call us', url: 'tel:+1 214 555 0100' }] });
+  const page = await fetch(`${base}/bio/echelon`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy')!, /default-src 'none'/);
+  const html = await page.text();
+  assert.match(html, /<h1>Echelon Staffing<\/h1>/); assert.match(html, /Jobs in &lt;Dallas&gt;/);
+  assert.match(html, /href="\/bio\/echelon\/go\/l0"[^>]*>Open jobs/); assert.match(html, new RegExp(`/bio/echelon/go/${post.id}`));
+  assert.match(html, /Page by Ordix/); assert.doesNotMatch(html, /<script/);
+
+  const go = (t: string) => fetch(`${base}/bio/echelon/go/${t}`, { redirect: 'manual' });
+  for (const t of ['l0', 'l0', post.id]) assert.equal((await go(t)).status, 302);
+  assert.equal((await go('l0')).headers.get('location'), 'https://echelonstaffingsolutions.com/jobs');
+  assert.equal((await go('l7')).status, 404, 'only saved buttons');
+  assert.equal((await go('00000000-0000-0000-0000-000000000000')).status, 404, 'only the page’s own posts');
+  const stats = (await owner('GET', `/api/clients/${echelon}/bio`)).data;
+  assert.equal(stats.totalClicks, 4);
+  assert.deepEqual(stats.clicks.map((c: any) => [c.label, c.n]), [['Open jobs', 3], ['Forklift drivers wanted', 1]]);
+
+  const copper = (await other('POST', '/api/clients', { name: 'Copper Client' })).data.id;
+  assert.equal((await other('POST', `/api/clients/${copper}/bio`, { slug: 'echelon' })).status, 409, 'addresses are unique');
+  await save({ published: false });
+  assert.equal((await fetch(`${base}/bio/echelon`)).status, 404, 'unpublished again');
+  assert.equal((await go('l0')).status, 404);
+});

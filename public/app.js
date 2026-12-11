@@ -2493,13 +2493,14 @@
       if (labelRows.length) html += '<div class="card"><div class="card-h"><h3>Labels, last 30 days</h3></div><div class="tw"><table><thead><tr><th>Label</th><th>Posts</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Per post</th></tr></thead><tbody>' +
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
-      html += '<div id="pq"></div><div id="prl"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
       loadQueue(clientId, d.edit);
       loadFeeds(clientId, d);
       loadReviewLinks(clientId);
+      loadBio(clientId);
       renderLinkTracking(clientId, d);
     });
   }
@@ -2585,6 +2586,67 @@
         });
       });
     });
+  }
+  // Link-in-bio page: one public page per client for its social profiles, with link buttons and recent image posts.
+  var bioEdit = false, bioDraft = null, bioData = null;
+  function loadBio(clientId) {
+    api('GET', '/api/clients/' + clientId + '/bio').then(function (r) {
+      if (!$('pbio') || route.client !== clientId || r.status !== 200) return;
+      bioData = { clientId: clientId, d: r.data }; renderBio(clientId);
+    });
+  }
+  function renderBio(clientId) {
+    {
+      var box = $('pbio'); if (!box || !bioData || bioData.clientId !== clientId) return;
+      var d = bioData.d, pg = d.page;
+      var html = '<div class="card"><div class="card-h"><h3>Link-in-bio page</h3>' + (d.edit && !bioEdit ? '<button class="btn btn-s" id="pbio-edit">' + (pg ? 'Edit page' : 'Set up a page') + '</button>' : '') + '</div><div class="card-b">';
+      if (bioEdit) {
+        if (!bioDraft) bioDraft = { slug: pg ? pg.slug : d.suggestedSlug, title: pg ? pg.title : '', intro: pg ? pg.intro : '', posts: !pg || pg.showPosts, pub: !!(pg && pg.published), rows: (pg ? pg.links : []).concat([{ label: '', url: '' }]) };
+        var bd = bioDraft, bioRows = bd.rows;
+        html += '<form id="pbio-f" novalidate><div class="field"><label for="pbio-slug">Page address</label><div class="row"><span class="small muted">' + esc(d.base) + '</span><input id="pbio-slug" maxlength="60" value="' + esc(bd.slug) + '"></div></div>' +
+          '<div class="field"><label for="pbio-title">Title</label><input id="pbio-title" maxlength="100" value="' + esc(bd.title) + '" placeholder="The client’s name is used when empty"></div>' +
+          '<div class="field"><label for="pbio-intro">Intro (optional)</label><textarea id="pbio-intro" rows="2" maxlength="300">' + esc(bd.intro) + '</textarea></div>' +
+          '<fieldset class="field"><legend class="small"><b>Buttons</b> (up to 20; https://, mailto: or tel:)</legend>' + bioRows.map(function (l, i) {
+            return '<div class="row"><input data-bl="' + i + '" maxlength="80" placeholder="Button label" aria-label="Button ' + (i + 1) + ' label" value="' + esc(l.label) + '">' +
+              '<input data-bu="' + i + '" maxlength="2000" placeholder="https://" aria-label="Button ' + (i + 1) + ' address" value="' + esc(l.url) + '">' +
+              '<button type="button" class="btn btn-s" data-bx="' + i + '" aria-label="Remove button ' + (i + 1) + '">Remove</button></div>'; }).join('') +
+          (bioRows.length < 20 ? '<button type="button" class="btn btn-s" id="pbio-add">Add a button</button>' : '') + '</fieldset>' +
+          '<label class="row small"><input type="checkbox" id="pbio-posts"' + (bd.posts ? ' checked' : '') + '> Show the latest published image posts (each opens the post’s link)</label>' +
+          '<label class="row small"><input type="checkbox" id="pbio-pub"' + (bd.pub ? ' checked' : '') + '> Published (anyone with the address can see it)</label>' +
+          '<p class="err" id="pbio-err"></p><div class="row"><button type="button" class="btn" id="pbio-cancel">Cancel</button><button class="btn btn-p" type="submit">Save page</button></div></form>';
+      } else if (!pg) {
+        html += '<p class="small muted">A simple public page to put in the client’s Instagram, TikTok, Threads or Pinterest profile: link buttons and the latest image posts, with clicks counted. It shows your agency’s name at the bottom.</p>';
+      } else {
+        html += '<div class="row"><span class="pill ' + (pg.published ? 'ok' : '') + '">' + (pg.published ? 'Published' : 'Not published') + '</span><input id="pbio-url" readonly value="' + esc(d.url) + '" aria-label="Page address">' +
+          '<button class="btn btn-s" id="pbio-copy">Copy</button>' + (pg.published ? '<a class="btn btn-s" href="' + esc(d.url) + '" target="_blank" rel="noopener">Open</a>' : '') + '</div>' +
+          '<p class="small muted">' + num(pg.links.length) + ' buttons' + (pg.showPosts ? ', latest image posts' : '') + '. ' + num(d.totalClicks) + ' clicks in the last 30 days.</p>';
+        if (d.clicks.length) html += '<div class="tw"><table><thead><tr><th>Clicked</th><th>Clicks (30 days)</th></tr></thead><tbody>' + d.clicks.map(function (c) {
+          return '<tr><td>' + esc(c.label || 'Link') + (/^l/.test(c.target) ? '' : ' <span class="small muted">(post)</span>') + '</td><td>' + num(c.n) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+      }
+      box.innerHTML = html + '</div></div>';
+      function readDraft() {
+        var f0 = $('pbio-f');
+        bioDraft = { slug: $('pbio-slug').value, title: $('pbio-title').value, intro: $('pbio-intro').value, posts: $('pbio-posts').checked, pub: $('pbio-pub').checked,
+          rows: bioDraft.rows.map(function (l, i) { return { label: f0.querySelector('[data-bl="' + i + '"]').value, url: f0.querySelector('[data-bu="' + i + '"]').value }; }) };
+      }
+      if ($('pbio-edit')) $('pbio-edit').addEventListener('click', function () { bioEdit = true; bioDraft = null; renderBio(clientId); });
+      if ($('pbio-cancel')) $('pbio-cancel').addEventListener('click', function () { bioEdit = false; bioDraft = null; renderBio(clientId); });
+      if ($('pbio-copy')) $('pbio-copy').addEventListener('click', function () {
+        var u = $('pbio-url'); u.select();
+        (navigator.clipboard ? navigator.clipboard.writeText(u.value) : Promise.reject()).then(function () { toast('Address copied'); }, function () { toast('Select the address and copy it'); });
+      });
+      var f = $('pbio-f'); if (!f) return;
+      if ($('pbio-add')) $('pbio-add').addEventListener('click', function () { readDraft(); bioDraft.rows.push({ label: '', url: '' }); renderBio(clientId); });
+      f.querySelectorAll('[data-bx]').forEach(function (b) { b.addEventListener('click', function () { readDraft(); bioDraft.rows.splice(Number(b.dataset.bx), 1); if (!bioDraft.rows.length) bioDraft.rows.push({ label: '', url: '' }); renderBio(clientId); }); });
+      f.addEventListener('submit', function (e) {
+        e.preventDefault(); readDraft();
+        api('POST', '/api/clients/' + clientId + '/bio', { slug: bioDraft.slug, title: bioDraft.title, intro: bioDraft.intro, links: bioDraft.rows,
+          showPosts: bioDraft.posts, published: bioDraft.pub }).then(function (x) {
+          if (x.status !== 200) { $('pbio-err').textContent = x.data.error; return; }
+          bioEdit = false; bioDraft = null; bioData = { clientId: clientId, d: x.data }; toast(x.data.page.published ? 'Page saved and published' : 'Page saved; it isn’t published yet'); renderBio(clientId);
+        });
+      });
+    }
   }
   function loadFeeds(clientId, pd) {
     api('GET', '/api/clients/' + clientId + '/feeds').then(function (r) {
