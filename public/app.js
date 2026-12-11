@@ -1894,10 +1894,17 @@
       return hay.indexOf(qtext) >= 0 || (qdigits.length >= 4 && (l.phone || '').replace(/[^0-9]/g, '').indexOf(qdigits) >= 0);
     };
     var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && (!leadMine || (l.assignedTo === d.me && !l.erased)) && (!leadDue || isDue(l)) && matches(l); });
-    if (list.length) html += '<div class="tw"><table><thead><tr><th>Lead</th><th>Form</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (l) {
-      if (l.erased) return '<tr><td class="muted">Erased</td><td class="small">' + esc(l.formName) + '</td><td class="small">' + esc(when(l.submittedAt)) + '</td><td></td><td></td></tr>';
+    // Bulk: tick several leads, then set a status and/or an assignee for all of them (one update per lead, in turn).
+    var bulk = d.edit && list.filter(function (l) { return !l.erased; }).length > 1;
+    if (list.length && bulk) html += '<div class="row" id="mlb-bar" role="group" aria-label="Selected leads"><span class="small muted" id="mlb-n">Tick leads to update several at once</span>' +
+      '<select class="inline small" id="mlb-st" aria-label="Status for the selected leads"><option value="">Status…</option>' + Object.keys(LEAD_STATUS).map(function (k) { return '<option value="' + k + '">' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' +
+      (d.team && d.team.length ? '<select class="inline small" id="mlb-as" aria-label="Assign the selected leads"><option value="-">Assign to…</option><option value="">Unassigned</option>' + d.team.map(function (t) { return '<option value="' + esc(t.email) + '">' + esc(t.name) + (t.email === d.me ? ' (me)' : '') + '</option>'; }).join('') + '</select>' : '') +
+      '<button class="btn btn-s btn-p" id="mlb-go" disabled>Apply</button></div>';
+    if (list.length) html += '<div class="tw"><table><thead><tr>' + (bulk ? '<th><input type="checkbox" id="mlb-all" aria-label="Select all leads shown"></th>' : '') + '<th>Lead</th><th>Form</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (l) {
+      var tick = bulk ? '<td>' + (l.erased ? '' : '<input type="checkbox" data-mlk="' + l.id + '" aria-label="Select ' + esc(l.name || 'this lead') + '">') + '</td>' : '';
+      if (l.erased) return '<tr>' + tick + '<td class="muted">Erased</td><td class="small">' + esc(l.formName) + '</td><td class="small">' + esc(when(l.submittedAt)) + '</td><td></td><td></td></tr>';
       var st = LEAD_STATUS[l.status] || ['', ''];
-      return '<tr><td><b>' + esc(l.name || 'No name given') + '</b>' + (l.email ? '<div class="small"><a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a></div>' : '') +
+      return '<tr>' + tick + '<td><b>' + esc(l.name || 'No name given') + '</b>' + (l.email ? '<div class="small"><a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a></div>' : '') +
         (l.phone ? '<div class="small"><a href="tel:' + esc(l.phone) + '">' + esc(l.phone) + '</a></div>' : '') +
         (l.answers.length ? '<details class="small"><summary>Answers</summary>' + l.answers.map(function (a) { return '<div><span class="muted">' + esc(a.name.replace(/_/g, ' ')) + ':</span> ' + esc(a.value) + '</div>'; }).join('') + '</details>' : '') +
         (l.note ? '<div class="small muted">Note: ' + esc(l.note) + (l.notes && l.notes[0] && l.notes[0].body === l.note ? ' <span class="muted">· ' + esc(who(l.notes[0].by)) + ', ' + esc(when(l.notes[0].at)) + '</span>' : '') + '</div>' : '') +
@@ -1934,6 +1941,28 @@
     box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
     if ($('ml-mine')) $('ml-mine').addEventListener('click', function () { leadMine = !leadMine; renderLeads(clientId); });
     if ($('ml-due')) $('ml-due').addEventListener('click', function () { leadDue = !leadDue; renderLeads(clientId); });
+    if ($('mlb-bar')) {
+      var ticked = function () { return [].slice.call(box.querySelectorAll('[data-mlk]:checked')).map(function (c) { return c.dataset.mlk; }); };
+      var bar = function () { var n = ticked().length; $('mlb-n').textContent = n ? n + ' selected' : 'Tick leads to update several at once';
+        $('mlb-go').disabled = !n || (!$('mlb-st').value && (!$('mlb-as') || $('mlb-as').value === '-')); };
+      box.querySelectorAll('[data-mlk]').forEach(function (c) { c.addEventListener('change', bar); });
+      $('mlb-st').addEventListener('change', bar); if ($('mlb-as')) $('mlb-as').addEventListener('change', bar);
+      $('mlb-all').addEventListener('change', function () { var on = this.checked; box.querySelectorAll('[data-mlk]').forEach(function (c) { c.checked = on; }); bar(); });
+      $('mlb-go').addEventListener('click', function () {
+        var ids = ticked(), body = {};
+        if ($('mlb-st').value) body.status = $('mlb-st').value;
+        if ($('mlb-as') && $('mlb-as').value !== '-') body.assignedTo = $('mlb-as').value;
+        if (!ids.length || !Object.keys(body).length) return;
+        if (ids.length > 5 && !confirm('Update ' + ids.length + ' leads?')) return;
+        this.disabled = true; this.textContent = 'Working…';
+        var ok = 0, failed = [], i = 0;
+        var next = function () {
+          if (i >= ids.length) { toast((ok ? ok + (ok === 1 ? ' lead updated' : ' leads updated') : 'Nothing changed') + (failed.length ? '; ' + failed.length + ' didn’t work: ' + failed[0] : '')); return loadLeads(clientId); }
+          api('POST', '/api/leads/' + ids[i++], body).then(function (x) { if (x.status === 200) ok++; else failed.push((x.data && x.data.error) || 'error'); next(); });
+        };
+        next();
+      });
+    }
     box.querySelectorAll('[data-mlu]').forEach(function (inp) {
       inp.addEventListener('change', function () {
         api('POST', '/api/leads/' + inp.dataset.mlu, { followUpOn: inp.value }).then(function (x) {
