@@ -1,0 +1,176 @@
+// Lead ads leads (079): people who fill in a client's Facebook or Instagram lead form are read from each of the
+// client's connected Pages (Meta Lead Ads, leads_retrieval) about every 15 minutes and on "Get new leads". New leads
+// are emailed (name and form only, never the answers) to the team with Ads edit access for the client. The team
+// marks each lead new, contacted, qualified or not a fit, adds a note, downloads them as CSV, or erases one (its
+// answers, name, email and phone are cleared; the row stays so it isn't read in again).
+//
+//   GET  /api/clients/:id/leads              leads (newest 300), counts, Pages read          ads: view
+//   POST /api/clients/:id/leads/sync         read new leads now                              ads: edit
+//   GET  /api/clients/:id/leads/csv          CSV download (server.ts)                         ads: view
+//   POST /api/leads/:id {status?, note?}     mark or note a lead                             ads: edit
+//   POST /api/leads/:id/erase                clear its personal data                         ads: edit
+import { query, asMember, type DbConfig } from './db.ts';
+import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+import { MetaError, type Meta, type MetaLead } from './meta.ts';
+import type { Mailer } from './mail.ts';
+
+type Member = SignedIn & { workspace: Workspace };
+interface Connections { accessToken(connectionId: string): Promise<string> }
+const STATUSES = ['new', 'contacted', 'qualified', 'not_fit'];
+const FIRST_LOOK_DAYS = 90;   // Meta keeps leads for 90 days
+const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+/** Name, email and phone from a lead form's answers (Meta's standard field names, then anything that looks like one). */
+export function leadContact(answers: { name: string; value: string }[]) {
+  const by = (...keys: string[]) => answers.find(a => keys.includes(a.name.toLowerCase()))?.value.trim() ?? '';
+  const name = by('full_name', 'name') || [by('first_name'), by('last_name')].filter(Boolean).join(' ');
+  const email = by('email', 'work_email') || answers.find(a => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.value.trim()))?.value.trim() || '';
+  const phone = by('phone_number', 'phone', 'work_phone_number');
+  return { name: name.slice(0, 300), email: email.slice(0, 300), phone: phone.slice(0, 100) };
+}
+
+/** One CSV cell: quoted, and a leading = + - @ made harmless for spreadsheets (plain numbers like +1 214 555 0101 kept). */
+const cell = (v: unknown) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[0-9][0-9 ().-]*$/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
+
+export function createLeads(o: { db: DbConfig; connections: Connections; meta: Meta; mailer?: Mailer; publicUrl: string; now?: () => Date }) {
+  const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
+  const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
+  const now = o.now ?? (() => new Date());
+
+  function may(m: Member, clientId: string, level: 'view' | 'edit') {
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('ads', :'l'));`, { c: clientId, l: level });
+    if (!ok) throw new AuthError(403, level === 'view' ? 'Your role doesn’t include ads for this client' : 'Your role can’t change this client’s leads');
+  }
+
+  function list(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
+      'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
+          'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
+          'erased', erased_at IS NOT NULL) ORDER BY submitted_at DESC), '[]') FROM (SELECT * FROM ad_leads WHERE client_id = :'c'::uuid ORDER BY submitted_at DESC LIMIT 300) l),
+      'counts', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) AS n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL GROUP BY status) x),
+      'pages', (SELECT coalesce(json_agg(json_build_object('pageId', p.external_id, 'label', p.label, 'checkedAt', s.checked_at, 'forms', s.forms, 'error', s.error) ORDER BY p.label), '[]')
+        FROM (SELECT DISTINCT ON (pr.external_id) pr.external_id, pr.label FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+              WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND c.status = 'connected') p
+        LEFT JOIN ad_lead_syncs s ON s.client_id = :'c'::uuid AND s.page_id = p.external_id),
+      'edit', current_can('ads', 'edit'));`, { c: clientId });
+    return d;
+  }
+
+  /** Reads new leads from each of the client's connected Pages. Returns the new leads. */
+  async function syncClient(clientId: string): Promise<{ id: string; name: string; formName: string }[]> {
+    const pages = q<{ pageId: string; conn: string; since: string | null }[]>(`SELECT coalesce(json_agg(json_build_object('pageId', p.external_id, 'conn', p.conn, 'since', s.since)), '[]')
+      FROM (SELECT DISTINCT ON (pr.external_id) pr.external_id, c.id AS conn FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+            WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND c.status = 'connected' ORDER BY pr.external_id, c.connected_at DESC) p
+      LEFT JOIN ad_lead_syncs s ON s.client_id = :'c'::uuid AND s.page_id = p.external_id;`, { c: clientId });
+    const fresh: { id: string; name: string; formName: string }[] = [];
+    for (const p of pages) {
+      let forms = 0, error = '', newest = p.since;
+      try {
+        const since = p.since ? new Date(new Date(p.since).getTime() - 60_000) : new Date(now().getTime() - FIRST_LOOK_DAYS * 86400_000);
+        const r = await o.meta.leads(await o.connections.accessToken(p.conn), p.pageId, since);
+        forms = r.forms;
+        const rows = r.leads.map((l: MetaLead) => ({ ...l, ...leadContact(l.answers), answers: l.answers.slice(0, 50).map(a => ({ name: a.name.slice(0, 200), value: a.value.slice(0, 2000) })) }));
+        for (const l of rows) if (!Number.isNaN(Date.parse(l.at)) && (!newest || Date.parse(l.at) > Date.parse(newest))) newest = new Date(l.at).toISOString();
+        if (rows.length) fresh.push(...q<{ id: string; name: string; formName: string }[]>(`WITH ins AS (
+            INSERT INTO ad_leads (agency_id, client_id, source, ext_id, page_id, form_id, form_name, campaign, ad, platform, name, email, phone, answers, submitted_at)
+            SELECT c.agency_id, c.id, 'meta', left(l.id, 100), :'pg', left(l."formId", 100), left(l."formName", 300), left(l.campaign, 300), left(l.ad, 300), left(l.platform, 20),
+              l.name, l.email, l.phone, l.answers, l.at
+            FROM clients c, jsonb_to_recordset(:'rows'::jsonb) AS l(id text, "formId" text, "formName" text, campaign text, ad text, platform text, name text, email text, phone text, answers jsonb, at timestamptz)
+            WHERE c.id = :'c'::uuid
+            ON CONFLICT (source, ext_id) DO NOTHING RETURNING id, name, form_name)
+          SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'formName', form_name)), '[]') FROM ins;`, { c: clientId, pg: p.pageId, rows: JSON.stringify(rows) }));
+      } catch (e) {
+        error = e instanceof MetaError ? (e.status === 403 ? 'Meta didn’t allow reading leads. Reconnect Meta with a Page admin and allow lead access.' : e.message)
+          : e instanceof AuthError ? e.message : 'Couldn’t read leads';
+        if (!(e instanceof MetaError || e instanceof AuthError)) console.error('leads', (e as Error).message);
+      }
+      q(`INSERT INTO ad_lead_syncs (client_id, page_id, agency_id, checked_at, since, forms, error) SELECT id, :'pg', agency_id, now(), nullif(:'s', '')::timestamptz, :'f'::int, nullif(:'e', '')
+           FROM clients WHERE id = :'c'::uuid
+         ON CONFLICT (client_id, page_id) DO UPDATE SET checked_at = now(), since = coalesce(EXCLUDED.since, ad_lead_syncs.since), forms = EXCLUDED.forms, error = EXCLUDED.error;
+         SELECT 'null'::json;`, { c: clientId, pg: p.pageId, s: newest ?? '', f: String(forms), e: error.slice(0, 300) });
+    }
+    if (fresh.length) await tell(clientId, fresh).catch(e => console.error('lead email', (e as Error).message));
+    return fresh;
+  }
+
+  async function sync(m: Member, clientId: string) {
+    may(m, clientId, 'edit');
+    const fresh = await syncClient(clientId);
+    return { added: fresh.length, ...list(m, clientId) };
+  }
+
+  /** Every 15 minutes: clients with a connected Meta Page, read when not read for about 15 minutes. */
+  async function tick(): Promise<number> {
+    const due = q<string[]>(`SELECT coalesce(json_agg(DISTINCT pr.client_id), '[]') FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+      JOIN clients cl ON cl.id = pr.client_id
+      WHERE pr.kind = 'meta_page' AND c.status = 'connected' AND cl.archived_at IS NULL AND agency_may_act(cl.agency_id)
+        AND NOT EXISTS (SELECT 1 FROM ad_lead_syncs s WHERE s.client_id = pr.client_id AND s.page_id = pr.external_id AND s.checked_at > now() - interval '14 minutes');`);
+    let n = 0;
+    for (const c of due.slice(0, 200)) n += (await syncClient(c)).length;
+    return n;
+  }
+
+  /** Emails the team with Ads edit access for the client about new leads (names and forms only). */
+  async function tell(clientId: string, fresh: { name: string; formName: string }[]) {
+    if (!o.mailer?.enabled) return;
+    const d = q<{ to: string[]; client: string; agency: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
+        'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
+               WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'ads', 'edit')))
+      FROM clients c JOIN agencies a ON a.id = c.agency_id WHERE c.id = :'c'::uuid;`, { c: clientId });
+    if (!d?.to.length) return;
+    const subject = `${d.client}: ${fresh.length === 1 ? '1 new lead' : `${fresh.length} new leads`}`;
+    const lines = fresh.slice(0, 20).map(l => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}`);
+    const link = `${o.publicUrl.replace(/\/$/, '')}/?client=${clientId}&tab=media`;
+    const more = fresh.length > 20 ? `\nand ${fresh.length - 20} more` : '';
+    const text = `New leads from ${d.client}'s lead forms:\n\n${lines.join('\n')}${more}\n\nSee and follow up: ${link}`;
+    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
+      (more ? `<p>${esc(more.trim())}</p>` : '') + `<p><a href="${esc(link)}">See and follow up</a></p></div>`;
+    for (const to of d.to) await o.mailer.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead email', (e as Error).message));
+  }
+
+  function lead(m: Member, id: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new AuthError(404, 'Lead not found');
+    const l = as<{ clientId: string; erased: boolean } | null>(m, `SELECT json_build_object('clientId', client_id, 'erased', erased_at IS NOT NULL) FROM ad_leads WHERE id = :'l'::uuid;`, { l: id });
+    if (!l) throw new AuthError(404, 'Lead not found');
+    may(m, l.clientId, 'edit');
+    return l;
+  }
+
+  function update(m: Member, id: string, b: Record<string, unknown>) {
+    const l = lead(m, id);
+    if (l.erased) throw new AuthError(409, 'This lead was erased');
+    const status = b.status === undefined ? null : String(b.status);
+    if (status !== null && !STATUSES.includes(status)) throw new AuthError(400, 'Choose new, contacted, qualified or not a fit');
+    const note = b.note === undefined ? null : String(b.note).trim();
+    if (note !== null && note.length > 2000) throw new AuthError(400, 'Keep the note to 2,000 characters');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END, updated_by = :'actor', updated_at = now()
+      WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '' });
+    return { ok: true };
+  }
+
+  function erase(m: Member, id: string) {
+    lead(m, id);
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE ad_leads SET name = '', email = '', phone = '', answers = '[]', note = '', erased_at = now(), erased_by = :'actor' WHERE id = :'l'::uuid AND erased_at IS NULL; COMMIT;`,
+      { actor: m.email, l: id });
+    return { ok: true };
+  }
+
+  function csv(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const d = as<{ client: string; rows: Record<string, any>[] }>(m, `SELECT json_build_object('client', (SELECT name FROM clients WHERE id = :'c'::uuid),
+      'rows', (SELECT coalesce(json_agg(l ORDER BY l.submitted_at DESC), '[]') FROM (SELECT submitted_at, name, email, phone, status, note, form_name, campaign, ad, platform, answers
+        FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL) l));`, { c: clientId });
+    const keys: string[] = [];
+    for (const r of d.rows) for (const a of r.answers as { name: string }[]) if (!keys.includes(a.name)) keys.push(a.name);
+    const head = ['Submitted', 'Name', 'Email', 'Phone', 'Status', 'Note', 'Form', 'Campaign', 'Ad', 'Platform', ...keys];
+    const lines = d.rows.map(r => [r.submitted_at, r.name, r.email, r.phone, r.status.replace('_', ' '), r.note, r.form_name, r.campaign, r.ad, r.platform,
+      ...keys.map(k => (r.answers as { name: string; value: string }[]).find(a => a.name === k)?.value ?? '')].map(cell).join(','));
+    return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
+  }
+
+  return { list, sync, syncClient, tick, update, erase, csv };
+}
+export type Leads = ReturnType<typeof createLeads>;

@@ -1505,7 +1505,7 @@
       if (d.linkedin) html += tiktokResults(Object.assign({ currency: p.currency, title: 'LinkedIn Ads' }, d.linkedin));
       if (d.pinterest) html += tiktokResults(Object.assign({ currency: p.currency, title: 'Pinterest Ads' }, d.pinterest));
 
-      html += '<div id="mr"></div>';
+      html += '<div id="mr"></div><div id="mlead"></div>';
 
       // Paid keyword analysis
       var k = d.keywords, verdict = { 'paid opportunity': 'p-good', 'support organic': 'p-info', 'ranks organically': '', 'no data': '' };
@@ -1518,6 +1518,7 @@
       html += '</div>';
       $('panel').innerHTML = html;
       loadRules(clientId, two);
+      loadLeads(clientId);
 
       if ($('cc-move')) $('cc-move').addEventListener('click', function () {
         var sg = d.channels.suggestion, btn = this;
@@ -1563,6 +1564,69 @@
   var RULE_ACT = { pause: 'Pause the campaign', lower_budget: 'Lower its daily budget', raise_budget: 'Raise its daily budget', block_terms: 'Block those search terms', flag: 'Flag it for a person' };
   var RULE_OUT = { done: ['Done', 'p-good'], proposed: ['Proposed', 'p-info'], waiting_approval: ['Waiting for approval', 'p-warn'], blocked: ['Stopped by guardrails', 'p-warn'], failed: ['Failed', 'p-bad'] };
   var ruleForm = null;
+  // Lead ads: people who filled in the client's Facebook or Instagram lead forms, with follow-up status and notes.
+  var LEAD_STATUS = { 'new': ['New', 'p-info'], contacted: ['Contacted', ''], qualified: ['Qualified', 'p-good'], not_fit: ['Not a fit', 'p-warn'] };
+  var leadFilter = '', leadData = null;
+  function loadLeads(clientId, fresh) {
+    (fresh ? Promise.resolve(fresh) : api('GET', '/api/clients/' + clientId + '/leads')).then(function (r) {
+      if (!$('mlead') || route.client !== clientId || r.status !== 200) return;
+      leadData = r.data; renderLeads(clientId);
+    });
+  }
+  function renderLeads(clientId) {
+    var box = $('mlead'), d = leadData; if (!box || !d) return;
+    var total = Object.keys(d.counts).reduce(function (s, k) { return s + d.counts[k]; }, 0);
+    var html = '<div class="card"><div class="card-h"><h3>Leads from lead forms</h3><div class="row">' + (d.edit && d.pages.length ? '<button class="btn btn-s" id="ml-sync">Get new leads</button>' : '') +
+      (total ? '<a class="btn btn-s" href="/api/clients/' + clientId + '/leads/csv" download>Download CSV</a>' : '') + '</div></div><div class="card-b">';
+    if (!d.pages.length) html += '<p class="small muted">Connect the client’s Meta account with its Facebook Page (Connected accounts) to bring in people who fill in its Facebook and Instagram lead forms. New leads arrive about every 15 minutes and the team is emailed.</p>';
+    else html += '<p class="small muted">' + d.pages.map(function (pg) {
+      return esc(pg.label) + ': ' + (pg.error ? '<span class="err">' + esc(pg.error) + '</span>' : pg.checkedAt ? num(pg.forms) + ' lead form' + (pg.forms === 1 ? '' : 's') + ', checked ' + esc(when(pg.checkedAt)) : 'not checked yet');
+    }).join(' · ') + '. New leads arrive about every 15 minutes; the team with Ads edit access is emailed.</p>';
+    if (total) html += '<div class="row" role="group" aria-label="Show leads">' + [['', 'All (' + total + ')']].concat(Object.keys(LEAD_STATUS).map(function (k) { return [k, LEAD_STATUS[k][0] + ' (' + (d.counts[k] || 0) + ')']; })).map(function (f) {
+      return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') + '</div>';
+    var list = d.leads.filter(function (l) { return !leadFilter || (l.status === leadFilter && !l.erased); });
+    if (list.length) html += '<div class="tw"><table><thead><tr><th>Lead</th><th>Form</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (l) {
+      if (l.erased) return '<tr><td class="muted">Erased</td><td class="small">' + esc(l.formName) + '</td><td class="small">' + esc(when(l.submittedAt)) + '</td><td></td><td></td></tr>';
+      var st = LEAD_STATUS[l.status] || ['', ''];
+      return '<tr><td><b>' + esc(l.name || 'No name given') + '</b>' + (l.email ? '<div class="small"><a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a></div>' : '') +
+        (l.phone ? '<div class="small"><a href="tel:' + esc(l.phone) + '">' + esc(l.phone) + '</a></div>' : '') +
+        (l.answers.length ? '<details class="small"><summary>Answers</summary>' + l.answers.map(function (a) { return '<div><span class="muted">' + esc(a.name.replace(/_/g, ' ')) + ':</span> ' + esc(a.value) + '</div>'; }).join('') + '</details>' : '') +
+        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + '</td>' +
+        '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
+        '<td class="small">' + esc(when(l.submittedAt)) + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
+          return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') + '</td>' +
+        '<td>' + (d.edit ? '<div class="row"><button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div>' : '') + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+    else if (total) html += '<p class="small muted">No leads with this status.</p>';
+    else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
+    box.innerHTML = html + '</div></div>';
+    if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {
+      var b = this; b.disabled = true; b.textContent = 'Checking…';
+      api('POST', '/api/clients/' + clientId + '/leads/sync', {}).then(function (x) {
+        if (x.status !== 200) { b.disabled = false; b.textContent = 'Get new leads'; return toast(x.data.error); }
+        toast(x.data.added ? (x.data.added === 1 ? '1 new lead' : x.data.added + ' new leads') : 'No new leads'); loadLeads(clientId, x);
+      });
+    });
+    box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
+    box.querySelectorAll('[data-mls]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        api('POST', '/api/leads/' + sel.dataset.mls, { status: sel.value }).then(function (x) { if (x.status !== 200) return toast(x.data.error); loadLeads(clientId); });
+      });
+    });
+    box.querySelectorAll('[data-mln]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var l = d.leads.filter(function (x) { return x.id === b.dataset.mln; })[0];
+        var note = prompt('Note for ' + (l.name || 'this lead'), l.note || ''); if (note === null) return;
+        api('POST', '/api/leads/' + l.id, { note: note }).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Note saved'); loadLeads(clientId); });
+      });
+    });
+    box.querySelectorAll('[data-mle]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm erase'; b.classList.add('btn-p'); return; }
+        api('POST', '/api/leads/' + b.dataset.mle + '/erase', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Lead erased'); loadLeads(clientId); });
+      });
+    });
+  }
   function loadRules(clientId, two) {
     api('GET', '/api/clients/' + clientId + '/media-rules').then(function (r) {
       if (!$('mr') || route.client !== clientId || r.status !== 200) return;

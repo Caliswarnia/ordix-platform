@@ -3,17 +3,18 @@
 //
 // Permissions: ads_read and page listing for the dashboards, plus ads_management and pages_manage_ads so the
 // paid media builder can create, launch, pause and change campaigns, plus pages_manage_posts, instagram_basic and
-// instagram_content_publish for social posting (owner decisions 2026-12-05). Set META_WRITE=0
+// instagram_content_publish for social posting (owner decisions 2026-12-05), plus leads_retrieval to read lead form answers. Set META_WRITE=0
 // to ask for read-only permissions again. Ordix asks only for what it uses; never business_management.
 // Meta has no refresh token: the short-lived token is exchanged for a long-lived one (about 60 days),
 // after which the person reconnects. Version: Marketing API v25.0 (released 2026-02-18); set META_API_VERSION to move.
 import type { FetchFn } from './google.ts';
 
 const READ_SCOPES = ['email', 'ads_read', 'pages_show_list', 'pages_read_engagement'];
-const WRITE_SCOPES = ['ads_management', 'pages_manage_ads', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish', 'pages_read_user_content', 'pages_manage_engagement', 'instagram_manage_comments'];
+const WRITE_SCOPES = ['ads_management', 'pages_manage_ads', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish', 'pages_read_user_content', 'pages_manage_engagement', 'instagram_manage_comments', 'leads_retrieval'];
 export const META_SCOPES = process.env.META_WRITE === '0' ? READ_SCOPES : [...READ_SCOPES, ...WRITE_SCOPES];
 export const META_VERSION = process.env.META_API_VERSION ?? 'v25.0';
 
+export interface MetaLead { id: string; formId: string; formName: string; at: string; campaign: string; ad: string; platform: string; answers: { name: string; value: string }[] }
 export interface MetaApp { clientId: string; clientSecret: string; redirectUri: string }
 export class MetaError extends Error {
   status: number; reconnect: boolean;
@@ -101,6 +102,20 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     },
     async revoke(token: string) {
       try { await f(graph('me/permissions', { access_token: token }), { method: 'DELETE' }); } catch { /* best effort */ }
+    },
+    /** A Page's lead forms and the leads sent since a time (Lead Ads; needs leads_retrieval and the Page's token). */
+    async leads(token: string, pageId: string, since: Date | null): Promise<{ forms: number; leads: MetaLead[] }> {
+      const pt = await pageToken(token, pageId);
+      const forms = await all(`${pageId}/leadgen_forms`, pt, { fields: 'id,name,status' });
+      const out: MetaLead[] = [];
+      for (const fm of forms.slice(0, 50)) {
+        const params: Record<string, string> = { fields: 'id,created_time,field_data,ad_name,campaign_name,platform' };
+        if (since) params.filtering = JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: Math.floor(since.getTime() / 1000) }]);
+        for (const l of await all(`${fm.id}/leads`, pt, params)) out.push({ id: String(l.id), formId: String(fm.id), formName: String(fm.name ?? ''), at: String(l.created_time),
+          campaign: String(l.campaign_name ?? ''), ad: String(l.ad_name ?? ''), platform: String(l.platform ?? ''),
+          answers: (l.field_data ?? []).map((x: { name: string; values?: string[] }) => ({ name: String(x.name ?? ''), value: (x.values ?? []).join(', ') })) });
+      }
+      return { forms: forms.length, leads: out };
     },
     async adAccounts(token: string): Promise<{ id: string; label: string }[]> {
       const rows = await all('me/adaccounts', token, { fields: 'id,name,currency,account_status' });

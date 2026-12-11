@@ -24,6 +24,8 @@ const { cfg, drop } = freshDb('social');
 let server: Server, base = '';
 const posts: { path: string; body: URLSearchParams }[] = [];
 let igNotReadyOnce = true, reelChecks = 0;
+const leadFilters: (string | null)[] = [];
+let leadList: unknown[] = [];
 
 const fakeMeta: FetchFn = async (url, init) => {
   const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
@@ -50,6 +52,9 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === 'me/permissions') return json(200, { data: [] });
   if (p === 'me/adaccounts') return json(200, { data: [] });
   if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Echelon Staffing Solutions', access_token: 'page-token-222' }, { id: '333', name: 'Echelon Careers', access_token: 'page-token-333' }] });
+  if (p === '222/leadgen_forms') return q.get('access_token') === 'page-token-222' ? json(200, { data: [{ id: 'form-1', name: 'Forklift applicants', status: 'ACTIVE' }] }) : json(400, { error: { code: 190 } });
+  if (p === '333/leadgen_forms') return json(403, { error: { code: 200, message: 'Requires leads_retrieval' } });
+  if (p === 'form-1/leads') { leadFilters.push(q.get('filtering')); return json(200, { data: leadList }); }
   if (p === '222') return json(200, { instagram_business_account: { id: 'ig-777' } });
   if (p === 'reel-container') return json(200, { status_code: reelChecks++ < 1 ? 'IN_PROGRESS' : 'FINISHED' });
   if (p === '333') return json(200, {});
@@ -562,4 +567,48 @@ test('link-in-bio page: social editors set it up; the public page shows links an
   await save({ published: false });
   assert.equal((await fetch(`${base}/bio/echelon`)).status, 404, 'unpublished again');
   assert.equal((await go('l0')).status, 404);
+});
+
+test('lead ads: leads are read from each connected Page, emailed, marked, downloaded as CSV and erased', async () => {
+  leadList = [
+    { id: 'lead-1', created_time: '2026-12-10T15:00:00+0000', campaign_name: 'Forklift hiring', ad_name: 'Video A', platform: 'fb',
+      field_data: [{ name: 'full_name', values: ['Ana Reyes'] }, { name: 'email', values: ['ana@example.com'] }, { name: 'phone_number', values: ['+12145550101'] }, { name: 'years_experience', values: ['=2+3'] }] },
+    { id: 'lead-2', created_time: '2026-12-11T09:00:00+0000', platform: 'ig', field_data: [{ name: 'first_name', values: ['Ben'] }, { name: 'last_name', values: ['Cho'] }, { name: 'work_email', values: ['ben@example.com'] }] }];
+  assert.equal((await other('GET', `/api/clients/${echelon}/leads`)).status, 403);
+  mailOn = true; const before = sent.length;
+  const r = await buyer('POST', `/api/clients/${echelon}/leads/sync`, {});
+  mailOn = false;
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.added, 2);
+  assert.deepEqual(r.data.leads.map((l: any) => [l.name, l.email, l.phone, l.formName, l.status]),
+    [['Ben Cho', 'ben@example.com', '', 'Forklift applicants', 'new'], ['Ana Reyes', 'ana@example.com', '+12145550101', 'Forklift applicants', 'new']]);
+  const pages = Object.fromEntries(r.data.pages.map((p: any) => [p.pageId, p]));
+  assert.deepEqual([pages['222'].forms, pages['222'].error], [1, null]);
+  assert.match(pages['333'].error, /allow lead access/);
+  const mails = sent.slice(before);
+  assert.ok(mails.length >= 1 && mails.every(m => m.subject === 'Echelon Staffing Solutions: 2 new leads'), JSON.stringify(mails.map(m => m.subject)));
+  assert.match(mails[0].text, /Ana Reyes \(Forklift applicants\)/); assert.doesNotMatch(mails[0].text, /ana@example\.com|2145550101/, 'no contact details in email');
+
+  const again = (await owner('POST', `/api/clients/${echelon}/leads/sync`, {})).data;
+  assert.equal(again.added, 0, 'read once');
+  assert.match(JSON.parse(leadFilters.at(-1)!)[0].operator, /GREATER_THAN/);
+  assert.equal(JSON.parse(leadFilters.at(-1)!)[0].value, Date.parse('2026-12-11T09:00:00Z') / 1000 - 60, 'reads from the newest lead seen');
+
+  const ana = again.leads.find((l: any) => l.name === 'Ana Reyes'), ben = again.leads.find((l: any) => l.name === 'Ben Cho');
+  assert.match((await buyer('POST', `/api/leads/${ana.id}`, { status: 'hired' })).data.error, /Choose new/);
+  assert.equal((await buyer('POST', `/api/leads/${ana.id}`, { status: 'contacted', note: 'Called, interview Monday' })).status, 200);
+  assert.equal((await other('POST', `/api/leads/${ana.id}`, { status: 'qualified' })).status, 404);
+  const csv = await owner('GET', `/api/clients/${echelon}/leads/csv`);
+  assert.equal(csv.status, 200);
+  assert.match(csv.data, /^"Submitted","Name","Email","Phone","Status","Note","Form","Campaign","Ad","Platform",.*"years_experience"\r\n/);
+  assert.match(csv.data, /"Ana Reyes","ana@example.com","\+12145550101","contacted","Called, interview Monday"/);
+  assert.match(csv.data, /"'=2\+3"/, 'formulas made harmless');
+  assert.equal((await other('GET', `/api/clients/${echelon}/leads/csv`)).status, 403);
+  assert.equal((await buyer('POST', `/api/leads/${ben.id}/erase`, {})).status, 200);
+  const after = (await owner('GET', `/api/clients/${echelon}/leads`)).data;
+  const b2 = after.leads.find((l: any) => l.id === ben.id);
+  assert.deepEqual([b2.name, b2.email, b2.answers, b2.erased], ['', '', [], true]);
+  assert.deepEqual(after.counts, { contacted: 1 });
+  assert.equal((await buyer('POST', `/api/leads/${ben.id}`, { status: 'qualified' })).status, 409);
+  assert.equal((await owner('POST', `/api/clients/${echelon}/leads/sync`, {})).data.added, 0, 'an erased lead isn’t read in again');
 });

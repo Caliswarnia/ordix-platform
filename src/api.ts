@@ -149,6 +149,7 @@
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
 //   GET  /api/clients/:id/web-analytics   Ordix's own page-view stats, last 30 days vs the 30 before   seo: view
 //   POST /api/clients/:id/web-analytics/enable|disable|rotate  the tracking script and its key   site: edit
+//   GET  /api/clients/:id/leads           lead ads leads (POST .../leads/sync reads new ones; /api/leads/:id marks, /erase clears)   ads: view / edit
 //   GET  /api/clients/:id/bio             link-in-bio page settings and clicks (POST saves it)          social: view / edit
 //   GET  /api/clients/:id/gbp             Business Profile reviews, rating, posts (live from Google)   seo: view
 //   POST /api/clients/:id/gbp/posts       { summary, ctaType?, ctaUrl? } publish a post, 10 a day   seo: approve, or edit when live actions are immediate
@@ -228,6 +229,7 @@ import type { Social } from './social.ts';
 import type { Feeds } from './feeds.ts';
 import type { Review } from './review.ts';
 import type { Bio } from './bio.ts';
+import type { Leads } from './leads.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
@@ -281,7 +283,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; rules: MediaRules; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds; review: Review; bio: Bio }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; rules: MediaRules; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds; review: Review; bio: Bio; leads: Leads }) {
   const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
@@ -503,6 +505,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.feeds(m, clientId);
       if (method === 'GET' && parts[3] === 'review-links' && parts.length === 4) return o.review.list(m, clientId);
       if (method === 'GET' && parts[3] === 'bio' && parts.length === 4) return o.bio.get(m, clientId);
+      if (method === 'GET' && parts[3] === 'leads' && parts.length === 4) return o.leads.list(m, clientId);
+      if (method === 'POST' && parts[3] === 'leads' && parts[4] === 'sync' && parts.length === 5) return await o.leads.sync(m, clientId);
       if (method === 'POST' && parts[3] === 'bio' && parts.length === 4) return o.bio.save(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'review-links' && parts.length === 4) return o.review.make(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'feeds' && parts.length === 4) return o.feeds.addFeed(m, clientId, await body(req));
@@ -780,6 +784,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
     if (method === 'POST' && parts[1] === 'snippets' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.social.removeSnippet(m, parts[2]);
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.feeds.removeFeed(m, parts[2]);
+    if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.leads.update(m, parts[2], await body(req));
+    if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts[3] === 'erase' && parts.length === 4) return o.leads.erase(m, parts[2]);
     if (method === 'POST' && parts[1] === 'review-links' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.review.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'check' && parts.length === 4) return o.feeds.checkNow(m, parts[2]);
     if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {

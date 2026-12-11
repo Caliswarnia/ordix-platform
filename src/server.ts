@@ -66,6 +66,7 @@ import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } f
 import { createPublicApi } from './publicapi.ts';
 import { createReview } from './review.ts';
 import { createBio, BIO_HEADERS } from './bio.ts';
+import { createLeads } from './leads.ts';
 import type { DbConfig } from './db.ts';
 import { BRAND } from './brand.ts';
 
@@ -184,6 +185,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, pinterest: pinterestApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
+  const leads = createLeads({ db: o.db, connections, meta: metaApi, mailer: o.mailer ?? createSesMailer(null), publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const bio = createBio({ db: o.db, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   if (o.socialSchedule) {
@@ -196,6 +198,9 @@ export function createAppServer(o: AppOptions): Server {
     // Blog feeds: new items become drafts, each feed about hourly.
     const feedTick = () => { feeds.runFeeds().catch(e => console.error(e)); };
     setTimeout(feedTick, 7 * 60_000).unref(); setInterval(feedTick, 15 * 60_000).unref();
+    // Lead ads: new leads from each connected Page, about every 15 minutes.
+    const leadTick = () => { leads.tick().catch(e => console.error(e)); };
+    setTimeout(leadTick, 4 * 60_000).unref(); setInterval(leadTick, 15 * 60_000).unref();
   }
   const site = createSiteHealth({ db: o.db, crawl: o.crawl, afterAudit: id => fixAi.afterAudit(id) });
   if (o.siteSchedule) {
@@ -267,7 +272,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds, review, bio });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds, review, bio, leads });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
   const reviewPage = readFileSync(new URL('../public/review.html', import.meta.url));
@@ -361,6 +366,13 @@ export function createAppServer(o: AppOptions): Server {
         res.end(p.xml); return;
       }
       // A batch analysis as CSV (competitors view).
+      const lc = path.match(/^\/api\/clients\/([0-9a-f-]{36})\/leads\/csv$/);
+      if (lc && req.method === 'GET') {
+        const r = leads.csv(auth.require(req), lc[1]);
+        res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+          'content-disposition': `attachment; filename="${r.name.replace(/[^A-Za-z0-9 _-]/g, '').trim().replace(/\s+/g, '-').slice(0, 80) || 'leads'}.csv"` });
+        res.end(r.csv); return;
+      }
       const bc = path.match(/^\/api\/batches\/([0-9a-f-]{36})\/csv$/);
       if (bc && req.method === 'GET') {
         const r = batch.csv(auth.require(req), bc[1]);
