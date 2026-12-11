@@ -4597,7 +4597,7 @@
         if (!typed && !confirm('No password entered. Generate one for them?')) return;
         api('POST', '/api/team/owner', { fullName: name, email: email, password: typed, clientId: forId }).then(function (r) {
           if (r.status !== 200) { $('o-err').textContent = r.data.error; return; }
-          var first = name.split(/\s+/)[0] || name, agency = forName || S.agency.name, url = location.origin + '/', product = forId ? S.agency.name : BRAND;   // client owners see the agency's white-label portal
+          var first = name.split(/\s+/)[0] || name, agency = forName || S.agency.name, url = location.origin + '/', product = BRAND;   // owner request 2026-12-11: invites name the product (BRAND), client owners included
           var msg = r.data.password
             ? 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + product + '.\n\nSign in: ' + url + '\nEmail: ' + email + '\nPassword: ' + r.data.password +
               '\n\nWhen you first sign in you’ll set up an authenticator app, then you can keep this password or choose your own.'
