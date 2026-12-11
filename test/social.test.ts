@@ -756,7 +756,14 @@ test('the week across clients: next post, next 7 days, waiting, failed, leads wa
   const r = await owner('GET', '/api/week');
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const a = r.data.find((x: any) => x.id === c4);
-  assert.deepEqual([a.social, a.ads, a.next7, a.waiting, a.failed, a.leadsWaiting], [true, true, 2, 1, 0, 1]);
+  assert.deepEqual([a.social, a.ads, a.next7, a.waiting, a.failed, a.comments, a.leadsWaiting], [true, true, 2, 1, 0, 0, 1]);
+  query(cfg, `INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at, done_at)
+      SELECT p.id, 'facebook', p.agency_id, p.client_id, 'wk-c' || g, 'Fan', 'Hiring?', now() - (g || ' days')::interval, CASE WHEN g = 2 THEN now() END
+      FROM social_posts p, generate_series(1, 3) g WHERE p.client_id = '${c4}' AND p.message = 'Soon';
+    INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at)
+      SELECT p.id, 'facebook', p.agency_id, p.client_id, 'wk-old', 'Fan', 'Old', now() - interval '20 days' FROM social_posts p WHERE p.client_id = '${c4}' AND p.message = 'Soon';
+    SELECT 'null'::json;`);
+  assert.equal((await owner('GET', '/api/week')).data.find((x: any) => x.id === c4).comments, 2, 'open ones from the last 14 days');
   assert.ok(Date.parse(a.next) - Date.now() > 19 * 3600e3 && Date.parse(a.next) - Date.now() < 21 * 3600e3);
   const firstBusy = r.data.findIndex((x: any) => x.next7 > 0), lastEmpty = r.data.map((x: any) => x.next7 === 0).lastIndexOf(true);
   assert.ok(lastEmpty < firstBusy, 'clients with nothing scheduled come first');

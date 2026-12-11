@@ -1125,7 +1125,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   }
 
   /** The dashboard's week across clients: for each client this member can reach, the next scheduled post, how many posts
-   *  are scheduled in the next 7 days, waiting for approval, or failed in the last 7 days (social view), and new leads
+   *  are scheduled in the next 7 days, waiting for approval, or failed in the last 7 days, comments from the last 14 days
+   *  not replied to or marked done (social view), and new leads
    *  waiting over a day (ads view). Clients with nothing in the next 7 days sort first. */
   function week(m: Member) {
     return as<unknown[]>(m, `SELECT coalesce(json_agg(x ORDER BY (x->>'next7')::int > 0, x->>'name'), '[]') FROM (
@@ -1134,6 +1135,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'next7', CASE WHEN s.ok THEN (SELECT count(*) FROM social_posts p WHERE p.client_id = c.id AND p.status IN ('scheduled','waiting_approval') AND p.scheduled_at > now() AND p.scheduled_at <= now() + interval '7 days') ELSE 0 END,
         'waiting', CASE WHEN s.ok THEN (SELECT count(*) FROM social_posts p WHERE p.client_id = c.id AND p.status = 'waiting_approval') ELSE 0 END,
         'failed', CASE WHEN s.ok THEN (SELECT count(*) FROM social_posts p WHERE p.client_id = c.id AND p.status IN ('failed','partly_published') AND p.updated_at > now() - interval '7 days') ELSE 0 END,
+        'comments', CASE WHEN s.ok THEN (SELECT count(*) FROM social_comments k WHERE k.client_id = c.id AND k.done_at IS NULL AND coalesce(k.commented_at, k.seen_at) > now() - interval '14 days'
+          AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = k.id)) ELSE 0 END,
         'leadsWaiting', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status = 'new' AND l.erased_at IS NULL
           AND l.submitted_at < now() - interval '1 day' AND l.submitted_at > now() - interval '30 days') ELSE 0 END)::jsonb AS x
       FROM clients c, LATERAL (SELECT current_can('social', 'view') AS ok) s, LATERAL (SELECT current_can('ads', 'view') AS ok) a

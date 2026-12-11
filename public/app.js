@@ -322,11 +322,11 @@
       var rows = r.data, empty = rows.filter(function (x) { return x.social && !x.next7; }).length;
       var cell = function (n, cls, word) { return n ? '<span class="pill ' + cls + '">' + num(n) + ' ' + word + '</span>' : '<span class="muted">—</span>'; };
       box.innerHTML = '<div class="card"><div class="card-h"><h3>This week across clients</h3><span class="small muted">' + (empty ? empty + (empty === 1 ? ' client has' : ' clients have') + ' nothing scheduled in the next 7 days' : 'Every client has posts scheduled') + '</span></div>' +
-        '<div class="tw"><table><thead><tr><th>Client</th><th>Next post</th><th>Next 7 days</th><th>Waiting approval</th><th>Failed, last 7 days</th><th>Leads waiting over a day</th></tr></thead><tbody>' + rows.map(function (x) {
-          var tab = x.social && (!x.next7 || x.waiting || x.failed || !x.leadsWaiting) ? 'social' : 'media';
+        '<div class="tw"><table><thead><tr><th>Client</th><th>Next post</th><th>Next 7 days</th><th>Waiting approval</th><th>Failed, last 7 days</th><th>Comments to answer</th><th>Leads waiting over a day</th></tr></thead><tbody>' + rows.map(function (x) {
+          var tab = x.social && (!x.next7 || x.waiting || x.failed || x.comments || !x.leadsWaiting) ? 'social' : 'media';
           return '<tr class="row-link" data-open="' + esc(x.id) + '" data-open-tab="' + tab + '" tabindex="0"><td><b>' + esc(x.name) + '</b></td>' +
-            (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td>'
-              : '<td colspan="4" class="small muted">No social access</td>') +
+            (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td><td>' + cell(x.comments, 'p-info', 'open') + '</td>'
+              : '<td colspan="5" class="small muted">No social access</td>') +
             '<td>' + (x.ads ? cell(x.leadsWaiting, 'p-warn', 'waiting') : '<span class="small muted">No ads access</span>') + '</td></tr>';
         }).join('') + '</tbody></table></div></div>';
     });
