@@ -2706,6 +2706,7 @@
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
       html += igGrid(d.posts);
       html += postDaysCard(d);
+      html += repostCard(d);
       html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d, true) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
@@ -2990,6 +2991,27 @@
     });
     return out.sort(function (a, b) { return a.date - b.date; });
   }
+  // Posts worth posting again: published 45 to 400 days ago, scored like the labels table (likes + 2× comments + 3× shares),
+  // top 5 that scored at least the median of the posts in that window, leaving out any whose text was used again in the last 45 days.
+  function worthReposting(posts, now) {
+    var score = function (p) { return Object.keys(p.metrics || {}).reduce(function (n, k) { var x = p.metrics[k]; return n + (x.likes || 0) + 2 * (x.comments || 0) + 3 * (x.shares || 0); }, 0); };
+    var pub = posts.filter(function (p) { var age = (now - Date.parse(p.published_at)) / 864e5; return p.published_at && (p.status === 'published' || p.status === 'partly_published') && age >= 45 && age <= 400; });
+    var scores = pub.map(score).sort(function (a, b) { return a - b; }), median = scores.length ? scores[Math.floor((scores.length - 1) / 2)] : 0;
+    var recent = {}; posts.forEach(function (p) { if (Date.parse(p.created_at || p.published_at || 0) > now - 45 * 864e5 && p.message) recent[p.message.trim().toLowerCase()] = 1; });
+    return pub.filter(function (p) { return !(p.message && recent[p.message.trim().toLowerCase()]); })
+      .map(function (p) { return { p: p, score: score(p) }; }).filter(function (x) { return x.score > 0 && x.score >= median; })
+      .sort(function (a, b) { return b.score - a.score; }).slice(0, 5);
+  }
+  var againOpen = false;
+  function repostCard(d) {
+    var list = worthReposting(d.posts, Date.now());
+    if (!list.length) return '';
+    return '<details class="card" id="pagain"' + (againOpen ? ' open' : '') + '><summary class="card-h"><h3>Worth posting again</h3><span class="small muted">' + list.length + ' of the best posts from 45 days to a year ago</span></summary><div class="tw"><table><thead><tr><th>Post</th><th>Posted</th><th>Score</th><th></th></tr></thead><tbody>' +
+      list.map(function (x) {
+        return '<tr><td><div class="post-txt">' + esc(x.p.message || '(image only)') + '</div><span class="small muted">' + esc(x.p.networks.map(netName).join(', ')) + '</span></td><td class="small">' + esc(when(x.p.published_at)) + '</td><td>' + num(x.score) + '</td><td>' +
+          (d.edit ? '<button class="btn btn-s" data-ps="duplicate" data-id="' + x.p.id + '">Post again</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares. Post again copies it to a new draft to freshen up and schedule; any post you’ve reused in the last 45 days is left out.</p></details>';
+  }
   var daysOpen = false;
   function postDaysCard(d) {
     var list = upcomingPostDays(new Date(), 45);
@@ -3097,6 +3119,7 @@
       open({ page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length || (!d.xAccount && !d.linkedInPage && !d.gbpLocation) ? ['facebook'] : d.xAccount ? ['x'] : d.linkedInPage ? ['linkedin'] : ['google'], message: '', link_url: '', image_url: '', scheduled_at: '' });
     });
     if ($('pdays')) $('pdays').addEventListener('toggle', function () { daysOpen = this.open; });
+    if ($('pagain')) $('pagain').addEventListener('toggle', function () { againOpen = this.open; });
     $('posts').querySelectorAll('[data-pday]').forEach(function (b) { b.addEventListener('click', function () {
       var x = upcomingPostDays(new Date(), 45)[+b.dataset.pday]; if (!x) return;
       var at = new Date(x.date.getFullYear(), x.date.getMonth(), x.date.getDate(), 10);
