@@ -1231,6 +1231,24 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
     return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', more_images: post.more_images ?? [], image_alts: post.image_alts ?? [], page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '' });
   }
+  /** Copies a post to other clients as drafts (up to 20): same text, link, images, first comment, networks and labels.
+   *  Not copied: the Facebook Page (each client has its own) and a video (videos belong to one client's library).
+   *  Clients the person can't post for are skipped and listed. */
+  function copyTo(m: Member, id: string, idsIn: unknown) {
+    const { post } = context(m, id);
+    const ids = [...new Set((Array.isArray(idsIn) ? idsIn : []).map(String))].filter(x => /^[0-9a-f-]{36}$/i.test(x) && x !== post.client_id);
+    if (!ids.length) throw new AuthError(400, 'Choose the clients to copy it to');
+    if (ids.length > 20) throw new AuthError(400, 'Copy to up to 20 clients at a time');
+    const copied: { clientId: string; postId: string }[] = [], skipped: string[] = [];
+    for (const c of ids) {
+      const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit') AND EXISTS (SELECT 1 FROM clients WHERE id = :'c'::uuid AND archived_at IS NULL));`, { c });
+      if (!ok) { skipped.push(c); continue; }
+      const p = saveDraft(m, c, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.video_id ? '' : post.image_url ?? '', more_images: post.video_id ? [] : post.more_images ?? [],
+        image_alts: post.video_id ? [] : post.image_alts ?? [], page_id: '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: '' });
+      copied.push({ clientId: c, postId: p.id });
+    }
+    return { copied, skipped, videoLeftOut: !!post.video_id };
+  }
   /** Sets a post's labels; works on any post (published ones too), since labels never go to a network. */
   function setLabels(m: Member, id: string, labelsIn: unknown): Post {
     const { edit, post } = context(m, id);
@@ -1271,6 +1289,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }
 
-  return { commentNudge, hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

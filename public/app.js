@@ -3555,7 +3555,7 @@
       list.map(function (p) {
         var st = POST_STATUS[p.status] || [p.status, ''], acts = '';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
-        if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button><button class="btn btn-s" data-pl="' + p.id + '">Labels</button>';
+        if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button>' + (clients.length > 1 ? '<button class="btn btn-s" data-pcopy="' + p.id + '" title="Copy this post to other clients as drafts">Copy to clients</button>' : '') + '<button class="btn btn-s" data-pl="' + p.id + '">Labels</button>';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
         if (d.edit && p.repeat_weeks) acts += '<button class="btn btn-s" data-ps="stop-repeat" data-id="' + p.id + '">Stop repeating</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
@@ -3756,6 +3756,25 @@
       next();
     }); });
     if ($('ig-d')) $('ig-d').addEventListener('toggle', function () { igOpen = this.open; });
+    $('posts').querySelectorAll('[data-pcopy]').forEach(function (b) { b.addEventListener('click', function () {
+      var id = b.dataset.pcopy, host = b.parentNode, open = host.querySelector('.pcopy-panel');
+      if (open) { open.remove(); return; }
+      var others = clients.filter(function (c) { return c.id !== clientId; });
+      var panel = document.createElement('div'); panel.className = 'pcopy-panel small';
+      panel.innerHTML = '<div class="muted">Copy as a draft to:</div>' + others.map(function (c) { return '<label><input type="checkbox" value="' + esc(c.id) + '"> ' + esc(c.name) + '</label>'; }).join('') +
+        '<div class="muted">The Facebook Page and any video aren’t copied; pick them in each draft.</div><button class="btn btn-s btn-p">Copy</button>';
+      host.appendChild(panel);
+      panel.querySelector('button').addEventListener('click', function () {
+        var ids = [].slice.call(panel.querySelectorAll('input:checked')).map(function (x) { return x.value; });
+        if (!ids.length) return toast('Tick at least one client');
+        this.disabled = true;
+        api('POST', '/api/posts/' + id + '/copy-to', { clientIds: ids }).then(function (x) {
+          if (x.status !== 200) { toast(x.data.error || 'That didn’t work'); panel.querySelector('button').disabled = false; return; }
+          toast('Copied to ' + x.data.copied.length + (x.data.copied.length === 1 ? ' client' : ' clients') + ' as drafts' + (x.data.skipped.length ? '; ' + x.data.skipped.length + ' skipped (no Social edit access)' : '') + (x.data.videoLeftOut ? '; the video wasn’t copied' : ''));
+          panel.remove();
+        });
+      });
+    }); });
     $('posts').querySelectorAll('[data-pl]').forEach(function (b) { b.addEventListener('click', function () {
       var p = d.posts.find(function (x) { return x.id === b.dataset.pl; }); if (!p) return;
       var v = prompt('Labels for this post, separated by commas (up to 5; they stay in ' + BRAND + ')', (p.labels || []).join(', '));

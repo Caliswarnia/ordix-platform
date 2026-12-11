@@ -78,6 +78,7 @@
 //   GET  /api/clients/:id/posting-queue  weekly posting times, next free ones, best times so far   social: view
 //   POST /api/clients/:id/posting-queue  { tz, slots: [{ day: 0-6, time: 'HH:MM' }] }   social: edit
 //   POST /api/posts/:id/duplicate         a new draft with the same content                social: edit
+//   POST /api/posts/:id/copy-to {clientIds}  drafts of the post for other clients (no Page, no video); skipped ones listed   social: edit per client
 //   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
 //   POST /api/clients/:id/snippets       { name, body }                                     social: edit
 //   GET  /api/clients/:id/media          image library (uploads and AI images), use counts    social or ads: view
@@ -475,6 +476,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'unschedule') return { post: o.social.unschedule(m, id) };
       if (parts[3] === 'queue') return o.social.addToQueue(m, id);
       if (parts[3] === 'duplicate') return { post: o.social.duplicate(m, id) };
+      if (parts[3] === 'copy-to') return o.social.copyTo(m, id, (await body(req)).clientIds);
       if (parts[3] === 'stop-repeat') return { post: o.social.stopRepeat(m, id) };
       if (parts[3] === 'notes') return await o.postNotes.add(m, id, await body(req));
       if (parts[3] === 'labels') { const b = await body(req); return { post: o.social.setLabels(m, id, b.labels) }; }

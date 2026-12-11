@@ -179,6 +179,22 @@ test('first comment: posted as the Page right after publishing; a comment that f
   assert.equal(copy.data.post.first_comment, '#jobs #phoenix', 'duplicates keep it');
 });
 
+test('copy a post to other clients: drafts with the same content, no Page or video; other agencies\' clients skipped', async () => {
+  const c2 = (await owner('POST', '/api/clients', { name: 'Copy Target Staffing' })).data.id;
+  const theirs = (await other('POST', '/api/clients', { name: 'Not Yours' })).data.id;
+  const src = (await owner('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'linkedin'], message: 'Now hiring forklift drivers', link_url: 'https://example.com/jobs',
+    image_url: 'https://example.com/a.png', first_comment: '#jobs', labels: ['Hiring'] })).data;
+  assert.equal((await owner('POST', `/api/posts/${src.id}/copy-to`, { clientIds: [] })).status, 400);
+  assert.equal((await other('POST', `/api/posts/${src.id}/copy-to`, { clientIds: [theirs] })).status, 404);
+  const r = await owner('POST', `/api/posts/${src.id}/copy-to`, { clientIds: [c2, theirs, echelon] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual([r.data.copied.map((x: any) => x.clientId), r.data.skipped, r.data.videoLeftOut], [[c2], [theirs], false]);
+  const p = (await owner('GET', `/api/clients/${c2}/posts`)).data.posts.find((x: any) => x.id === r.data.copied[0].postId);
+  assert.deepEqual([p.status, p.message, p.link_url, p.image_url, p.first_comment, p.labels, p.networks, p.page_id],
+    ['draft', 'Now hiring forklift drivers', 'https://example.com/jobs', 'https://example.com/a.png', '#jobs', ['Hiring'], ['facebook', 'linkedin'], '']);
+  assert.equal((await other('GET', `/api/clients/${theirs}/posts`)).data.posts.length, 0, 'nothing reached the other agency');
+});
+
 test('link tracking: post links get UTM tags per network when the client turns it on; tagged links are left alone', async () => {
   assert.equal(tagLink('https://a.example/jobs?x=1#top', 'facebook', 'spring'), 'https://a.example/jobs?x=1&utm_source=facebook&utm_medium=social&utm_campaign=spring#top');
   assert.equal(tagLink('https://a.example/?utm_source=mail', 'x', 'social'), 'https://a.example/?utm_source=mail');
