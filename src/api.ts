@@ -11,6 +11,7 @@
 //   POST /api/clients                     { name, domain, cms }                         team: edit
 //   GET  /api/team                        people and their access                       team: view
 //   POST /api/team                        { email, fullName, template, clientId? }      team: edit
+//   POST /api/team/owner                  { email, fullName, password? } add another owner; new people get that password (keep or change at first sign-in)   owners
 //   POST /api/team/:id/access             { module, level }                             team: edit
 //   POST /api/team/:id/active             { active }                                    team: edit
 //   POST /api/agency/branding             { name, brandColor, portalDomain }            branding: edit
@@ -216,7 +217,7 @@
 //   POST /api/agency/oauth-app            { provider, clientId, clientSecret }           owner only
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { query, asMember, type DbConfig } from './db.ts';
-import { AuthError, issueTemporaryPassword, type SignedIn, type Workspace } from './auth.ts';
+import { AuthError, issueTemporaryPassword, passwordProblem, type SignedIn, type Workspace } from './auth.ts';
 import { addClient, addMember, setAccess, TEMPLATES, type Level, type Module } from './access.ts';
 import type { Connections } from './connections.ts';
 import type { AiSearch, Engine } from './aisearch.ts';
@@ -377,6 +378,28 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
           'access', (SELECT json_object_agg(mo.code, access_level(mb.id, mo.code)) FROM modules mo)
         ) ORDER BY mb.is_owner DESC, mb.client_id NULLS FIRST, p.full_name), '[]')
         FROM memberships mb JOIN people p ON p.id = mb.person_id LEFT JOIN clients c ON c.id = mb.client_id;`);
+    }
+    if (method === 'POST' && path === '/api/team/owner') {
+      // Owners only: add another owner (full access everywhere). A person new to Ordix gets the password the owner typed
+      // (or a generated one), which they may keep or change at first sign-in; anyone already known keeps their sign-in.
+      if (!m.workspace.isOwner || m.workspace.clientId) throw new AuthError(403, 'Only an owner can add another owner');
+      const b = await body(req);
+      const email = str(b, 'email').toLowerCase(), fullName = str(b, 'fullName', 120), typed = typeof b.password === 'string' ? b.password : '';
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new AuthError(400, 'Enter a valid email');
+      if (!fullName) throw new AuthError(400, 'Enter their name');
+      if (typed) { const problem = passwordProblem(typed); if (problem) throw new AuthError(400, `Password: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`); }
+      let membershipId: string;
+      try {
+        membershipId = addMember(o.db, m.workspace.membershipId, m.email, { email, fullName, template: 'analyst', title: 'Owner' });
+        query(o.db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+          UPDATE memberships SET is_owner = true WHERE id = :'id'::uuid AND agency_id = (SELECT agency_id FROM memberships WHERE id = :'me'::uuid); SELECT 'null'::json; COMMIT;`,
+          { actor: m.email, id: membershipId, me: m.workspace.membershipId });
+      } catch (e) { throw new AuthError(400, dbMessage(e, 'Check the details and try again')); }
+      const personId = query<string>(o.db, `SELECT to_json(person_id) FROM memberships WHERE id = :'m'::uuid;`, { m: membershipId });
+      const isNew = query<boolean>(o.db, `SELECT to_json(NOT EXISTS (SELECT 1 FROM person_sign_in WHERE person_id = :'p'::uuid)
+          AND (SELECT count(*) FROM memberships WHERE person_id = :'p'::uuid) = 1);`, { p: personId });
+      const password = isNew ? issueTemporaryPassword(o.db, personId, { resetMfa: false, password: typed || undefined, mayKeep: true }, m.email).temporaryPassword : null;
+      return { membershipId, password, existing: !isNew };
     }
     if (method === 'POST' && path === '/api/team') {
       need(m, 'team', 'edit');

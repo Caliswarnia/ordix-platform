@@ -333,3 +333,8 @@ details.cluster table { margin-top: 8px; }
 .heat td.hm-2 { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 .heat td.hm-3 { background: color-mix(in srgb, var(--accent) 48%, transparent); font-weight: 600; }
 .heat td.hm-4 { background: color-mix(in srgb, var(--accent) 70%, transparent); color: #fff; font-weight: 700; }
+
+/* A message to copy and send (owner invites): the text, with the copy button to its right. */
+.copy-box { display: flex; gap: 10px; align-items: flex-start; }
+.copy-box pre { flex: 1; margin: 0; white-space: pre-wrap; word-break: break-word; font: 14px/1.5 var(--body); background: var(--surface-2); border-radius: 8px; padding: 10px 12px; user-select: all; }
+.copy-btn { flex: none; }

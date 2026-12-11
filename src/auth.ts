@@ -242,9 +242,22 @@ export function createAuth(o: { db: DbConfig; secrets: SecretStore; issuer?: str
         const problem = passwordProblem(next) ?? (next === text(b, 'current') ? 'Choose a different password' : null);
         if (problem) throw new AuthError(400, problem);
         q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-          UPDATE person_sign_in SET password_hash = :'h', password_changed_at = now(), must_change_password = false
+          UPDATE person_sign_in SET password_hash = :'h', password_changed_at = now(), must_change_password = false, may_keep_password = false
             WHERE person_id = :'p' RETURNING to_json(person_id); COMMIT;`, { actor: s.email, h: hashPassword(next), p: s.personId });
         event(s.email, s.personId, 'password_changed', req);
+        return send(200, { ok: true }), true;
+      }
+
+      // A first password set by an owner (owner invites) may be kept: say whether, and keep it.
+      if (path === '/auth/password/choice' || path === '/auth/password/keep') {
+        const s = current(req);
+        if (!s) throw new AuthError(401, 'Sign in to continue');
+        const may = q<boolean>(`SELECT to_json(coalesce((SELECT may_keep_password AND must_change_password FROM person_sign_in WHERE person_id = :'p'), false));`, { p: s.personId });
+        if (path === '/auth/password/choice') return send(200, { mayKeep: may }), true;
+        if (!may) throw new AuthError(403, 'Choose a new password');
+        q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+          UPDATE person_sign_in SET must_change_password = false, may_keep_password = false WHERE person_id = :'p'; SELECT 'null'::json; COMMIT;`, { actor: s.email, p: s.personId });
+        event(s.email, s.personId, 'password_kept', req);
         return send(200, { ok: true }), true;
       }
 
@@ -269,16 +282,16 @@ export function createAuth(o: { db: DbConfig; secrets: SecretStore; issuer?: str
  * They set up the authenticator and choose their own password at first sign-in.
  * resetMfa also clears the authenticator, for a lost phone. Ends their open sessions.
  */
-export function issueTemporaryPassword(db: DbConfig, personId: string, opts: { resetMfa: boolean }, actor: string): { temporaryPassword: string } {
-  const temporaryPassword = randomBytes(12).toString('base64url');
+export function issueTemporaryPassword(db: DbConfig, personId: string, opts: { resetMfa: boolean; password?: string; mayKeep?: boolean }, actor: string): { temporaryPassword: string } {
+  const temporaryPassword = opts.password ?? randomBytes(12).toString('base64url');
   query(db, `BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-    INSERT INTO person_sign_in (person_id, password_hash) VALUES (:'p'::uuid, :'h')
+    INSERT INTO person_sign_in (person_id, password_hash, may_keep_password) VALUES (:'p'::uuid, :'h', :'keep'::boolean)
     ON CONFLICT (person_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, password_changed_at = now(),
-      must_change_password = true, failed_attempts = 0, locked_until = NULL,
+      must_change_password = true, may_keep_password = EXCLUDED.may_keep_password, failed_attempts = 0, locked_until = NULL,
       totp_secret_ref = CASE WHEN :'mfa'::boolean THEN NULL ELSE person_sign_in.totp_secret_ref END,
       mfa_enrolled_at = CASE WHEN :'mfa'::boolean THEN NULL ELSE person_sign_in.mfa_enrolled_at END,
       last_totp_step  = CASE WHEN :'mfa'::boolean THEN NULL ELSE person_sign_in.last_totp_step END;
     UPDATE sessions SET ended_at = now() WHERE person_id = :'p'::uuid AND ended_at IS NULL;
-    SELECT 'null'::json; COMMIT;`, { actor, p: personId, h: hashPassword(temporaryPassword), mfa: String(opts.resetMfa) });
+    SELECT 'null'::json; COMMIT;`, { actor, p: personId, h: hashPassword(temporaryPassword), mfa: String(opts.resetMfa), keep: String(opts.mayKeep === true) });
   return { temporaryPassword };
 }

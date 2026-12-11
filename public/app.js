@@ -94,6 +94,22 @@
       '<div class="field"><label for="nw">New password</label><input id="nw" type="password" autocomplete="new-password" minlength="12"></div>' +
       '<p class="err" id="err"></p><button class="btn btn-p" type="submit">Save password</button></form>');
     $('cur').focus();
+    // A first password set by an owner may be kept as it is.
+    api('POST', '/auth/password/choice', {}).then(function (c) {
+      if (c.status !== 200 || !c.data.mayKeep || !$('f')) return;
+      root.querySelector('h1').textContent = 'Keep or change your password';
+      root.querySelector('h1').nextElementSibling.textContent = 'Your password was set for you. Keep it, or choose your own (at least 12 characters).';
+      $('cur').previousElementSibling.textContent = 'Current password';
+      var k = document.createElement('button'); k.type = 'button'; k.className = 'btn'; k.id = 'keep'; k.textContent = 'Keep this password';
+      $('f').appendChild(k);
+      k.addEventListener('click', function () {
+        api('POST', '/auth/password/keep', {}).then(function (r) {
+          if (r.status !== 200) { $('err').textContent = r.data.error; return; }
+          api('GET', '/auth/me').then(function (m) { afterSignIn(Object.assign({}, m.data, { mustChangePassword: false })); });
+        });
+      });
+      $('f').querySelector('button[type=submit]').textContent = 'Change password';
+    });
     $('f').addEventListener('submit', function (e) {
       e.preventDefault();
       api('POST', '/auth/password', { current: $('cur').value, next: $('nw').value }).then(function (r) {
@@ -4436,6 +4452,13 @@
       '<div class="field"><label for="t-role">Starting role</label><select id="t-role">' + tpl + '</select></div>' +
       '<div class="field" id="t-client-f" hidden><label for="t-client">Client</label><select id="t-client">' + clients.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('') + '</select></div>' +
       '</div><p class="err" id="t-err"></p><div><button class="btn btn-p" type="submit">Add person</button></div><div id="t-pass"></div></form></div>' : '';
+    if (S.workspace.isOwner && !S.workspace.clientId) form += '<div class="card"><div class="card-h"><h3>Add an owner</h3><span class="muted small">Owners have full access to everything, billing and team included</span></div>' +
+      '<form id="of" class="card-b" novalidate><div class="form-grid">' +
+      '<div class="field"><label for="o-name">Full name</label><input id="o-name" autocomplete="off"></div>' +
+      '<div class="field"><label for="o-email">Email</label><input id="o-email" type="email" autocomplete="off"></div>' +
+      '<div class="field"><label for="o-pass">Password for their first sign-in</label><div class="row"><input id="o-pass" autocomplete="new-password" spellcheck="false" placeholder="At least 12 characters"><button class="btn btn-s" type="button" id="o-gen">Generate</button></div>' +
+      '<span class="small muted">They can keep it or choose their own when they first sign in.</span></div>' +
+      '</div><p class="err" id="o-err"></p><div><button class="btn btn-p" type="submit">Add owner</button></div><div id="o-msg"></div></form></div>';
     return '<div class="page-head"><div><h1>Team and access</h1><p>Each person gets none, view, edit or approve for each area. Client teams never see margins, team or branding.</p></div></div>' +
       form + '<div class="card"><div class="tw"><table><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div></div>';
   }
@@ -4452,6 +4475,40 @@
         api('POST', '/api/team/' + b.dataset.active + '/active', { active: b.dataset.to === 'true' }).then(function (r) { toast(r.status === 200 ? 'Saved' : r.data.error); loadTeam(); });
       });
     });
+    if ($('of')) {
+      $('o-gen').addEventListener('click', function () {
+        var abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789', a = new Uint32Array(16), out = '';
+        crypto.getRandomValues(a); for (var i = 0; i < a.length; i++) out += abc.charAt(a[i] % abc.length);
+        $('o-pass').value = out;
+      });
+      $('of').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var name = $('o-name').value.trim(), email = $('o-email').value.trim(), typed = $('o-pass').value;
+        if (!typed && !confirm('No password entered. Generate one for them?')) return;
+        api('POST', '/api/team/owner', { fullName: name, email: email, password: typed }).then(function (r) {
+          if (r.status !== 200) { $('o-err').textContent = r.data.error; return; }
+          var first = name.split(/\s+/)[0] || name, agency = S.agency.name, url = location.origin + '/';
+          var msg = r.data.password
+            ? 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + BRAND + '.\n\nSign in: ' + url + '\nEmail: ' + email + '\nPassword: ' + r.data.password +
+              '\n\nWhen you first sign in you’ll set up an authenticator app, then you can keep this password or choose your own.'
+            : 'Hi ' + first + ', I added you as an owner of ' + agency + ' on ' + BRAND + '.\n\nSign in with your usual ' + BRAND + ' login at ' + url + ' and choose ' + agency + ' as the workspace.';
+          loadTeam();
+          setTimeout(function () {
+            if (!$('o-msg')) return;
+            $('o-msg').innerHTML = '<div class="notice"><b>Send this to ' + esc(email) + '</b>' + (r.data.password ? '<span class="small muted">The password is shown only now. Send it by text or email, then close this page.</span>' : '<span class="small muted">' + esc(email) + ' already has a sign-in, so no password is needed.</span>') +
+              '<div class="copy-box"><pre id="o-text">' + esc(msg) + '</pre><button class="btn btn-s copy-btn" type="button" id="o-copy" aria-label="Copy message" title="Copy">\u2398 Copy</button></div>' +
+              '<div class="row small"><a href="mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent('You’re an owner of ' + agency) + '&body=' + encodeURIComponent(msg) + '">Open in email</a>' +
+              '<a href="sms:?&body=' + encodeURIComponent(msg) + '">Open in Messages</a></div></div>';
+            $('o-copy').addEventListener('click', function () {
+              var done = function () { $('o-copy').textContent = '\u2713 Copied'; setTimeout(function () { if ($('o-copy')) $('o-copy').textContent = '\u2398 Copy'; }, 2000); };
+              if (navigator.clipboard) navigator.clipboard.writeText(msg).then(done, function () { selectText(); });
+              else selectText();
+              function selectText() { var rg = document.createRange(); rg.selectNodeContents($('o-text')); var sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg); try { document.execCommand('copy'); done(); } catch (x) {} }
+            });
+          }, 300);
+        });
+      });
+    }
     if (!$('tf')) return;
     var syncClient = function () { $('t-client-f').hidden = $('t-role').selectedOptions[0].dataset.clientLevel !== 'true'; };
     $('t-role').addEventListener('change', syncClient); syncClient();

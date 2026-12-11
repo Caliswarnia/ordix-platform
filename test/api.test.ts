@@ -154,3 +154,37 @@ test('the activity log shows this agency’s changes only', async () => {
   assert.ok(a.some(x => x.entity === 'clients' && x.actor === 'dana@brightline.example'));
   assert.ok(!a.some(x => x.actor === 'kim@copperline.example'), 'never another agency’s activity');
 });
+
+test('owners add another owner with a password they set; the new owner may keep it or change it', async () => {
+  const pw = 'Set-by-dana-2026!';
+  assert.equal((await owner('POST', '/api/team/owner', { fullName: 'Rae Kim', email: 'rae@brightline.example', password: 'short' })).status, 400);
+  const r = await owner('POST', '/api/team/owner', { fullName: 'Rae Kim', email: 'rae@brightline.example', password: pw });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.password, pw);
+  assert.equal(query<boolean>(cfg, `SELECT to_json(is_owner) FROM memberships WHERE id = '${r.data.membershipId}';`), true);
+  const t = await owner('POST', '/api/team', { fullName: 'Max Ruiz', email: 'max@brightline.example', template: 'account_manager' });
+  const max = await onboard('max@brightline.example', t.data.temporaryPassword);
+  assert.equal((await max('POST', '/api/team/owner', { fullName: 'X', email: 'x@brightline.example', password: pw })).status, 403, 'only owners');
+  // First sign-in: authenticator, then keep the password.
+  const rae = client();
+  const s = await rae('POST', '/auth/sign-in', { email: 'rae@brightline.example', password: pw });
+  psql(cfg, `UPDATE person_sign_in SET last_totp_step = NULL WHERE person_id = '${personId('rae@brightline.example')}';`);
+  const v = await rae('POST', '/auth/verify', { challenge: s.data.challenge, code: totp(fromBase32(s.data.secret), Math.floor(Date.now() / 30000)) });
+  assert.equal(v.status, 200, JSON.stringify(v.data));
+  assert.equal(v.data.mustChangePassword, true);
+  assert.equal((await rae('GET', '/api/session')).status, 403, 'blocked until they keep or change it');
+  assert.deepEqual((await rae('POST', '/auth/password/choice', {})).data, { mayKeep: true });
+  const kp = await rae('POST', '/auth/password/keep', {}); assert.equal(kp.status, 200, JSON.stringify(kp.data));
+  const sess = (await rae('GET', '/api/session')).data;
+  assert.equal(sess.access.margins, 'approve', 'full owner access');
+  assert.equal((await rae('POST', '/auth/password/keep', {})).status, 403, 'only once');
+  // A generated password when none is typed; a temporary password (from a reset) can't be kept.
+  const g = await rae('POST', '/api/team/owner', { fullName: 'Lu Park', email: 'lu@brightline.example' });
+  assert.equal(g.status, 200, JSON.stringify(g.data)); assert.ok(g.data.password.length >= 16);
+  issueTemporaryPassword(cfg, personId('lu@brightline.example'), { resetMfa: false }, 't');
+  assert.equal(query<boolean>(cfg, `SELECT to_json(may_keep_password) FROM person_sign_in WHERE person_id = '${personId('lu@brightline.example')}';`), false);
+  // Someone with a login elsewhere keeps it: no password.
+  const k = await owner('POST', '/api/team/owner', { fullName: 'Kim Lee', email: 'kim@copperline.example', password: pw });
+  assert.equal(k.status, 200, JSON.stringify(k.data)); assert.equal(k.data.password, null); assert.equal(k.data.existing, true);
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'memberships' AND actor = 'dana@brightline.example';`) >= 2);
+});
