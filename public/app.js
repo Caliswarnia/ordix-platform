@@ -180,9 +180,11 @@
     if (S.staff) links += '<button class="acct-i" role="menuitem" data-go="ops">' + BRAND + ' ops</button>';
     if (links) menu += '<div class="acct-sec">' + links + '</div>';
     menu += '<div class="acct-sec"><button class="acct-i" role="menuitem" id="signout">Sign out</button></div>';
+    // Top-left: the product name for the agency's own team; client logins see the agency's name (white label).
+    var topName = isClient ? (S.agency.name || 'A') : BRAND;
     var initials = (S.person.fullName || S.person.email || '?').trim().split(/\s+/).map(function (p) { return p.charAt(0); }).slice(0, 2).join('').toUpperCase();
-    root.innerHTML = '<header class="topbar"><div class="topbar-in"><div class="brand"><span class="brand-mark">' + esc((S.agency.name || 'A').trim().charAt(0).toUpperCase()) +
-      '</span><span>' + esc(S.agency.name) + '</span></div><span class="spacer"></span>' +
+    root.innerHTML = '<header class="topbar"><div class="topbar-in"><div class="brand"><span class="brand-mark">' + esc(topName.trim().charAt(0).toUpperCase()) +
+      '</span><span>' + esc(topName) + '</span></div><span class="spacer"></span>' +
       '<button class="theme-btn" id="theme" aria-label="' + (theme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode') + '" title="' + (theme() === 'dark' ? 'Light mode' : 'Dark mode') + '">' + (theme() === 'dark' ? '\u2600' : '\u263E') + '</button>' +
       '<button class="ask-btn" id="ask-open" aria-haspopup="dialog" aria-controls="ask"><span class="ask-spark" aria-hidden="true">\u2726</span>Ask ' + BRAND + '</button>' +
       (isClient ? '' : '<button class="btn btn-s" data-page="overview">Dashboard</button>') +
@@ -423,7 +425,27 @@
     return '<div class="subtabs" role="tablist">' + [['organic', names[0]], ['paid', names[1]]].map(function (s) {
       return '<button class="subtab" role="tab" data-sub="' + s[0] + '" aria-selected="' + (route.sub === s[0]) + '">' + s[1] + '</button>'; }).join('') + '</div>';
   }
+  // Small counts on the client's tabs for what needs a person: Social (posts waiting approval, failed posts, comments to
+  // answer) and Media buying (leads waiting over a day). From /api/week, refreshed at most once a minute.
+  var weekCache = { at: 0, rows: null };
+  function tabBadges(clientId) {
+    var put = function (rows) {
+      var x = (rows || []).find(function (r) { return r.id === clientId; }); if (!x || route.client !== clientId) return;
+      var set = function (tab, n, label) {
+        var b = root.querySelector('.tabs [data-tab="' + tab + '"]'); if (!b || !n) return;
+        var old = b.querySelector('.tab-badge'); if (old) old.remove();
+        var s = document.createElement('span'); s.className = 'tab-badge'; s.textContent = n > 99 ? '99+' : String(n); s.title = label; b.appendChild(s);
+        b.setAttribute('aria-label', b.firstChild.textContent + ', ' + label);
+      };
+      var social = (x.waiting || 0) + (x.failed || 0) + (x.comments || 0);
+      set('social', social, [x.waiting ? x.waiting + ' waiting approval' : '', x.failed ? x.failed + ' failed' : '', x.comments ? x.comments + ' comments to answer' : ''].filter(Boolean).join(', '));
+      set('media', x.leadsWaiting || 0, (x.leadsWaiting || 0) + ' leads waiting over a day');
+    };
+    if (weekCache.rows && Date.now() - weekCache.at < 60000) return put(weekCache.rows);
+    api('GET', '/api/week').then(function (r) { if (r.status !== 200) return; weekCache = { at: Date.now(), rows: r.data }; put(r.data); });
+  }
   function wireClient() {
+    tabBadges(route.client);
     root.querySelectorAll('[data-tab]').forEach(function (b) { b.addEventListener('click', function () { route.tab = b.dataset.tab; route.sub = 'organic'; render(); }); });
     root.querySelectorAll('[data-sub]').forEach(function (b) { b.addEventListener('click', function () { route.sub = b.dataset.sub; render(); }); });
     var paid = route.sub === 'paid' && can('ads', 'view');
