@@ -185,6 +185,11 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         'forms', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (SELECT coalesce(nullif(form_name, ''), 'Lead form') AS name, nullif(campaign, '') AS campaign, count(*) n,
           count(*) FILTER (WHERE status IN ('qualified', 'won')) AS qualified FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date
           GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15) x));`, v);
+    // Comments on the client's posts in the period (hidden ones left out): received, answered (a reply or marked handled), median time to the first reply.
+    if (has('social')) out.replies = q(`WITH k AS (SELECT c.done_at, coalesce(c.commented_at, c.seen_at) AS at, (SELECT min(r.sent_at) FROM social_replies r WHERE r.comment_id = c.id) AS first_reply
+        FROM social_comments c WHERE c.client_id = :'c'::uuid AND c.hidden_at IS NULL AND coalesce(c.commented_at, c.seen_at)::date BETWEEN :'s'::date AND :'e'::date)
+      SELECT json_build_object('total', (SELECT count(*) FROM k), 'answered', (SELECT count(*) FROM k WHERE first_reply IS NOT NULL OR done_at IS NOT NULL),
+        'medianMinutes', (SELECT round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(first_reply - at, interval '0'))) / 60) FROM k WHERE first_reply IS NOT NULL));`, v);
     if (has('social')) out.bio = q(`SELECT json_build_object('total', coalesce(sum(n), 0), 'top', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (
         SELECT max(k.label) AS label, sum(k.n) AS n FROM bio_clicks k WHERE k.client_id = :'c'::uuid AND k.day BETWEEN :'s'::date AND :'e'::date GROUP BY k.target ORDER BY 2 DESC LIMIT 5) x))
       FROM bio_clicks WHERE client_id = :'c'::uuid AND day BETWEEN :'s'::date AND :'e'::date;`, v);
@@ -301,6 +306,11 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         const bio = d.bio;
         if (bio?.total > 0) {
           doc.para(`Link-in-bio page: ${fmt(bio.total)} click${Number(bio.total) === 1 ? '' : 's'} in this period${bio.top?.length ? `, most on ${bio.top.slice(0, 3).map((t: any) => `“${t.label || 'a link'}” (${fmt(t.n)})`).join(', ')}` : ''}.`, { size: 10 });
+        }
+        const rp = d.replies;
+        if (rp?.total > 0) {
+          doc.para(`Comments on posts: ${fmt(rp.total)} in this period, ${fmt(rp.answered)} answered (${Math.round(Number(rp.answered) / Number(rp.total) * 100)}%)` +
+            `${rp.medianMinutes != null ? `; replies typically went out within ${duration(Number(rp.medianMinutes))}` : ''}.`, { size: 10 });
         }
         if (!x?.length) { none('No posts were published in this period.'); continue; }
         const sum = (k: string) => x.reduce((a: number, p: any) => a + Number(p[k] ?? 0), 0);
