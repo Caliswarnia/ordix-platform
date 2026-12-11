@@ -3103,6 +3103,9 @@
       var box = $('prl'); if (!box || route.client !== clientId || r.status !== 200) return;
       var d = r.data;
       var html = '<div class="card"><div class="card-h"><h3>Client approval links</h3>' + (d.canMake ? '<button class="btn btn-s" id="prl-new">Make a link</button>' : '') + '</div><div class="card-b">' +
+        (d.stats && d.stats.answers ? '<p class="small"><b>Last 90 days:</b> ' + num(d.stats.answers) + (d.stats.answers === 1 ? ' answer' : ' answers') + ' (' + num(d.stats.approved) + ' approved, ' + num(d.stats.changes) + ' asked for changes)' +
+          (d.stats.posts ? ' · ' + Math.round(d.stats.firstTime / d.stats.posts * 100) + '% of posts approved at the first answer' : '') + ' · last ' + esc(when(d.stats.last)) +
+          (d.stats.byReviewer.length > 1 ? '<br><span class="muted">' + d.stats.byReviewer.map(function (x) { return esc(x.reviewer) + ': ' + x.approved + ' approved, ' + x.changes + ' changes'; }).join(' · ') + '</span>' : '') + '</p>' : '') +
         '<p class="small muted">Send the client a private link: they see the posts waiting for approval, with previews, and approve each one or ask for changes, without signing in. A link lasts 14 days; remove it to stop it sooner.</p>';
       if (reviewForm && d.canMake) html += '<div class="notice"><div class="field"><label for="prl-label">Name for this link</label><input id="prl-label" maxlength="100" placeholder="For example, Dana at the client"></div>' +
         '<div class="field"><label for="prl-to">Email it to (optional, up to 5, separated by commas)</label><input id="prl-to" placeholder="dana@client.com"></div>' +

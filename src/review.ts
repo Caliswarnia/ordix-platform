@@ -38,7 +38,14 @@ export function createReview(o: { db: DbConfig; social: Social; publicUrl: strin
         'expiresAt', l.expires_at, 'sentTo', l.sent_to, 'revokedAt', l.revoked_at, 'lastUsedAt', l.last_used_at, 'active', l.revoked_at IS NULL AND l.expires_at > now(),
         'answers', (SELECT count(*) FROM social_review_decisions d WHERE d.link_id = l.id)) ORDER BY l.created_at DESC), '[]')
       FROM (SELECT id, label, created_by, created_at, expires_at, revoked_at, last_used_at, sent_to FROM social_review_links WHERE client_id = :'c'::uuid ORDER BY created_at DESC LIMIT 20) l;`, { c: clientId }),
-      canMake: as<boolean>(m, `SELECT to_json(current_can('social', 'approve'));`) };
+      canMake: as<boolean>(m, `SELECT to_json(current_can('social', 'approve'));`),
+      // Answers given through links in the last 90 days: approved, changes asked, posts approved at the first answer, per reviewer.
+      stats: as<unknown>(m, `WITH d AS (SELECT * FROM social_review_decisions WHERE client_id = :'c'::uuid AND decided_at > now() - interval '90 days'),
+          f AS (SELECT DISTINCT ON (post_id) post_id, decision FROM social_review_decisions WHERE client_id = :'c'::uuid AND post_id IN (SELECT post_id FROM d) ORDER BY post_id, decided_at, id)
+        SELECT json_build_object('answers', (SELECT count(*) FROM d), 'approved', (SELECT count(*) FROM d WHERE decision = 'approved'), 'changes', (SELECT count(*) FROM d WHERE decision = 'changes'),
+          'posts', (SELECT count(*) FROM f), 'firstTime', (SELECT count(*) FROM f WHERE decision = 'approved'), 'last', (SELECT max(decided_at) FROM d),
+          'byReviewer', (SELECT coalesce(json_agg(json_build_object('reviewer', x.reviewer, 'approved', x.a, 'changes', x.c) ORDER BY x.a + x.c DESC, x.reviewer), '[]') FROM (
+            SELECT reviewer, count(*) FILTER (WHERE decision = 'approved') AS a, count(*) FILTER (WHERE decision = 'changes') AS c FROM d GROUP BY reviewer) x));`, { c: clientId }) };
   }
 
   async function make(m: Member, clientId: string, b: Record<string, unknown>) {

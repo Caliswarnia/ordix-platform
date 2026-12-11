@@ -484,6 +484,8 @@ test('client approval links: approvers share a private link; the client approves
   assert.equal(query<string>(cfg, `SELECT to_json(actor) FROM audit_log WHERE entity = 'social_posts' AND entity_id = '${a.id}' ORDER BY id DESC LIMIT 1;`), 'review link: Dana');
   assert.deepEqual(query<string[][]>(cfg, `SELECT json_agg(json_build_array(decision, reviewer, comment) ORDER BY decided_at) FROM social_review_decisions;`),
     [['approved', 'Dana', ''], ['changes', 'Dana', 'Use the new logo']]);
+  const st = (await owner('GET', `/api/clients/${echelon}/review-links`)).data.stats;
+  assert.deepEqual([st.answers, st.approved, st.changes, st.posts, st.firstTime, st.byReviewer], [2, 1, 1, 2, 1, [{ reviewer: 'Dana', approved: 1, changes: 1 }]]);
   const recent = (await anon('GET', `/api/review/${token}`)).data;
   assert.deepEqual([recent.posts.some((p: any) => p.id === a.id || p.id === b.id), recent.recent.length], [false, 2]);
 
