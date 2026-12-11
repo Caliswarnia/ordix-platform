@@ -184,7 +184,12 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
           WHERE client_id = :'c'::uuid AND contacted_at IS NOT NULL AND submitted_at::date BETWEEN :'s'::date AND :'e'::date),
         'forms', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (SELECT coalesce(nullif(form_name, ''), 'Lead form') AS name, nullif(campaign, '') AS campaign, count(*) n,
           count(*) FILTER (WHERE status IN ('qualified', 'won')) AS qualified FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date
-          GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15) x));`, v);
+          GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15) x),
+        'goal', (SELECT json_build_object('leads', g.monthly_leads, 'qualified', g.monthly_qualified, 'month', to_char(:'e'::date, 'FMMonth YYYY'),
+          'full', :'e'::date = (date_trunc('month', :'e'::date) + interval '1 month - 1 day')::date,
+          'gotLeads', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN date_trunc('month', :'e'::date)::date AND :'e'::date),
+          'gotQualified', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND status IN ('qualified', 'won') AND submitted_at::date BETWEEN date_trunc('month', :'e'::date)::date AND :'e'::date))
+          FROM ad_lead_goals g WHERE g.client_id = :'c'::uuid AND (g.monthly_leads IS NOT NULL OR g.monthly_qualified IS NOT NULL)));`, v);
     // Comments on the client's posts in the period (hidden ones left out): received, answered (a reply or marked handled), median time to the first reply.
     if (has('social')) out.replies = q(`WITH k AS (SELECT c.done_at, coalesce(c.commented_at, c.seen_at) AS at, (SELECT min(r.sent_at) FROM social_replies r WHERE r.comment_id = c.id) AS first_reply
         FROM social_comments c WHERE c.client_id = :'c'::uuid AND c.hidden_at IS NULL AND coalesce(c.commented_at, c.seen_at)::date BETWEEN :'s'::date AND :'e'::date)
@@ -299,6 +304,11 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         const st = x.status ?? {};
         doc.kpis([{ label: 'Leads', value: fmt(x.total), sub: change(x.total, x.prev) }, { label: 'Contacted', value: fmt((st.contacted ?? 0) + (st.qualified ?? 0) + (st.won ?? 0)) },
           { label: 'Qualified', value: fmt((st.qualified ?? 0) + (st.won ?? 0)) }, st.won ? { label: 'Won', value: fmt(st.won) } : { label: 'Got the automatic reply', value: fmt(x.replied) }]);
+        const gl = x.goal;
+        if (gl) {
+          const part = (goal: number | null, got: number, what: string) => goal ? `${fmt(goal)} ${what}, ${fmt(got)} ${gl.full ? 'came in' : 'so far'} (${Math.round(Number(got) / goal * 100)}%)` : '';
+          doc.para(`Monthly goal for ${gl.month}: ` + [part(gl.leads, gl.gotLeads, 'leads'), part(gl.qualified, gl.gotQualified, 'qualified')].filter(Boolean).join('; ') + '.', { size: 10 });
+        }
         if (x.medianMinutes != null) doc.para(`Median time from a lead coming in to the team reaching them: ${duration(Number(x.medianMinutes))}.`, { size: 10 });
         doc.para('Contacted counts leads the team reached, including those later qualified; qualified includes won. The change is against the period before.', { size: 9, color: '#666666' });
         doc.table(['Form', 'Campaign', 'Leads', 'Qualified'], (x.forms ?? []).map((f: any) => [f.name, f.campaign ?? '—', fmt(f.n), fmt(f.qualified)]), [CW * 0.38, CW * 0.38, CW * 0.12, CW * 0.12]);

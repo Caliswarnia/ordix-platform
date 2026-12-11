@@ -1292,7 +1292,11 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'leadsWaiting', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status = 'new' AND l.erased_at IS NULL
           AND l.submitted_at < now() - interval '1 day' AND l.submitted_at > now() - interval '30 days') ELSE 0 END,
         'followUps', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status NOT IN ('won', 'not_fit') AND l.erased_at IS NULL
-          AND l.follow_up_on <= (now() AT TIME ZONE 'UTC')::date AND l.follow_up_on > (now() AT TIME ZONE 'UTC')::date - 60) ELSE 0 END)::jsonb AS x
+          AND l.follow_up_on <= (now() AT TIME ZONE 'UTC')::date AND l.follow_up_on > (now() AT TIME ZONE 'UTC')::date - 60) ELSE 0 END,
+        'goal', CASE WHEN a.ok THEN (SELECT json_build_object('leads', g.monthly_leads, 'qualified', g.monthly_qualified,
+          'gotLeads', count(l.id), 'gotQualified', count(l.id) FILTER (WHERE l.status IN ('qualified', 'won'))) FROM ad_lead_goals g
+          LEFT JOIN ad_leads l ON l.client_id = g.client_id AND l.erased_at IS NULL AND l.submitted_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+          WHERE g.client_id = c.id AND (g.monthly_leads IS NOT NULL OR g.monthly_qualified IS NOT NULL) GROUP BY g.client_id, g.monthly_leads, g.monthly_qualified) END)::jsonb AS x
       FROM clients c, LATERAL (SELECT current_can('social', 'view') AS ok) s, LATERAL (SELECT current_can('ads', 'view') AS ok) a
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }

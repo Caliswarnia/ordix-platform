@@ -175,12 +175,14 @@ test('the leads section counts lead form leads by form and follow-up step; the s
         SELECT p.id, 'facebook', p.agency_id, p.client_id, x.e, 'Fan', 'Hi', now() - interval '2 days', CASE WHEN x.done THEN now() END, CASE WHEN x.hid THEN now() END
         FROM p, (VALUES ('rc1', false, false), ('rc2', true, false), ('rc3', false, false), ('rc4', false, false), ('rc5', false, true)) x(e, done, hid) RETURNING id, ext_id, agency_id, client_id, commented_at)
       INSERT INTO social_replies (comment_id, agency_id, client_id, body, sent_by, sent_at) SELECT id, agency_id, client_id, 'Thanks', 't', commented_at + interval '90 minutes' FROM k WHERE ext_id = 'rc1';`);
+  assert.equal((await owner('POST', `/api/clients/${echelon}/lead-goal`, { leads: 30 })).status, 200);
   const r = await owner('POST', `/api/clients/${echelon}/reports`, { sections: ['leads', 'social'], period: 'last_30', note: '', recipients: ['client@echelon.example'] });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const pdf = sent.at(-1)!.attachments![0].data.toString('latin1');
   assert.match(pdf, /Leads from lead forms/);
   assert.match(pdf, /Forklift applicants/); assert.match(pdf, /Forklift hiring/);
   assert.match(pdf, /Got the automatic reply/);
+  assert.match(pdf, /Monthly goal for [A-Z][a-z]+ \d{4}: 30 leads, \d+ (so far|came in) \\\(\d+%\\\)\./);
   assert.match(pdf, /Median time from a lead coming in to the team reaching them: \d+ days?/);
   assert.doesNotMatch(pdf, /Secret Person|secret\d@example/, 'no names or contact details');
   assert.match(pdf, /Link-in-bio page: 7 clicks in this period/);

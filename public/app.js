@@ -346,7 +346,7 @@
             (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td><td>' + cell(x.comments, 'p-info', 'open') + '</td>'
               : '<td colspan="5" class="small muted">No social access</td>') +
             '<td>' + (x.ads ? (x.leadsWaiting || x.followUps ? (x.leadsWaiting ? '<span class="pill p-warn" title="New leads waiting over a day">' + num(x.leadsWaiting) + ' waiting</span> ' : '') +
-              (x.followUps ? '<span class="pill p-info" title="Follow-ups due today or overdue">' + num(x.followUps) + ' to follow up</span>' : '') : '<span class="muted">—</span>') : '<span class="small muted">No ads access</span>') + '</td></tr>';
+              (x.followUps ? '<span class="pill p-info" title="Follow-ups due today or overdue">' + num(x.followUps) + ' to follow up</span>' : '') : '<span class="muted">—</span>') + goalPill(x.goal) : '<span class="small muted">No ads access</span>') + '</td></tr>';
         }).join('') + '</tbody></table></div></div>';
     });
   }
@@ -1818,6 +1818,15 @@
   }
   // Lead quality to Meta: contacted and qualified steps go to the client's Meta dataset so campaigns find better leads.
   var leadQualityOpen = false;
+  // The Dashboard's lead goal pill: the worse of the two goals this month (UTC), against a straight-line pace.
+  function goalPill(g) {
+    if (!g) return '';
+    var n = new Date(), s = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1), e = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1), share = Math.max(0.01, (n - s) / (e - s));
+    var rank = function (got, goal) { return !goal ? 3 : got >= goal || got / share >= goal ? 2 : got >= goal * share * 0.8 ? 1 : 0; };
+    var r = Math.min(rank(g.gotLeads, g.leads), rank(g.gotQualified, g.qualified));
+    var t = [g.leads ? num(g.gotLeads) + ' of ' + num(g.leads) + ' leads' : '', g.qualified ? num(g.gotQualified) + ' of ' + num(g.qualified) + ' qualified' : ''].filter(Boolean).join(', ') + ' this month';
+    return ' <span class="pill ' + (r >= 2 ? 'p-good' : r === 1 ? '' : 'p-warn') + '" title="' + esc(t) + '">Goal: ' + (r >= 2 ? 'on pace' : r === 1 ? 'a little behind' : 'behind') + '</span>';
+  }
   // Monthly lead goal: this month's leads and qualified leads against the goal, with where the month is heading.
   var leadGoalEdit = false;
   function loadLeadGoal(clientId, edit) {
