@@ -162,3 +162,22 @@ test('the ads section puts every connected ad channel side by side, then each ch
   assert.match(pdf, /LinkedIn couldn/);
   assert.doesNotMatch(pdf, /Microsoft Advertising/, 'not connected, not listed');
 });
+
+test('the leads section counts lead form leads by form and follow-up step; the social section adds link-in-bio clicks', async () => {
+  psql(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, campaign, name, email, status, submitted_at, replied_at)
+      SELECT agency_id, id, 'r-' || g, 'Forklift applicants', 'Forklift hiring', 'Secret Person ' || g, 'secret' || g || '@example.com',
+        (ARRAY['new','contacted','qualified','qualified'])[g], '2026-12-01T15:00:00Z', CASE WHEN g < 3 THEN now() END FROM clients, generate_series(1, 4) g WHERE id = '${echelon}';
+    INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'r-old', 'Forklift applicants', 'Old', '2026-10-20T15:00:00Z' FROM clients WHERE id = '${echelon}';
+    INSERT INTO bio_pages (agency_id, client_id, slug, links, updated_by) SELECT agency_id, id, 'echelon', '[{"label":"Open jobs","url":"https://x.example"}]', 't' FROM clients WHERE id = '${echelon}';
+    INSERT INTO bio_clicks (page_id, client_id, day, target, label, n) SELECT id, client_id, '2026-12-02', 'l0', 'Open jobs', 7 FROM bio_pages;`);
+  const r = await owner('POST', `/api/clients/${echelon}/reports`, { sections: ['leads', 'social'], period: 'last_30', note: '', recipients: ['client@echelon.example'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const pdf = sent.at(-1)!.attachments![0].data.toString('latin1');
+  assert.match(pdf, /Leads from lead forms/);
+  assert.match(pdf, /Forklift applicants/); assert.match(pdf, /Forklift hiring/);
+  assert.match(pdf, /Got the automatic reply/);
+  assert.doesNotMatch(pdf, /Secret Person|secret\d@example/, 'no names or contact details');
+  assert.match(pdf, /Link-in-bio page: 7 clicks in this period/);
+  const sched = await owner('POST', `/api/clients/${echelon}/reports/schedules`, { name: 'Leads monthly', sections: ['leads'], frequency: 'monthly', recipients: ['client@echelon.example'], note: '', active: true });
+  assert.equal(sched.status, 200, JSON.stringify(sched.data));
+});

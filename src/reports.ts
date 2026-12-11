@@ -10,9 +10,9 @@ import { crossChannel, type ChannelInput } from './mediabuying.ts';
 import { Pdf, PAGE, wrap, textWidth } from './pdf.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export const SECTIONS = ['search', 'keywords', 'ai', 'local', 'site', 'backlinks', 'ads', 'social', 'alerts'] as const;
+export const SECTIONS = ['search', 'keywords', 'ai', 'local', 'site', 'backlinks', 'ads', 'leads', 'social', 'alerts'] as const;
 export const SECTION_NAMES: Record<string, string> = { search: 'Search traffic', keywords: 'Keyword rankings', ai: 'AI search visibility', local: 'Local map rankings',
-  site: 'Site health', backlinks: 'Backlinks', ads: 'Paid ads', social: 'Social posts', alerts: 'Notable changes' };
+  site: 'Site health', backlinks: 'Backlinks', ads: 'Paid ads', leads: 'Leads from lead forms', social: 'Social posts', alerts: 'Notable changes' };
 const fmt = (x: unknown, d = 0) => { const v = Number(x); return x === null || x === undefined || !Number.isFinite(v) ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d }); };
 const change = (cur: number | null | undefined, prev: number | null | undefined, lowerBetter = false) => {
   if (cur == null || prev == null || !Number.isFinite(Number(cur)) || !Number.isFinite(Number(prev))) return '';
@@ -170,6 +170,19 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         'likes', (SELECT sum(likes) FROM social_metrics m WHERE m.post_id = social_posts.id), 'comments', (SELECT sum(comments) FROM social_metrics m WHERE m.post_id = social_posts.id),
         'shares', (SELECT sum(shares) FROM social_metrics m WHERE m.post_id = social_posts.id)) ORDER BY published_at), '[]')
       FROM social_posts WHERE client_id = :'c'::uuid AND status IN ('published','partly_published') AND published_at::date BETWEEN :'s'::date AND :'e'::date;`, v);
+    // Leads (083): counts only, never names or contact details.
+    if (has('leads')) out.leads = q(`SELECT json_build_object(
+        'total', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date),
+        'prev', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date - (:'e'::date - :'s'::date + 1) AND :'s'::date - 1),
+        'status', (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*) n FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL
+          AND submitted_at::date BETWEEN :'s'::date AND :'e'::date GROUP BY status) x),
+        'replied', (SELECT count(*) FROM ad_leads WHERE client_id = :'c'::uuid AND replied_at IS NOT NULL AND submitted_at::date BETWEEN :'s'::date AND :'e'::date),
+        'forms', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (SELECT coalesce(nullif(form_name, ''), 'Lead form') AS name, nullif(campaign, '') AS campaign, count(*) n,
+          count(*) FILTER (WHERE status = 'qualified') AS qualified FROM ad_leads WHERE client_id = :'c'::uuid AND submitted_at::date BETWEEN :'s'::date AND :'e'::date
+          GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15) x));`, v);
+    if (has('social')) out.bio = q(`SELECT json_build_object('total', coalesce(sum(n), 0), 'top', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (
+        SELECT max(k.label) AS label, sum(k.n) AS n FROM bio_clicks k WHERE k.client_id = :'c'::uuid AND k.day BETWEEN :'s'::date AND :'e'::date GROUP BY k.target ORDER BY 2 DESC LIMIT 5) x))
+      FROM bio_clicks WHERE client_id = :'c'::uuid AND day BETWEEN :'s'::date AND :'e'::date;`, v);
     if (has('alerts')) out.alerts = q(`SELECT coalesce(json_agg(json_build_object('kind', kind, 'title', title, 'good', good, 'at', created_at) ORDER BY created_at DESC), '[]')
       FROM (SELECT * FROM alerts WHERE client_id = :'c'::uuid AND created_at::date BETWEEN :'s'::date AND :'e'::date ORDER BY created_at DESC LIMIT 15) a;`, v);
     return out;
@@ -271,7 +284,18 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
             { label: 'Cost per conversion', value: t.conversions >= 1 ? fmt(t.cost / t.conversions, 2) : '—' }]);
           doc.table(['Campaign', 'Spend', 'Clicks', 'Conversions'], (d.campaigns ?? []).slice(0, 15).map((r: any) => [r.name, fmt(r.cost, 2), fmt(r.clicks), fmt(r.conversions, 1)]));
         }
+      } else if (s === 'leads') {
+        if (!x?.total) { none('No leads came in from lead forms in this period.'); continue; }
+        const st = x.status ?? {};
+        doc.kpis([{ label: 'Leads', value: fmt(x.total), sub: change(x.total, x.prev) }, { label: 'Contacted', value: fmt((st.contacted ?? 0) + (st.qualified ?? 0)) },
+          { label: 'Qualified', value: fmt(st.qualified ?? 0) }, { label: 'Got the automatic reply', value: fmt(x.replied) }]);
+        doc.para('Contacted counts leads the team reached, including those later qualified. The change is against the period before.', { size: 9, color: '#666666' });
+        doc.table(['Form', 'Campaign', 'Leads', 'Qualified'], (x.forms ?? []).map((f: any) => [f.name, f.campaign ?? '—', fmt(f.n), fmt(f.qualified)]), [CW * 0.38, CW * 0.38, CW * 0.12, CW * 0.12]);
       } else if (s === 'social') {
+        const bio = d.bio;
+        if (bio?.total > 0) {
+          doc.para(`Link-in-bio page: ${fmt(bio.total)} click${Number(bio.total) === 1 ? '' : 's'} in this period${bio.top?.length ? `, most on ${bio.top.slice(0, 3).map((t: any) => `“${t.label || 'a link'}” (${fmt(t.n)})`).join(', ')}` : ''}.`, { size: 10 });
+        }
         if (!x?.length) { none('No posts were published in this period.'); continue; }
         const sum = (k: string) => x.reduce((a: number, p: any) => a + Number(p[k] ?? 0), 0);
         const counted = x.some((p: any) => p.likes != null || p.comments != null);
