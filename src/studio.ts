@@ -278,6 +278,33 @@ Don't put the link in the text (it's added separately). Hashtags: at most three,
   }
   const who_write = (who: ReturnType<typeof aiFor>, system: string, prompt: string) => ai.write(who.provider, who.key, who.model, system, prompt);
 
+  /** Three short reply options for a comment on one of the client's posts, from the client's writing AI; nothing is
+   *  stored or sent (sending stays with the person, under the usual reply rules). */
+  async function replyIdeas(m: Member, commentId: string) {
+    const c = as<{ clientId: string; network: string; author: string | null; body: string; post: string } | null>(m, `SELECT json_build_object('clientId', k.client_id, 'network', k.network,
+        'author', k.author, 'body', k.body, 'post', p.message) FROM social_comments k JOIN social_posts p ON p.id = k.post_id WHERE k.id = :'k'::uuid;`, { k: commentId });
+    if (!c) throw new AuthError(404, 'Comment not found');
+    need(m, c.clientId, 'social', 'edit');
+    const who = aiFor(c.clientId);
+    limit(c.clientId);
+    const where = c.network === 'linkedin' ? 'LinkedIn' : c.network === 'instagram' ? 'Instagram' : 'Facebook';
+    const r = await who_write(who, `You reply to comments on a small business's ${where} posts, as the business. Write three different short replies (one to three sentences each):
+friendly, helpful and specific to the comment. If they ask something the facts don't answer (prices, pay, hours, availability), invite them to message or call rather than guessing, using a [placeholder] for any contact detail.
+Never invent facts. Don't use hashtags. Reply with only JSON in this shape: {"options":["...","...","..."]}.`,
+      `${facts(m, c.clientId)}
+
+Post:
+${(c.post || '(image only)').slice(0, 1500)}
+
+Comment by ${c.author || 'someone'}:
+${c.body.slice(0, 2000)}`);
+    const json = r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1);
+    let options: string[] = [];
+    try { options = (JSON.parse(json).options ?? []).map((t: unknown) => String(t ?? '').trim().slice(0, 1250)).filter(Boolean).slice(0, 3); } catch { /* handled below */ }
+    if (!options.length) throw new AuthError(502, `${AI_NAMES[who.provider]} didn’t answer in the expected form. Try again.`);
+    return { options, provider: who.provider, own: who.own };
+  }
+
   const ASSIST: Record<string, string> = {
     write: 'Write three different options for this post from the brief.',
     shorter: 'Rewrite the post three ways, each clearly shorter and punchier, keeping the meaning and any [placeholders].',
@@ -410,7 +437,7 @@ Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links 
       WHERE s.slug = :'s' AND s.status = 'published' AND c.archived_at IS NULL AND a.status = 'active';`, { s: slug });
   }
 
-  return { overview, connect, disconnect, generate, assist, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
+  return { overview, connect, disconnect, generate, assist, replyIdeas, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
 }
 export type Studio = ReturnType<typeof createStudio>;
 

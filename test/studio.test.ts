@@ -290,3 +290,19 @@ test('several AIs per client: Claude writes, ChatGPT makes images; removing the 
   assert.equal((await owner('POST', `/api/studio/${id}/image`, {})).status, 400);
   assert.equal((await owner('POST', url, { provider: 'gemini', key: GEMINI_KEY })).status, 200);
 });
+
+test('reply ideas for a comment: three options from the client’s AI, with the post and comment; nothing sent', async () => {
+  const id = query<string>(cfg, `WITH p AS (INSERT INTO social_posts (agency_id, client_id, networks, message, status, published_at, created_by)
+      SELECT agency_id, id, '{facebook}', 'We are hiring forklift drivers in Dallas', 'published', now(), 'seed' FROM clients WHERE id = '${echelon}' RETURNING id, agency_id, client_id)
+    INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at) SELECT id, 'facebook', agency_id, client_id, 'ri-1', 'Sam', 'What does it pay?', now() FROM p RETURNING to_json(id);`);
+  assert.equal((await viewer('POST', `/api/social-comments/${id}/reply-ideas`, {})).status, 403, 'social edit is needed');
+  assert.equal((await other('POST', `/api/social-comments/${id}/reply-ideas`, {})).status, 404);
+  const replies = query<number>(cfg, `SELECT count(*) FROM social_replies;`);
+  const r = await owner('POST', `/api/social-comments/${id}/reply-ideas`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.options.length, 3); assert.equal(r.data.provider, 'openai');
+  const sent = calls.at(-1)!.body;
+  assert.match(sent.instructions, /Facebook posts/); assert.match(sent.instructions, /Never invent facts/);
+  assert.match(sent.input, /Post:\nWe are hiring forklift drivers/); assert.match(sent.input, /Comment by Sam:\nWhat does it pay\?/);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM social_replies;`), replies, 'nothing is sent');
+});

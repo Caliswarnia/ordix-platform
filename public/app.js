@@ -3589,7 +3589,7 @@
             c.replies.map(function (x) { return '<div class="small"><b>Reply</b> by ' + esc(x.by) + ' \u00b7 ' + esc(when(x.at)) + ': ' + esc(x.body) + '</div>'; }).join('') +
             (c.hiddenAt ? '<div class="small"><span class="pill">Hidden</span> <span class="muted">by ' + esc(c.hiddenBy === 'system:comment-filter' ? 'blocked words' : c.hiddenBy) + '</span>' + (d.reply ? ' <button class="btn btn-s" data-sch="unhide" data-id="' + c.id + '">Show again</button>' : '') + '</div>' : '') +
             (!c.hiddenAt && c.doneAt ? '<div class="small muted">Marked handled by ' + esc(c.doneBy) + (d.edit ? ' <button class="btn btn-s" data-scd="reopen" data-id="' + c.id + '">Reopen</button>' : '') + '</div>' : '') +
-            (c.open && (d.reply || d.edit) ? '<div class="row">' + (d.reply ? '<input class="grow" id="scr-' + c.id + '" maxlength="1250" aria-label="Reply" placeholder="Reply as the page">' + pick(c) + '<button class="btn btn-s btn-p" data-scr="' + c.id + '">Reply</button>' : '<span class="small muted">Replies need someone with Social approve access.</span>') +
+            (c.open && (d.reply || d.edit) ? '<div class="row">' + (d.reply ? '<input class="grow" id="scr-' + c.id + '" maxlength="1250" aria-label="Reply" placeholder="Reply as the page">' + pick(c) + '<button class="btn btn-s" data-sci="' + c.id + '" title="Three reply options from this client’s AI; you choose and edit before sending">Suggest replies</button><button class="btn btn-s btn-p" data-scr="' + c.id + '">Reply</button>' : '<span class="small muted">Replies need someone with Social approve access.</span>') +
               (d.edit ? '<button class="btn btn-s" data-scd="done" data-id="' + c.id + '">Mark handled</button>' : '') +
               (d.reply && c.network !== 'linkedin' ? '<button class="btn btn-s" data-sch="hide" data-id="' + c.id + '" title="Hidden from the public; the commenter and their friends still see it">Hide</button>' : '') + '</div>' : '') + '</div>';
         }).join('') : '<p class="muted small">No comments waiting for an answer.</p>') + manage + blockHtml + '</div></div>';
@@ -3620,6 +3620,18 @@
           if (x.status !== 200) return toast(x.data.error); toast('Saved'); savedOpen = true; loadComments(clientId);
         });
       });
+      box.querySelectorAll('[data-sci]').forEach(function (b) { b.addEventListener('click', function () {
+        var id = b.dataset.sci, item = b.closest('.sc-item'); b.disabled = true; b.textContent = 'Thinking…';
+        api('POST', '/api/social-comments/' + id + '/reply-ideas', {}).then(function (x) {
+          b.disabled = false; b.textContent = 'Suggest replies';
+          if (x.status !== 200) return toast(x.data.error || 'That didn’t work');
+          var old = item.querySelector('.sc-ideas'); if (old) old.remove();
+          var div = document.createElement('div'); div.className = 'sc-ideas small';
+          div.innerHTML = '<span class="muted">Pick one to edit, then Reply:</span>' + x.data.options.map(function (t, i) { return '<button class="btn btn-s sc-idea" data-i="' + i + '">' + esc(t) + '</button>'; }).join('');
+          item.appendChild(div);
+          div.querySelectorAll('.sc-idea').forEach(function (o) { o.addEventListener('click', function () { var inp = $('scr-' + id); inp.value = x.data.options[+o.dataset.i]; inp.focus(); }); });
+        });
+      }); });
       box.querySelectorAll('[data-scr]').forEach(function (b) { b.addEventListener('click', function () {
         var t = $('scr-' + b.dataset.scr).value; b.disabled = true;
         api('POST', '/api/social-comments/' + b.dataset.scr + '/reply', { text: t }).then(function (x) { b.disabled = false; if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); toast('Reply sent'); loadComments(clientId); });

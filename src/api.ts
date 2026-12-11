@@ -67,6 +67,7 @@
 //   POST /api/clients/:id/posts/bulk      { csv, tz, go? } check (and with go, schedule) up to 100 posts from a CSV   social: edit
 //   GET  /api/clients/:id/social-comments comments on published posts, open ones first   social: view
 //   POST /api/social-comments/:id/reply   { text } reply publicly as the page   social: approve, or edit when live actions are immediate
+//   POST /api/social-comments/:id/reply-ideas  three reply options from the client's AI, nothing stored or sent   social: edit
 //   POST /api/social-comments/:id/done|reopen  mark handled without replying   social: edit
 //   GET/POST /api/clients/:id/saved-replies, POST /api/saved-replies/:id/remove   saved replies to comments (savedreplies.ts)   social: view / edit
 //   GET/POST /api/clients/:id/lead-templates, POST /api/lead-templates/:id/remove   lead message templates (savedreplies.ts, 098)   ads: view / edit
@@ -857,6 +858,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'check' && parts.length === 4) return o.feeds.checkNow(m, parts[2]);
     if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'reply') return o.social.replyComment(m, parts[2], (await body(req)).text);
+      if (parts[3] === 'reply-ideas') return o.studio.replyIdeas(m, parts[2]);
       if (parts[3] === 'done' || parts[3] === 'reopen') return o.social.markDone(m, parts[2], parts[3] === 'done');
       if (parts[3] === 'hide' || parts[3] === 'unhide') return await o.social.hideComment(m, parts[2], parts[3] === 'hide');
     }
