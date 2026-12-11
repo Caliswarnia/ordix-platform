@@ -952,3 +952,26 @@ test('lead rotation: new leads are assigned in turn to the chosen teammates, eac
   assert.equal(await leads.rotate(echelon, mk(2)), 0, 'off');
   assert.equal((await buyer('GET', path)).data.rotation.enabled, false);
 });
+
+test('daily reminder with assigned leads: each person gets their own plus the unassigned ones; nothing to remind, no email', async () => {
+  const { createLeads } = await import('../src/leads.ts');
+  const c8 = (await owner('POST', '/api/clients', { name: 'Assigned Nudge Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at, assigned_to) SELECT agency_id, id, x.e, 'Apply', x.n, 'new', now() - interval '50 hours', x.a
+    FROM clients, (VALUES ('an1', 'Max Lead', 'max@ordix.example'), ('an2', 'Owner Lead', 'owner@ordix.example'), ('an3', 'Open Lead', NULL), ('an4', 'Gone Lead', 'left@nowhere.example')) x(e, n, a)
+    WHERE id = '${c8}'; SELECT 'null'::json;`);
+  const mails: any[] = []; const clock = new Date(); clock.setUTCHours(15, 0, 0, 0);
+  const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example',
+    mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any, now: () => clock });
+  await leads.nudge();
+  const to = (e: string) => mails.find(m => m.to === e && m.subject.startsWith('Assigned Nudge Staffing'));
+  const max = to('max@ordix.example'), own = to('owner@ordix.example');
+  assert.equal(max.subject, 'Assigned Nudge Staffing: 3 leads still waiting for a reply');
+  assert.match(max.text, /Max Lead/); assert.match(max.text, /Open Lead/); assert.match(max.text, /Gone Lead/); assert.doesNotMatch(max.text, /Owner Lead/);
+  assert.match(own.text, /Owner Lead/); assert.doesNotMatch(own.text, /Max Lead/);
+  query(cfg, `UPDATE ad_leads SET assigned_to = 'max@ordix.example' WHERE ext_id IN ('an3', 'an4'); UPDATE ad_leads SET status = 'contacted' WHERE ext_id = 'an2';
+    DELETE FROM ad_lead_nudges WHERE client_id = '${c8}'; SELECT 'null'::json;`);
+  mails.length = 0;
+  await leads.nudge();
+  assert.ok(to('max@ordix.example'));
+  assert.equal(to('owner@ordix.example'), undefined, 'nothing of theirs waiting');
+});

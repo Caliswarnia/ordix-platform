@@ -252,8 +252,8 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
    *  The day is claimed before sending, so two servers never both send. Returns the number of clients reminded. */
   async function nudge(): Promise<number> {
     if (!o.mailer?.enabled || now().getUTCHours() < 14) return 0;
-    const due = q<{ client: string; leads: { id: string; name: string; formName: string; at: string }[] }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
-        'leads', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'formName', l.form_name, 'at', l.submitted_at) ORDER BY l.submitted_at) FROM ad_leads l
+    const due = q<{ client: string; leads: { id: string; name: string; formName: string; at: string; assignedTo?: string | null }[] }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
+        'leads', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'formName', l.form_name, 'at', l.submitted_at, 'assignedTo', l.assigned_to) ORDER BY l.submitted_at) FROM ad_leads l
                   WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days'))), '[]')
       FROM clients cl WHERE cl.archived_at IS NULL AND agency_may_act(cl.agency_id)
         AND EXISTS (SELECT 1 FROM ad_leads l WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days')
@@ -268,18 +268,23 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     }
     return n;
   }
-  async function remind(clientId: string, waiting: { id: string; name: string; formName: string; at: string }[]) {
+  /** Each teammate is reminded of the waiting leads assigned to them plus the unassigned ones (or ones whose assignee
+   *  can no longer work them); nobody gets an email with nothing in it. */
+  async function remind(clientId: string, all: { id: string; name: string; formName: string; at: string; assignedTo?: string | null }[]) {
     const d = q<{ to: string[]; client: string; agency: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
         'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
                WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'ads', 'edit')))
       FROM clients c JOIN agencies a ON a.id = c.agency_id WHERE c.id = :'c'::uuid;`, { c: clientId });
     if (!d?.to.length) return;
     const days = (at: string) => Math.floor((now().getTime() - Date.parse(at)) / 86400_000);
-    const subject = `${d.client}: ${waiting.length === 1 ? '1 lead' : `${waiting.length} leads`} still waiting for a reply`;
     const line = (l: { name: string; formName: string; at: string }) => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}, waiting ${days(l.at)} day${days(l.at) === 1 ? '' : 's'}`;
-    const more = waiting.length > 20 ? `\nand ${waiting.length - 20} more` : '';
     const link = `${base()}/?client=${clientId}&tab=media`;
+    const team = new Set(d.to.map(e => e.toLowerCase()));
     for (const to of d.to) {
+      const waiting = all.filter(l => !l.assignedTo || !team.has(l.assignedTo) || l.assignedTo === to.toLowerCase());
+      if (!waiting.length) continue;
+      const subject = `${d.client}: ${waiting.length === 1 ? '1 lead' : `${waiting.length} leads`} still waiting for a reply`;
+      const more = waiting.length > 20 ? `\nand ${waiting.length - 20} more` : '';
       const items = waiting.slice(0, 20).map(l => ({ text: line(l), url: linkFor(l.id, clientId, to) }));
       const text = `These leads from ${d.client}'s lead forms are still marked New after a day:\n\n${items.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${more}\n\nLeads reached within a day are far more likely to turn into hires. Mark each one Contacted once you reach them: ${link}`;
       const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>Still marked New after a day:</p><ul>${items.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Mark contacted</a></li>`).join('')}</ul>` +
