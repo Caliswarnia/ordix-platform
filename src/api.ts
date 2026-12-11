@@ -556,6 +556,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'POST' && parts[3] === 'leads' && parts[4] === 'sync' && parts.length === 5) return await o.leads.sync(m, clientId);
       if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'campaigns' && parts.length === 5) return await o.leads.byCampaign(m, clientId);
       if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'answers' && parts.length === 5) return o.leads.answers(m, clientId);
+      if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'team' && parts.length === 5) return o.leads.teamStats(m, clientId);
       if (method === 'GET' && parts[3] === 'leads' && parts[4] === 'timing' && parts.length === 5) return o.leads.timing(m, clientId, new URL(req.url ?? '/', 'http://x').searchParams.get('tz') ?? '');
       if (method === 'POST' && parts[3] === 'bio' && parts.length === 4) return o.bio.save(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'review-links' && parts.length === 4) return o.review.make(m, clientId, await body(req));

@@ -13,6 +13,7 @@
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
 //   GET/POST /api/clients/:id/lead-rotation {enabled, members}   new leads assigned in turn to these teammates (092)   ads: view / edit
 //   GET  /api/clients/:id/leads/campaigns    cost per lead and per qualified lead, by Meta campaign   ads: view
+//   GET  /api/clients/:id/leads/team        per assignee, last 30 days: leads, reached, qualified, waiting, median time to contact   ads: view
 //   GET  /api/clients/:id/leads/timing?tz=   when the last 90 days' leads came in, by weekday and 4-hour block (viewer's zone)   ads: view
 //   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
 //
@@ -583,19 +584,32 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { ok: true };
   }
 
+  /** Per assignee, leads assigned in the last 30 days: how many, how many reached (contacted or later), qualified,
+   *  still new, and the median time from the lead arriving to being marked contacted. Unassigned leads are one row too. */
+  function teamStats(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const rows = as<{ email: string | null; leads: number; reached: number; qualified: number; waiting: number; medianMinutes: number | null }[]>(m, `SELECT coalesce(json_agg(x ORDER BY x.email IS NULL, x.leads DESC), '[]') FROM (
+        SELECT assigned_to AS email, count(*) AS leads, count(*) FILTER (WHERE status IN ('contacted', 'qualified') OR contacted_at IS NOT NULL) AS reached,
+          count(*) FILTER (WHERE status = 'qualified') AS qualified, count(*) FILTER (WHERE status = 'new') AS waiting,
+          round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY contacted_at - submitted_at)) / 60) AS "medianMinutes"
+        FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '30 days' GROUP BY assigned_to) x;`, { c: clientId });
+    const names = new Map(adsTeam(clientId).map(t => [t.email, t.name]));
+    return { rows: rows.map(r => ({ ...r, name: r.email ? names.get(r.email) ?? r.email : null })), assigned: rows.some(r => r.email) };
+  }
+
   function csv(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const d = as<{ client: string; rows: Record<string, any>[] }>(m, `SELECT json_build_object('client', (SELECT name FROM clients WHERE id = :'c'::uuid),
-      'rows', (SELECT coalesce(json_agg(l ORDER BY l.submitted_at DESC), '[]') FROM (SELECT submitted_at, name, email, phone, status, note, form_name, campaign, ad, platform, answers
+      'rows', (SELECT coalesce(json_agg(l ORDER BY l.submitted_at DESC), '[]') FROM (SELECT submitted_at, name, email, phone, status, note, assigned_to, form_name, campaign, ad, platform, answers
         FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL) l));`, { c: clientId });
     const keys: string[] = [];
     for (const r of d.rows) for (const a of r.answers as { name: string }[]) if (!keys.includes(a.name)) keys.push(a.name);
-    const head = ['Submitted', 'Name', 'Email', 'Phone', 'Status', 'Note', 'Form', 'Campaign', 'Ad', 'Platform', ...keys];
-    const lines = d.rows.map(r => [r.submitted_at, r.name, r.email, r.phone, r.status.replace('_', ' '), r.note, r.form_name, r.campaign, r.ad, r.platform,
+    const head = ['Submitted', 'Name', 'Email', 'Phone', 'Status', 'Note', 'Assigned to', 'Form', 'Campaign', 'Ad', 'Platform', ...keys];
+    const lines = d.rows.map(r => [r.submitted_at, r.name, r.email, r.phone, r.status.replace('_', ' '), r.note, r.assigned_to ?? '', r.form_name, r.campaign, r.ad, r.platform,
       ...keys.map(k => (r.answers as { name: string; value: string }[]).find(a => a.name === k)?.value ?? '')].map(cell).join(','));
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, nudge, linkPage };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, nudge, linkPage };
 }
 export type Leads = ReturnType<typeof createLeads>;

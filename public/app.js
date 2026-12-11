@@ -1661,6 +1661,17 @@
   // When leads come in: weekday by 4-hour block in the viewer's own time zone, shaded by count, to plan who answers the
   // phone when, and when ads should run.
   var timeOpen = false;
+  function loadLeadTeam(clientId) {
+    api('GET', '/api/clients/' + clientId + '/leads/team').then(function (r) {
+      var box = $('ml-team'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.assigned) return;
+      var dur = function (m) { return m == null ? '—' : m < 60 ? Math.round(m) + ' min' : m < 1440 ? Math.round(m / 60 * 10) / 10 + ' h' : Math.round(m / 1440 * 10) / 10 + ' days'; };
+      box.innerHTML = '<h4>Who’s working the leads (last 30 days)</h4><div class="tw"><table><thead><tr><th>Person</th><th>Leads</th><th>Reached</th><th>Qualified</th><th>Still new</th><th>Median time to contact</th></tr></thead><tbody>' +
+        r.data.rows.map(function (x) {
+          return '<tr><td>' + (x.email ? esc(x.name) : '<span class="muted">Unassigned</span>') + '</td><td>' + num(x.leads) + '</td><td>' + num(x.reached) + (x.leads ? ' <span class="small muted">(' + Math.round(x.reached / x.leads * 100) + '%)</span>' : '') +
+            '</td><td>' + num(x.qualified) + '</td><td>' + (x.waiting ? '<span class="pill p-warn">' + num(x.waiting) + '</span>' : '0') + '</td><td>' + dur(x.medianMinutes) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    });
+  }
   function loadLeadTiming(clientId) {
     var tz = ''; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
     api('GET', '/api/clients/' + clientId + '/leads/timing?tz=' + encodeURIComponent(tz)).then(function (r) {
@@ -1845,8 +1856,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
-    if (total) { loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
+    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
+    if (total) { loadLeadTeam(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     loadLeadRotation(clientId);

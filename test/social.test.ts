@@ -601,8 +601,8 @@ test('lead ads: leads are read from each connected Page, emailed, marked, downlo
   assert.equal((await other('POST', `/api/leads/${ana.id}`, { status: 'qualified' })).status, 404);
   const csv = await owner('GET', `/api/clients/${echelon}/leads/csv`);
   assert.equal(csv.status, 200);
-  assert.match(csv.data, /^"Submitted","Name","Email","Phone","Status","Note","Form","Campaign","Ad","Platform",.*"years_experience"\r\n/);
-  assert.match(csv.data, /"Ana Reyes","ana@example.com","\+12145550101","contacted","Called, interview Monday"/);
+  assert.match(csv.data, /^"Submitted","Name","Email","Phone","Status","Note","Assigned to","Form","Campaign","Ad","Platform",.*"years_experience"\r\n/);
+  assert.match(csv.data, /"Ana Reyes","ana@example.com","\+12145550101","contacted","Called, interview Monday",""/);
   assert.match(csv.data, /"'=2\+3"/, 'formulas made harmless');
   assert.equal((await other('GET', `/api/clients/${echelon}/leads/csv`)).status, 403);
   assert.equal((await buyer('POST', `/api/leads/${ben.id}/erase`, {})).status, 200);
@@ -974,4 +974,20 @@ test('daily reminder with assigned leads: each person gets their own plus the un
   await leads.nudge();
   assert.ok(to('max@ordix.example'));
   assert.equal(to('owner@ordix.example'), undefined, 'nothing of theirs waiting');
+});
+
+test('lead team stats: per assignee over 30 days, unassigned last; CSV has an Assigned to column', async () => {
+  const c9 = (await owner('POST', '/api/clients', { name: 'Team Stats Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at, contacted_at, assigned_to) SELECT agency_id, id, x.e, 'Apply', x.e, x.s, now() - interval '3 hours',
+      CASE WHEN x.m IS NULL THEN NULL ELSE now() - interval '3 hours' + (x.m || ' minutes')::interval END, x.a
+    FROM clients, (VALUES ('ts1', 'qualified', 20, 'max@ordix.example'), ('ts2', 'contacted', 40, 'max@ordix.example'), ('ts3', 'new', NULL, 'max@ordix.example'),
+      ('ts4', 'new', NULL, NULL), ('ts5', 'contacted', 10, 'owner@ordix.example')) x(e, s, m, a) WHERE id = '${c9}'; SELECT 'null'::json;`);
+  assert.equal((await other('GET', `/api/clients/${c9}/leads/team`)).status, 403);
+  const r = await buyer('GET', `/api/clients/${c9}/leads/team`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.rows.map((x: any) => [x.email, x.leads, x.reached, x.qualified, x.waiting, x.medianMinutes]),
+    [['max@ordix.example', 3, 2, 1, 1, 30], ['owner@ordix.example', 1, 1, 0, 0, 10], [null, 1, 0, 0, 1, null]]);
+  assert.equal(r.data.rows[0].name, 'Max Buyer');
+  const csv = await owner('GET', `/api/clients/${c9}/leads/csv`);
+  assert.match(csv.data, /"Note","Assigned to","Form"/);
 });
