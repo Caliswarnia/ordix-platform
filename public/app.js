@@ -1573,6 +1573,22 @@
       leadData = r.data; renderLeads(clientId);
     });
   }
+  // Cost per lead and per qualified lead by Meta campaign: which campaigns bring leads that turn into real candidates.
+  function loadLeadCampaigns(clientId) {
+    api('GET', '/api/clients/' + clientId + '/leads/campaigns').then(function (r) {
+      var box = $('ml-camp'); if (!box || route.client !== clientId || r.status !== 200 || !r.data.rows.length) return;
+      var d = r.data, money = function (n) { if (n == null) return '—'; try { return new Intl.NumberFormat([], { style: 'currency', currency: d.currency || 'USD' }).format(n); } catch (e) { return n.toFixed(2); } };
+      var best = d.rows.filter(function (x) { return x.costPerQualified != null; }).sort(function (a, b) { return a.costPerQualified - b.costPerQualified; })[0];
+      var dd = function (x) { return new Date(x + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
+      box.innerHTML = '<h4>By campaign, ' + esc(dd(d.from)) + ' to ' + esc(dd(d.through)) + '</h4>' +
+        '<p class="small muted">' + (d.connected ? (d.error ? '<span class="err">Meta spend couldn’t be read: ' + esc(d.error) + '</span> ' : 'Spend is from Meta (its top 10 campaigns by spend); leads and their steps are from here. ') : 'Connect the client’s Meta ad account to see spend and cost per lead. ') +
+        'Qualified share counts leads marked Qualified; mark leads as you follow up for this to mean something.' + (best ? ' Cheapest qualified lead: <b>' + esc(best.campaign) + '</b> at ' + money(best.costPerQualified) + '.' : '') + '</p>' +
+        '<div class="tw"><table><thead><tr><th>Campaign</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Reached</th><th>Qualified</th><th>Cost per qualified</th></tr></thead><tbody>' + d.rows.map(function (x) {
+          return '<tr><td>' + esc(x.campaign) + (x.metaLeads != null && x.metaLeads !== x.leads ? '<div class="small muted">Meta counts ' + num(x.metaLeads) + ' leads</div>' : '') + '</td><td>' + money(x.spend) + '</td><td>' + num(x.leads) + '</td><td>' + money(x.costPerLead) + '</td>' +
+            '<td>' + num(x.reached) + '</td><td>' + num(x.qualified) + (x.qualifiedShare != null ? ' <span class="small muted">(' + x.qualifiedShare + '%)</span>' : '') + '</td><td>' + money(x.costPerQualified) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    });
+  }
   // Automatic reply to new leads: the client's message, emailed to each new lead with an email address.
   var leadReplyOpen = false;
   function loadLeadReply(clientId, edit) {
@@ -1648,7 +1664,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">No leads with this status.</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
+    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
+    if (total) loadLeadCampaigns(clientId);
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {

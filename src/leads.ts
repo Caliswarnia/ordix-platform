@@ -11,6 +11,7 @@
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
+//   GET  /api/clients/:id/leads/campaigns    cost per lead and per qualified lead, by Meta campaign   ads: view
 //   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
 //
 // Lead quality (082): when on, marking a Meta lead contacted or qualified sends that step to the client's Meta dataset
@@ -27,7 +28,7 @@ import type { Mailer } from './mail.ts';
 type Member = SignedIn & { workspace: Workspace };
 type Fresh = { id: string; name: string; email: string; formName: string; at: string };
 interface Reply { enabled: boolean; replyTo: string; subject: string; body: string; client: string; agency: string }
-interface Connections { accessToken(connectionId: string): Promise<string> }
+interface Connections { accessToken(connectionId: string): Promise<string>; adsData?(clientId: string): Promise<Record<string, any>> }
 const STATUSES = ['new', 'contacted', 'qualified', 'not_fit'];
 const QUALITY_STEPS = ['contacted', 'qualified'];   // the steps sent to Meta
 const FIRST_LOOK_DAYS = 90;   // Meta keeps leads for 90 days
@@ -42,6 +43,29 @@ export function leadContact(answers: { name: string; value: string }[]) {
   const email = by('email', 'work_email') || answers.find(a => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.value.trim()))?.value.trim() || '';
   const phone = by('phone_number', 'phone', 'work_phone_number');
   return { name: name.slice(0, 300), email: email.slice(0, 300), phone: phone.slice(0, 100) };
+}
+
+export interface CampaignRow { campaign: string; spend: number | null; metaLeads: number | null; leads: number; reached: number; qualified: number; notFit: number;
+  costPerLead: number | null; costPerQualified: number | null; qualifiedShare: number | null }
+/** Meta's spend per campaign (last 28 days) joined by campaign name with the leads tracked here over the same days.
+ *  "reached" counts leads marked contacted or qualified. Campaigns without spend data still list their leads. */
+export function campaignQuality(campaigns: { name: string; spend: number; leads?: number }[], leads: { campaign: string; status: string }[]): CampaignRow[] {
+  const by = new Map<string, CampaignRow>();
+  const row = (name: string) => { let r = by.get(name); if (!r) by.set(name, r = { campaign: name, spend: null, metaLeads: null, leads: 0, reached: 0, qualified: 0, notFit: 0, costPerLead: null, costPerQualified: null, qualifiedShare: null }); return r; };
+  for (const c of campaigns) { const r = row(c.name); r.spend = (r.spend ?? 0) + Number(c.spend || 0); r.metaLeads = (r.metaLeads ?? 0) + Number(c.leads || 0); }
+  for (const l of leads) {
+    const r = row(l.campaign || '(no campaign)'); r.leads++;
+    if (l.status === 'contacted' || l.status === 'qualified') r.reached++;
+    if (l.status === 'qualified') r.qualified++;
+    if (l.status === 'not_fit') r.notFit++;
+  }
+  const round = (x: number) => Math.round(x * 100) / 100;
+  for (const r of by.values()) {
+    if (r.spend != null && r.leads) r.costPerLead = round(r.spend / r.leads);
+    if (r.spend != null && r.qualified) r.costPerQualified = round(r.spend / r.qualified);
+    if (r.leads) r.qualifiedShare = Math.round((r.qualified / r.leads) * 100);
+  }
+  return [...by.values()].filter(r => r.leads || (r.spend ?? 0) > 0).sort((a, b) => (b.spend ?? -1) - (a.spend ?? -1) || b.leads - a.leads);
 }
 
 /** One CSV cell: quoted, and a leading = + - @ made harmless for spreadsheets (plain numbers like +1 214 555 0101 kept). */
@@ -247,6 +271,18 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return error ? 'failed' : 'sent';
   }
 
+  /** Cost per lead and per qualified lead for each Meta campaign over Meta's last 28 days. */
+  async function byCampaign(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const ads = o.connections.adsData ? await o.connections.adsData(clientId) : { connected: false };
+    const through: string = ads.through ?? new Date(now().getTime() - 86400_000).toISOString().slice(0, 10);
+    const leads = as<{ campaign: string; status: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('campaign', campaign, 'status', status)), '[]') FROM ad_leads
+      WHERE client_id = :'c'::uuid AND source = 'meta' AND submitted_at::date BETWEEN :'t'::date - 27 AND :'t'::date;`, { c: clientId, t: through });
+    const campaigns = ads.connected && !ads.error ? (ads.campaigns ?? []).map((c: any) => ({ name: String(c.name ?? ''), spend: Number(c.spend ?? 0), leads: Number(c.leads ?? 0) })) : [];
+    return { connected: !!ads.connected, error: ads.error ?? null, currency: ads.currency ?? null, from: new Date(Date.parse(through) - 27 * 86400_000).toISOString().slice(0, 10), through,
+      rows: campaignQuality(campaigns, leads) };
+  }
+
   function getQuality(m: Member, clientId: string) {
     may(m, clientId, 'view');
     return { quality: as<Record<string, unknown> | null>(m, `SELECT json_build_object('enabled', enabled, 'datasetId', dataset_id, 'updatedBy', updated_by, 'updatedAt', updated_at)
@@ -286,6 +322,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign };
 }
 export type Leads = ReturnType<typeof createLeads>;

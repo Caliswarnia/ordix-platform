@@ -703,3 +703,13 @@ test('lead quality: contacted and qualified steps go to the client’s Meta data
   assert.match(after.find((l: any) => l.id === textId.id).qualityError, /didn’t come from a Meta lead form/);
   await owner('POST', `/api/clients/${echelon}/lead-quality`, { datasetId: '555000111', enabled: false });
 });
+
+test('lead quality by campaign: leads from the last 28 days grouped by campaign, even without a Meta ad account', async () => {
+  assert.equal((await other('GET', `/api/clients/${echelon}/leads/campaigns`)).status, 403);
+  query(cfg, `UPDATE ad_leads SET submitted_at = now() - interval '3 days' WHERE client_id = '${echelon}' AND campaign = 'Forklift hiring'; SELECT 'null'::json;`);
+  const r = await owner('GET', `/api/clients/${echelon}/leads/campaigns`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.connected, false);
+  const row = r.data.rows.find((x: any) => x.campaign === 'Forklift hiring');
+  assert.ok(row && row.leads >= 1 && row.spend === null && row.costPerLead === null, JSON.stringify(r.data.rows));
+});
