@@ -2954,6 +2954,7 @@
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
       html += rhythmCard(d);
+      html += networkCard(d);
       html += hashtagCard(d);
       html += postTypeCard(d);
       html += captionCard(d);
@@ -3358,6 +3359,29 @@
     return '<div class="card"><div class="card-h"><h3>Caption length, last 90 days</h3><span class="small muted">' + num(h.posts) + ' posts with numbers, ' + r1(h.avg) + ' per post on average</span></div><div class="tw"><table><thead><tr><th>Length</th><th>Posts</th><th>Score per post</th><th>Against average</th></tr></thead><tbody>' +
       h.rows.map(function (e) { return '<tr><td>' + LEN_NAME[e.band] + '</td><td>' + e.posts + '</td><td>' + r1(e.avg) + '</td><td>' + (e.lift == null ? '—' : '<span class="pill ' + (e.lift >= 20 ? 'p-good' : e.lift <= -20 ? 'p-warn' : '') + '">' + (e.lift > 0 ? '+' : '') + e.lift + '%</span>') + '</td></tr>'; }).join('') +
       '</tbody></table></div><p class="small muted card-b">Score: likes + 2× comments + 3× shares, across networks. Links and hashtags aren’t counted in the length.</p></div>';
+  }
+  // Networks, last 90 days: per network, posts with numbers, likes, comments, shares and score per post against the
+  // average across networks, so the team knows where this client's audience answers.
+  function networkStats(posts, now) {
+    var by = {}, all = 0, n = 0;
+    posts.forEach(function (p) {
+      if (!p.published_at || Date.parse(p.published_at) < now - 90 * 864e5 || (p.status !== 'published' && p.status !== 'partly_published')) return;
+      Object.keys(p.metrics || {}).forEach(function (k) {
+        var m = p.metrics[k], sc = (m.likes || 0) + 2 * (m.comments || 0) + 3 * (m.shares || 0);
+        var e = by[k] = by[k] || { net: k, posts: 0, likes: 0, comments: 0, shares: 0, score: 0 };
+        e.posts++; e.likes += m.likes || 0; e.comments += m.comments || 0; e.shares += m.shares || 0; e.score += sc; all += sc; n++;
+      });
+    });
+    var avg = n ? all / n : 0;
+    return { avg: avg, rows: Object.keys(by).map(function (k) { var e = by[k]; e.avg = e.score / e.posts; e.lift = avg ? Math.round((e.avg / avg - 1) * 100) : null; return e; }).sort(function (a, b) { return b.avg - a.avg; }) };
+  }
+  function networkCard(d) {
+    var h = networkStats(d.posts, Date.now()); if (h.rows.length < 2) return '';
+    var r1 = function (x) { return Math.round(x * 10) / 10; };
+    return '<div class="card"><div class="card-h"><h3>Networks, last 90 days</h3><span class="small muted">' + r1(h.avg) + ' per post on average</span></div><div class="tw"><table><thead><tr><th>Network</th><th class="num">Posts</th><th class="num">Likes</th><th class="num">Comments</th><th class="num">Shares</th><th class="num">Score per post</th><th>Against average</th></tr></thead><tbody>' +
+      h.rows.map(function (e) { return '<tr><td>' + esc(netName(e.net)) + '</td><td class="num">' + num(e.posts) + '</td><td class="num">' + num(e.likes) + '</td><td class="num">' + num(e.comments) + '</td><td class="num">' + num(e.shares) + '</td><td class="num">' + r1(e.avg) + '</td><td>' +
+        (e.lift == null ? '—' : '<span class="pill ' + (e.lift >= 20 ? 'p-good' : e.lift <= -20 ? 'p-warn' : '') + '">' + (e.lift > 0 ? '+' : '') + e.lift + '%</span>') + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="small muted card-b">Published posts with numbers read back, counted once per network they went to. Score: likes + 2× comments + 3× shares. Audiences differ in size, so compare a network with itself over time too.</p></div>';
   }
   function rhythmCard(d) {
     var w = postingWeeks(d.posts, Date.now()), total = w.reduce(function (n, x) { return n + x.posts; }, 0);
