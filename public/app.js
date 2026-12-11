@@ -3825,13 +3825,16 @@
   // backlink gap, plus links to their ads in the Meta Ad Library and Google Ads Transparency Center.
   // DataForSEO budget, under Market data: with a monthly budget, pulls aren't held to once a day (042).
   function budgetHtml(d) {
-    var b = d.budget, html = '<div><b class="small">How often data can be pulled</b>';
-    html += b ? '<p class="small">Budget: <b>$' + Number(b.monthlyUsd).toFixed(2) + ' a month</b> ' + (b.scope === 'agency' ? '(every client’s default)' : '(this client)') + ' · $' + Number(b.spent).toFixed(2) + ' used this month. Pulls run as often as needed until it’s used up' + (b.cooldownMinutes ? ', with at least ' + b.cooldownMinutes + ' min between refreshes of the same data' : '') + '.</p>'
-      : '<p class="small muted">No budget: each kind of pull runs at most once or a few times a day. With a monthly budget, data can be pulled as often as needed until the budget is used.</p>';
+    var b = d.budget, auto = b && b.mode === 'auto', html = '<div><b class="small">How often data is pulled</b>';
+    html += b ? '<p class="small">Budget: <b>$' + Number(b.monthlyUsd).toFixed(2) + ' a month</b> ' + (b.scope === 'agency' ? '(every client’s default)' : '(this client)') + ' · $' + Number(b.spent).toFixed(2) + ' used this month. ' +
+        (auto ? '<span class="pill p-good">Auto</span> Refreshed by itself every <b>' + b.cooldownMinutes + ' min</b> (what the site ranks for, traffic beside competitors, their Google Ads keywords, the backlink gap) until the budget is used; buttons still work.'
+          : '<span class="pill">Manual</span> Pulled only when someone presses a button, as often as needed until the budget is used' + (b.cooldownMinutes ? ', at least ' + b.cooldownMinutes + ' min apart.' : '.')) + '</p>'
+      : '<p class="small muted">No budget: each kind of pull runs at most once or a few times a day, only when pressed. With a monthly budget, pick Manual (pull when pressed) or Auto (refreshed every so many minutes).</p>';
     if (d.owner) html += '<form id="bud-f" class="row"><label class="small" for="bud-u">$ a month</label><input id="bud-u" type="number" min="1" step="1" value="' + (b ? Number(b.monthlyUsd) : 50) + '">' +
-      '<label class="small" for="bud-c">min between refreshes</label><input id="bud-c" type="number" min="0" max="1440" value="' + (b ? b.cooldownMinutes : 60) + '">' +
+      '<select id="bud-m" aria-label="Pull mode"><option value="manual"' + (auto ? '' : ' selected') + '>Manual</option><option value="auto"' + (auto ? ' selected' : '') + '>Auto</option></select>' +
+      '<label class="small" for="bud-c" id="bud-cl">' + (auto ? 'refresh every (min)' : 'min between pulls') + '</label><input id="bud-c" type="number" min="' + (auto ? 15 : 0) + '" max="1440" value="' + (b ? b.cooldownMinutes : 60) + '">' +
       '<select id="bud-s" aria-label="Budget for"><option value="client"' + (b && b.scope === 'agency' ? '' : ' selected') + '>for this client</option><option value="agency"' + (b && b.scope === 'agency' ? ' selected' : '') + '>for every client</option></select>' +
-      '<button class="btn btn-s btn-p" type="submit">Save budget</button>' + (b ? '<button class="btn btn-s" type="button" id="bud-off">Turn off</button>' : '') + '</form>';
+      '<button class="btn btn-s btn-p" type="submit">Save</button>' + (b ? '<button class="btn btn-s" type="button" id="bud-off">Turn off</button>' : '') + '</form>';
     return html + '</div>';
   }
   function loadMarket(clientId) {
@@ -3867,16 +3870,21 @@
       if (d.ads.length) html += '<div class="card-b"><b class="small">Their ads</b><p class="small muted">Live ads in the public ad libraries (opens Meta and Google). Meta’s library is searched by company name; if the brand advertises under another name, search that there.</p><ul class="small">' + d.ads.map(function (a) {
         return '<li>' + esc(a.name ? a.name + ' (' + a.domain + ')' : a.domain) + ': <a href="' + esc(a.meta) + '" target="_blank" rel="noopener">Facebook and Instagram ads</a> · <a href="' + esc(a.google) + '" target="_blank" rel="noopener">Google ads</a></li>'; }).join('') + '</ul></div>';
       box.innerHTML = html + '</div>';
+      if ($('bud-m')) $('bud-m').addEventListener('change', function () {
+        var a = this.value === 'auto', c = $('bud-c');
+        $('bud-cl').textContent = a ? 'refresh every (min)' : 'min between pulls'; c.min = a ? 15 : 0;
+        if (a && Number(c.value) < 15) c.value = 60;
+      });
       if ($('bud-f')) $('bud-f').addEventListener('submit', function (e) {
         e.preventDefault();
-        api('POST', '/api/agency/budgets', { clientId: $('bud-s').value === 'client' ? clientId : null, monthlyUsd: Number($('bud-u').value), cooldownMinutes: Number($('bud-c').value) }).then(function (x) {
+        api('POST', '/api/agency/budgets', { clientId: $('bud-s').value === 'client' ? clientId : null, monthlyUsd: Number($('bud-u').value), cooldownMinutes: Number($('bud-c').value), mode: $('bud-m').value }).then(function (x) {
           if (x.status !== 200) { toast(x.data.error); return; } toast('Budget saved'); loadMarket(clientId);
         });
       });
       if ($('bud-off')) $('bud-off').addEventListener('click', function () {
         var b = d.budget;
         if (!confirm('Turn off this budget? ' + (b.scope === 'agency' ? 'Clients without their own budget go back to the daily limits.' : 'This client then follows the budget for every client, if there is one, or the daily limits.'))) return;
-        api('POST', '/api/agency/budgets', { clientId: b.scope === 'client' ? clientId : null, monthlyUsd: b.monthlyUsd, cooldownMinutes: b.cooldownMinutes, active: false }).then(function (x) {
+        api('POST', '/api/agency/budgets', { clientId: b.scope === 'client' ? clientId : null, monthlyUsd: b.monthlyUsd, cooldownMinutes: b.cooldownMinutes, mode: b.mode, active: false }).then(function (x) {
           if (x.status !== 200) { toast(x.data.error); return; } toast('Budget turned off'); loadMarket(clientId);
         });
       });

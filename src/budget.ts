@@ -6,13 +6,13 @@ import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Budget = { monthlyUsd: number; cooldownMinutes: number; spent: number; scope: 'client' | 'agency' };
+export type Budget = { monthlyUsd: number; cooldownMinutes: number; mode: 'manual' | 'auto'; spent: number; scope: 'client' | 'agency' };
 const MAX_PULLS_A_DAY = 500;
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 /** The client's active budget (its own, else the agency's) and this month's DataForSEO spend, or null. */
 export function budgetFor(db: DbConfig, clientId: string): Budget | null {
-  return query<Budget | null>(db, `SELECT json_build_object('monthlyUsd', b.monthly_usd, 'cooldownMinutes', b.cooldown_minutes, 'scope', CASE WHEN b.client_id IS NULL THEN 'agency' ELSE 'client' END,
+  return query<Budget | null>(db, `SELECT json_build_object('monthlyUsd', b.monthly_usd, 'cooldownMinutes', b.cooldown_minutes, 'mode', b.mode, 'scope', CASE WHEN b.client_id IS NULL THEN 'agency' ELSE 'client' END,
       'spent', (SELECT coalesce(sum(cost_usd), 0) FROM market_data_pulls WHERE client_id = c.id AND pulled_at >= date_trunc('month', now())))
     FROM clients c JOIN LATERAL (SELECT * FROM market_budgets b WHERE b.agency_id = c.agency_id AND (b.client_id = c.id OR b.client_id IS NULL) AND b.active
       ORDER BY b.client_id NULLS LAST LIMIT 1) b ON true WHERE c.id = :'c'::uuid;`, { c: clientId });
@@ -54,26 +54,29 @@ export function createBudgets(o: { db: DbConfig }) {
   function list(m: Member) {
     const agency = ownerAgency(m);
     return q<unknown>(`SELECT json_build_object(
-        'agency', (SELECT json_build_object('monthlyUsd', monthly_usd, 'cooldownMinutes', cooldown_minutes, 'active', active, 'updatedBy', updated_by, 'updatedAt', updated_at)
+        'agency', (SELECT json_build_object('monthlyUsd', monthly_usd, 'cooldownMinutes', cooldown_minutes, 'mode', mode, 'active', active, 'updatedBy', updated_by, 'updatedAt', updated_at)
           FROM market_budgets WHERE agency_id = :'a'::uuid AND client_id IS NULL),
         'clients', (SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name,
             'spent', (SELECT coalesce(sum(cost_usd), 0) FROM market_data_pulls p WHERE p.client_id = c.id AND p.pulled_at >= date_trunc('month', now())),
-            'budget', (SELECT json_build_object('monthlyUsd', monthly_usd, 'cooldownMinutes', cooldown_minutes, 'active', active) FROM market_budgets b WHERE b.client_id = c.id))
+            'budget', (SELECT json_build_object('monthlyUsd', monthly_usd, 'cooldownMinutes', cooldown_minutes, 'mode', mode, 'active', active) FROM market_budgets b WHERE b.client_id = c.id))
           ORDER BY c.name), '[]') FROM clients c WHERE c.agency_id = :'a'::uuid AND c.archived_at IS NULL));`, { a: agency });
   }
 
   /** Owner: sets (or turns off) the agency's budget, or one client's. */
-  function set(m: Member, b: { clientId?: unknown; monthlyUsd?: unknown; cooldownMinutes?: unknown; active?: unknown }) {
+  function set(m: Member, b: { clientId?: unknown; monthlyUsd?: unknown; cooldownMinutes?: unknown; mode?: unknown; active?: unknown }) {
     const agency = ownerAgency(m);
     const clientId = typeof b.clientId === 'string' && b.clientId ? b.clientId : null;
     if (clientId && !q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM clients WHERE id::text = :'c' AND agency_id = :'a'::uuid));`, { c: clientId, a: agency })) throw new AuthError(404, 'Not found');
     const usd = Number(b.monthlyUsd), cool = b.cooldownMinutes === undefined ? 60 : Number(b.cooldownMinutes), active = b.active !== false;
     if (!Number.isFinite(usd) || usd <= 0 || usd > 100000) throw new AuthError(400, 'Enter a monthly budget in dollars, more than 0');
     if (!Number.isInteger(cool) || cool < 0 || cool > 1440) throw new AuthError(400, 'The cooldown is 0 to 1,440 minutes');
+    const mode = b.mode === undefined ? 'manual' : b.mode;
+    if (mode !== 'manual' && mode !== 'auto') throw new AuthError(400, 'The mode is manual or auto');
+    if (mode === 'auto' && cool < 15) throw new AuthError(400, 'Auto refreshes every 15 minutes at the most often; enter 15 or more');
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-       INSERT INTO market_budgets (agency_id, client_id, monthly_usd, cooldown_minutes, active, updated_by) VALUES (:'a'::uuid, nullif(:'c', '')::uuid, :'u'::numeric, :'cd'::int, :'on'::boolean, :'actor')
-       ON CONFLICT (agency_id, client_id) DO UPDATE SET monthly_usd = EXCLUDED.monthly_usd, cooldown_minutes = EXCLUDED.cooldown_minutes, active = EXCLUDED.active, updated_by = EXCLUDED.updated_by, updated_at = now();
-       SELECT 'null'::json; COMMIT;`, { actor: m.email, a: agency, c: clientId ?? '', u: usd.toFixed(2), cd: String(cool), on: String(active) });
+       INSERT INTO market_budgets (agency_id, client_id, monthly_usd, cooldown_minutes, mode, active, updated_by) VALUES (:'a'::uuid, nullif(:'c', '')::uuid, :'u'::numeric, :'cd'::int, :'md', :'on'::boolean, :'actor')
+       ON CONFLICT (agency_id, client_id) DO UPDATE SET monthly_usd = EXCLUDED.monthly_usd, cooldown_minutes = EXCLUDED.cooldown_minutes, mode = EXCLUDED.mode, active = EXCLUDED.active, updated_by = EXCLUDED.updated_by, updated_at = now();
+       SELECT 'null'::json; COMMIT;`, { actor: m.email, a: agency, c: clientId ?? '', u: usd.toFixed(2), cd: String(cool), md: mode, on: String(active) });
     return list(m);
   }
   return { list, set };

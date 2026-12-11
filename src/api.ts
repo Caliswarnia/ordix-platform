@@ -102,7 +102,7 @@
 //   POST /api/clients/:id/market/backlinks   authority and link gap, added to Backlinks   competitors: view + backlinks: edit
 //   POST /api/agency/dataforseo           { login, password } the agency's DataForSEO API login   owner
 //   GET  /api/agency/budgets              DataForSEO monthly budgets (agency and per client) and this month's spend   owner
-//   POST /api/agency/budgets              { clientId?, monthlyUsd, cooldownMinutes?, active? } set one (no clientId: every client)   owner
+//   POST /api/agency/budgets              { clientId?, monthlyUsd, cooldownMinutes?, mode? (manual|auto), active? } set one (no clientId: every client)   owner
 //   POST /api/changes/:id                 { status: approved | rejected | done }         competitors: approve (done: edit)
 //   GET  /api/clients/:id/backlinks       link opportunities with quality and outreach   backlinks: view
 //   POST /api/clients/:id/backlinks/discover   directories, associations, AI-cited sites backlinks: edit

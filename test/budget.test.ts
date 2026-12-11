@@ -102,7 +102,7 @@ test('without a budget the daily limit holds; with one, pulls run until it’s u
   assert.equal(r.data.clients[0].budget.monthlyUsd, 0.02);
   assert.equal((await discover()).status, 200, 'pulled again the same day');
   const ov = (await seo('GET', `/api/clients/${echelon}/market`)).data;
-  assert.deepEqual({ ...ov.budget, spent: Number(ov.budget.spent) }, { monthlyUsd: 0.02, cooldownMinutes: 0, scope: 'client', spent: 0.0272 });
+  assert.deepEqual({ ...ov.budget, spent: Number(ov.budget.spent) }, { monthlyUsd: 0.02, cooldownMinutes: 0, mode: 'manual', scope: 'client', spent: 0.0272 });
   r = await discover();
   assert.equal(r.status, 429); assert.match(r.data.error, /budget for this client \(\$0\.02\) is used up/);
 });
@@ -127,4 +127,31 @@ test('a client’s own budget wins; turned off, the agency’s applies, then the
   assert.match((await discover()).data.error, /Already pulled today/);
   assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'market_budgets' AND actor = 'owner@ordix.example';`) >= 4);
   assert.throws(() => psql(cfg, `DELETE FROM market_budgets;`));
+});
+
+test('auto mode: refreshes due data every so many minutes while the budget has room; manual never pulls by itself', async () => {
+  const { createAutoPull, AUTO_ACTOR } = await import('../src/autopull.ts');
+  const ran: string[] = [];
+  const job = (kind: string) => ({ kind, run: async (m: any, c: string) => {
+    ran.push(`${kind}:${m.email}:${m.workspace.isOwner}`);
+    query(cfg, `INSERT INTO market_data_pulls (agency_id, client_id, kind, pulled_by, cost_usd, result) SELECT agency_id, id, '${kind}', '${m.email}', 0.01, '{}' FROM clients WHERE id = '${c}'; SELECT 'null'::json;`);
+  } });
+  const auto = createAutoPull({ db: cfg, jobs: [job('ranked_keywords'), job('ad_keywords')] });
+  await budget({ clientId: echelon, monthlyUsd: 50, cooldownMinutes: 30, mode: 'manual' });
+  assert.equal(await auto.tick(), 0, 'manual');
+  let r = await budget({ clientId: echelon, monthlyUsd: 50, cooldownMinutes: 10, mode: 'auto' });
+  assert.equal(r.status, 400); assert.match(r.data.error, /15/);
+  assert.equal((await budget({ clientId: echelon, monthlyUsd: 50, cooldownMinutes: 30, mode: 'sometimes' })).status, 400);
+  r = await budget({ clientId: echelon, monthlyUsd: 50, cooldownMinutes: 30, mode: 'auto' });
+  assert.equal(r.status, 200); assert.equal(r.data.clients[0].budget.mode, 'auto');
+  assert.equal((await seo('GET', `/api/clients/${echelon}/market`)).data.budget.mode, 'auto');
+  assert.equal(await auto.tick(), 2, JSON.stringify(query(cfg, `SELECT json_build_object('may', agency_may_act(agency_id), 'domain', domain, 'archived', archived_at, 'owner', (SELECT count(*) FROM memberships m WHERE m.agency_id = c.agency_id AND m.is_owner AND m.active), 'spent', (SELECT sum(cost_usd) FROM market_data_pulls p WHERE p.client_id = c.id)) FROM clients c WHERE id = '${echelon}';`)));
+  assert.deepEqual(ran, [`ranked_keywords:${AUTO_ACTOR}:true`, `ad_keywords:${AUTO_ACTOR}:true`]);
+  assert.equal(await auto.tick(), 0, 'not due for 30 minutes');
+  psql(cfg, `ALTER TABLE market_data_pulls DISABLE TRIGGER USER; UPDATE market_data_pulls SET pulled_at = pulled_at - interval '31 minutes' WHERE kind = 'ranked_keywords'; ALTER TABLE market_data_pulls ENABLE TRIGGER USER;`);
+  assert.equal(await auto.tick(), 1, 'only the older one');
+  await budget({ clientId: echelon, monthlyUsd: 0.01, cooldownMinutes: 30, mode: 'auto' });
+  psql(cfg, `ALTER TABLE market_data_pulls DISABLE TRIGGER USER; UPDATE market_data_pulls SET pulled_at = pulled_at - interval '31 minutes'; ALTER TABLE market_data_pulls ENABLE TRIGGER USER;`);
+  assert.equal(await auto.tick(), 0, 'budget used up');
+  await budget({ clientId: echelon, monthlyUsd: 50, cooldownMinutes: 30, mode: 'manual' });
 });

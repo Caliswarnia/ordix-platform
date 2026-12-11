@@ -42,6 +42,7 @@ import { createStudio, createStudioAi, PAGE_HEADERS, type StudioAi } from './stu
 import { createVideo, type Runner } from './video.ts';
 import { createInfra } from './infra.ts';
 import { createKeywords } from './keywords.ts';
+import { createAutoPull } from './autopull.ts';
 import { createTraffic } from './traffic.ts';
 import { createLinkProfile } from './linkprofile.ts';
 import { createWriting } from './writing.ts';
@@ -138,6 +139,7 @@ export interface AppOptions {
   mailer?: Mailer;                                        // outgoing email (Amazon SES); tests pass a fake
   localSchedule?: boolean;                                // weekly map-pack grid scans for local keywords (off in tests)
   mediaRulesSchedule?: boolean;                           // hourly: media buying rules due their daily check (off in tests)
+  autoPullSchedule?: boolean;                             // auto DataForSEO refreshes for clients in auto mode (off in tests)
   rankSchedule?: boolean;                                 // daily rank checks for tracked keywords (off in tests)
   opsFetch?: OpsFetch;                                    // Cloudflare/GitHub/GoDaddy/AWS calls for the ops agent and agency infrastructure (tests pass a fake)
   assistantFetch?: typeof fetch;                          // the assistant's calls to Claude (tests pass a fake)
@@ -233,6 +235,16 @@ export function createAppServer(o: AppOptions): Server {
     setTimeout(tick, 10 * 60_000).unref(); setInterval(tick, 3600_000).unref();
   }
   const traffic = createTraffic({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
+  if (o.autoPullSchedule) {
+    // Auto mode (087): every 5 minutes, refresh the market data of clients whose budget is in auto mode, when due.
+    const auto = createAutoPull({ db: o.db, jobs: [
+      { kind: 'ranked_keywords', run: (m, c) => keywords.ranking(m, c) },
+      { kind: 'domain_overview', run: (m, c) => traffic.compare(m, c) },
+      { kind: 'ad_keywords', run: (m, c) => market.adKeywords(m, c) },
+      { kind: 'backlinks', run: (m, c) => market.backlinkGap(m, c) }] });
+    const tick = () => { auto.tick().catch(e => console.error(e)); };
+    setTimeout(tick, 6 * 60_000).unref(); setInterval(tick, 5 * 60_000).unref();
+  }
   const linkProfile = createLinkProfile({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch });
   const writing = createWriting({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch, crawl: o.crawl });
   const local = createLocal({ db: o.db, secrets: o.secrets, fetchFn: o.marketFetch, crawl: o.crawl });
@@ -483,6 +495,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, microsoftApp, tiktokApp, tiktokSocialApp, threadsApp, pinterestApp, microsoftAds: createMicrosoftAds({ developerToken: process.env.MICROSOFT_ADS_DEVELOPER_TOKEN || undefined }), linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined),
     linkedInAds: process.env.LINKEDIN_ADS === '1' ? createLinkedInAds(fetch, process.env.LINKEDIN_API_VERSION || undefined) : undefined,
     pinterestAds: process.env.PINTEREST_ADS === '1' ? createPinterestAds() : undefined, aiSchedule: process.env.AI_SCHEDULE !== '0',
-    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', mediaRulesSchedule: process.env.MEDIA_RULES_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
+    socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', autoPullSchedule: process.env.AUTO_PULL_SCHEDULE !== '0', mediaRulesSchedule: process.env.MEDIA_RULES_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`${BRAND} at http://127.0.0.1:${port}`));
 }
