@@ -993,6 +993,18 @@ test('lead team stats: per assignee over 30 days, unassigned last; CSV has an As
   assert.match(csv.data, /"Note","Assigned to","Form"/);
 });
 
+test('lead sources: Facebook, Instagram and website sources over 90 days, with reached, qualified and won', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Lead Sources Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, source, ext_id, form_name, platform, status, submitted_at) SELECT agency_id, id, x.src, x.e, 'Apply', x.p, x.s, now() - (x.d || ' days')::interval
+    FROM clients, (VALUES ('meta', 'ls1', 'fb', 'qualified', 1), ('meta', 'ls2', 'fb', 'new', 2), ('meta', 'ls3', 'ig', 'won', 3), ('web', 'ls4', 'Google', 'contacted', 4),
+      ('web', 'ls5', 'google', 'qualified', 5), ('web', 'ls6', '', 'new', 6), ('meta', 'ls7', 'fb', 'won', 120)) x(src, e, p, s, d) WHERE id = '${c}'; SELECT 'null'::json;`);
+  assert.equal((await other('GET', `/api/clients/${c}/leads/sources`)).status, 403);
+  const r = await buyer('GET', `/api/clients/${c}/leads/sources`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.rows.map((x: any) => [x.source, x.platform, x.leads, x.reached, x.qualified, x.won]),
+    [['meta', 'facebook', 2, 1, 1, 0], ['web', 'google', 2, 2, 1, 0], ['meta', 'instagram', 1, 1, 1, 1], ['web', '', 1, 0, 0, 0]]);
+});
+
 test('hiding comments: from the inbox (Facebook is_hidden, Instagram hide), and automatically for blocked words', async () => {
   const d = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
   const fb = d.items.find((c: any) => c.network === 'facebook'), ig = d.items.find((c: any) => c.network === 'instagram');

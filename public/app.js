@@ -1673,6 +1673,22 @@
         }).join('') + '</tbody></table></div>';
     });
   }
+  // Where leads come from, last 90 days: Facebook, Instagram and each website source, with how many turn into qualified
+  // leads and wins, so budget and effort go to the sources that bring real candidates. Shown with 2+ sources.
+  function loadLeadSources(clientId) {
+    api('GET', '/api/clients/' + clientId + '/leads/sources').then(function (r) {
+      var box = $('ml-src'); if (!box || route.client !== clientId || r.status !== 200 || r.data.rows.length < 2) return;
+      var rows = r.data.rows, wins = rows.some(function (x) { return x.won; });
+      var name = function (x) { return x.source === 'web' ? 'Website' + (x.platform ? ' (' + esc(x.platform) + ')' : ' (direct)') : x.platform === 'instagram' ? 'Instagram lead form' : 'Facebook lead form'; };
+      var pct = function (a, b) { return b ? ' <span class="small muted">(' + Math.round(a / b * 100) + '%)</span>' : ''; };
+      var best = rows.filter(function (x) { return x.leads >= 5; }).sort(function (a, b) { return b.qualified / b.leads - a.qualified / a.leads; })[0];
+      box.innerHTML = '<h4>Where leads come from (last 90 days)</h4><div class="tw"><table><thead><tr><th>Source</th><th>Leads</th><th>Reached</th><th>Qualified</th>' + (wins ? '<th>Won</th>' : '') + '</tr></thead><tbody>' +
+        rows.map(function (x) {
+          return '<tr><td>' + name(x) + (best === x && x.qualified ? ' <span class="pill p-good">Best qualified share</span>' : '') + '</td><td>' + num(x.leads) + '</td><td>' + num(x.reached) + pct(x.reached, x.leads) + '</td><td>' + num(x.qualified) + pct(x.qualified, x.leads) + '</td>' +
+            (wins ? '<td>' + num(x.won) + pct(x.won, x.leads) + '</td>' : '') + '</tr>';
+        }).join('') + '</tbody></table></div><p class="small muted">Website sources come from utm_source on the page with the form. Best qualified share needs at least 5 leads.</p>';
+    });
+  }
   function loadLeadTiming(clientId) {
     var tz = ''; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
     api('GET', '/api/clients/' + clientId + '/leads/timing?tz=' + encodeURIComponent(tz)).then(function (r) {
@@ -1891,8 +1907,8 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
-    if (total) { loadLeadTeam(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
+    box.innerHTML = html + '<div id="ml-team"></div><div id="ml-src"></div><div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-web"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
+    if (total) { loadLeadTeam(clientId); loadLeadSources(clientId); loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
     loadLeadRotation(clientId);

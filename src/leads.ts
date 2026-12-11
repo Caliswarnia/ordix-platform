@@ -16,6 +16,7 @@
 //   GET/POST /api/clients/:id/lead-web-form {enabled, thanksUrl, newAddress?}   the client's website form address (095)   ads: view / edit
 //   POST /lead-form/:token                    a website form submission (public, form-encoded) → a lead
 //   GET  /api/clients/:id/leads/team        per assignee, last 30 days: leads, reached, qualified, waiting, median time to contact   ads: view
+//   GET  /api/clients/:id/leads/sources     by source, last 90 days: Facebook, Instagram, Website (each utm_source): leads, reached, qualified, won   ads: view
 //   GET  /api/clients/:id/leads/timing?tz=   when the last 90 days' leads came in, by weekday and 4-hour block (viewer's zone)   ads: view
 //   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
 //
@@ -659,6 +660,18 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { rows: rows.map(r => ({ ...r, name: r.email ? names.get(r.email) ?? r.email : null })), assigned: rows.some(r => r.email) };
   }
 
+  /** Leads of the last 90 days by where they came from: Meta lead forms split into Facebook and Instagram, website
+   *  form leads split by utm_source ('' when none). How many, reached (contacted or later), qualified (incl. won), won. */
+  function sourceStats(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const rows = as<{ source: string; platform: string; leads: number; reached: number; qualified: number; won: number }[]>(m, `SELECT coalesce(json_agg(x ORDER BY x.leads DESC, x.source, x.platform), '[]') FROM (
+        SELECT source, CASE WHEN source = 'web' THEN lower(platform) WHEN platform = 'ig' THEN 'instagram' ELSE 'facebook' END AS platform, count(*) AS leads,
+          count(*) FILTER (WHERE status IN ('contacted', 'qualified', 'won') OR contacted_at IS NOT NULL) AS reached,
+          count(*) FILTER (WHERE status IN ('qualified', 'won')) AS qualified, count(*) FILTER (WHERE status = 'won') AS won
+        FROM ad_leads WHERE client_id = :'c'::uuid AND erased_at IS NULL AND submitted_at > now() - interval '90 days' GROUP BY 1, 2) x;`, { c: clientId });
+    return { rows };
+  }
+
   function csv(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const d = as<{ client: string; rows: Record<string, any>[] }>(m, `SELECT json_build_object('client', (SELECT name FROM clients WHERE id = :'c'::uuid),
@@ -672,6 +685,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;
