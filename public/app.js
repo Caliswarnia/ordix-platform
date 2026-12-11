@@ -1505,7 +1505,7 @@
       if (d.linkedin) html += tiktokResults(Object.assign({ currency: p.currency, title: 'LinkedIn Ads' }, d.linkedin));
       if (d.pinterest) html += tiktokResults(Object.assign({ currency: p.currency, title: 'Pinterest Ads' }, d.pinterest));
 
-      html += '<div id="mr"></div><div id="mlead"></div>';
+      html += '<div id="mr"></div><div id="mfat"></div><div id="mlead"></div>';
 
       // Paid keyword analysis
       var k = d.keywords, verdict = { 'paid opportunity': 'p-good', 'support organic': 'p-info', 'ranks organically': '', 'no data': '' };
@@ -1519,6 +1519,7 @@
       $('panel').innerHTML = html;
       loadRules(clientId, two);
       loadLeads(clientId);
+      loadFatigue(clientId, cur);
 
       if ($('cc-move')) $('cc-move').addEventListener('click', function () {
         var sg = d.channels.suggestion, btn = this;
@@ -1567,6 +1568,21 @@
   // Lead ads: people who filled in the client's Facebook or Instagram lead forms, with follow-up status and notes.
   var LEAD_STATUS = { 'new': ['New', 'p-info'], contacted: ['Contacted', ''], qualified: ['Qualified', 'p-good'], not_fit: ['Not a fit', 'p-warn'] };
   var leadFilter = '', leadData = null;
+  // Tired Meta ads: seen often this week with a falling click rate. Shown only when there is something to say.
+  function loadFatigue(clientId, cur) {
+    api('GET', '/api/clients/' + clientId + '/ads/fatigue').then(function (r) {
+      var box = $('mfat'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data;
+      if (!d.connected || d.error || !d.ads) return;
+      box.innerHTML = '<div class="card"><div class="card-h"><h3>Meta ads that look tired</h3><span class="small muted">' + esc(d.since) + ' to ' + esc(d.until) + '</span></div><div class="card-b">' +
+        (!d.ads.length ? '<p class="small muted">No ad shows fatigue this week: none is seen 5+ times per person, or 3+ times with clicks down a quarter or more.</p>' :
+        '<p class="small">These ads have been seen many times by the same people and their click rate is falling. Swap in a new image, video or headline (or widen the audience) before cost per lead climbs.</p>' +
+        '<div class="tw"><table><thead><tr><th>Ad</th><th>Spend</th><th>Views per person</th><th>Click rate</th><th>Why</th></tr></thead><tbody>' + d.ads.map(function (a) {
+          return '<tr><td>' + esc(a.name) + '<div class="small muted">' + esc(a.campaign) + '</div></td><td>' + money(a.spend, cur) + '</td><td>' + a.frequency.toFixed(1) + '</td><td>' + a.ctr.toFixed(2) + '%' +
+            (a.ctrPrev != null ? ' <span class="small muted">(was ' + a.ctrPrev.toFixed(2) + '%)</span>' : '') + '</td><td><span class="pill p-warn">' + esc(a.reason) + '</span></td></tr>';
+        }).join('') + '</tbody></table></div>') + '</div></div>';
+    });
+  }
   function loadLeads(clientId, fresh) {
     (fresh ? Promise.resolve(fresh) : api('GET', '/api/clients/' + clientId + '/leads')).then(function (r) {
       if (!$('mlead') || route.client !== clientId || r.status !== 200) return;

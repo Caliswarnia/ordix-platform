@@ -719,6 +719,22 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Meta ads that look tired this week (high frequency, falling click rate), for Media buying. */
+  async function adFatigue(m: Member, clientId: string): Promise<Record<string, any>> {
+    allowed(m, clientId, 'ads');
+    const acct = selected(clientId, ['meta_ad_account'])[0];
+    if (!acct) return { connected: false };
+    try {
+      return await cached(`fatigue|${clientId}|${acct.ext}`, async () => {
+        if (acct.status !== 'connected') throw new MetaError(409, 'Reconnect this Meta account', true);
+        return { connected: true, account: acct.label, ...(await o.meta.adFatigueData(await accessToken(acct.conn), acct.ext, day(addDays(now(), -1)))) };
+      });
+    } catch (e) {
+      if (providerError(e)) return { connected: true, account: acct.label, error: (e as Error).message, reconnect: (e as MetaError).reconnect };
+      throw e;
+    }
+  }
+
   /** Google Ads results for the last 30 days, with the search terms that triggered ads (Media buying, SEO paid). */
   async function googleAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return googleAdsData(clientId); }
   async function googleAdsData(clientId: string): Promise<Record<string, any>> {
@@ -847,6 +863,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, connectBluesky, blueskySession, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, pinterestAdsReport, pinterestAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, connectBluesky, blueskySession, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, adFatigue, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, pinterestAdsReport, pinterestAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

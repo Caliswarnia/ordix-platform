@@ -500,6 +500,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'search-console' && parts.length === 4) return o.connections.searchInsights(m, clientId);
       if (method === 'GET' && parts[3] === 'traffic-sources' && parts.length === 4) return o.connections.trafficSources(m, clientId);
       if (method === 'GET' && parts[3] === 'ads' && parts.length === 4) return o.connections.ads(m, clientId);
+      if (method === 'GET' && parts[3] === 'ads' && parts[4] === 'fatigue' && parts.length === 5) return o.connections.adFatigue(m, clientId);
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'social-comments' && parts.length === 4) return o.social.comments(m, clientId);

@@ -39,6 +39,15 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === 'me/permissions') return json(200, { data: [{ permission: 'ads_management', status: 'granted' }] });
   if (p === 'me/adaccounts') return json(200, { data: [{ id: 'act_111', name: 'Echelon', currency: 'USD', account_status: 1 }] });
   if (p === 'me/accounts') return json(200, { data: [{ id: '222', name: 'Echelon Staffing Solutions' }] });
+  if (p === 'act_111/insights' && q.get('level') === 'ad') {
+    const recent = q.get('sort') === 'spend_descending';
+    return json(200, { data: recent
+      ? [{ ad_id: '1', ad_name: 'Forklift photo', campaign_name: 'Hiring: forklift', impressions: '9000', frequency: '3.4', ctr: '0.6', spend: '120' },
+         { ad_id: '2', ad_name: 'Night shift video', campaign_name: 'Hiring: warehouse', impressions: '12000', frequency: '5.6', ctr: '1.4', spend: '200' },
+         { ad_id: '3', ad_name: 'Fresh carousel', campaign_name: 'Hiring: warehouse', impressions: '8000', frequency: '1.8', ctr: '1.1', spend: '90' },
+         { ad_id: '4', ad_name: 'Tiny test', campaign_name: 'Hiring: warehouse', impressions: '400', frequency: '9', ctr: '0.1', spend: '5' }]
+      : [{ ad_id: '1', impressions: '7000', frequency: '2.1', ctr: '1.0', spend: '100' }, { ad_id: '2', impressions: '9000', frequency: '4', ctr: '1.5', spend: '150' }] });
+  }
   if (p === 'act_111/insights') return json(200, { data: q.get('level') === 'campaign' ? [{ campaign_name: 'Hiring: warehouse', spend: '410.50', clicks: '120', actions: [] }]
     : [{ spend: '410.50', impressions: '30000', clicks: '120', account_currency: 'USD', date_start: '2026-11-01', date_stop: '2026-11-07' }] });
   return json(404, { error: { message: 'unknown' } });
@@ -251,4 +260,13 @@ test('Ask Ordix can queue a proposal (checked like the agent’s) but not apply 
   assert.equal(p.source, 'assistant');
   assert.equal(p.status, 'proposed');
   assistantTurn = () => [{ type: 'text', text: 'ok' }];
+});
+
+test('tired Meta ads: high views per person with a falling click rate, or 5+ views; small ads left out', async () => {
+  assert.equal((await other('GET', `/api/clients/${echelon}/ads/fatigue`)).status, 403);
+  const r = await buyer('GET', `/api/clients/${echelon}/ads/fatigue`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.ads.map((a: any) => [a.name, a.reason]), [['Night shift video', 'Seen 5.6 times each'], ['Forklift photo', 'Seen 3.4 times each; clicks down 40%']]);
+  assert.equal(r.data.ads[1].ctrPrev, 1);
+  const q = posts.length; await buyer('GET', `/api/clients/${echelon}/ads/fatigue`); assert.equal(posts.length, q, 'read only');
 });

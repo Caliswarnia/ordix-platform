@@ -317,6 +317,17 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
           ({ ...(c.campaign_id ? { id: c.campaign_id } : {}), name: c.campaign_name, spend: Number(c.spend ?? 0), clicks: Number(c.clicks ?? 0), leads: actionTotal(c.actions, LEAD_TYPES) })),
       };
     },
+    /** Ad-level reach for the last 7 days and the 7 before, to spot tired creatives (see adFatigue). */
+    async adFatigueData(token: string, adAccountId: string, until: string) {
+      const fields = 'ad_id,ad_name,campaign_name,impressions,frequency,ctr,spend';
+      const [cur, prev] = await Promise.all([
+        get(`${adAccountId}/insights`, token, { level: 'ad', fields, time_range: JSON.stringify({ since: addDays(until, -6), until }), sort: 'spend_descending', limit: '50' }),
+        get(`${adAccountId}/insights`, token, { level: 'ad', fields, time_range: JSON.stringify({ since: addDays(until, -13), until: addDays(until, -7) }), limit: '200' }),
+      ]);
+      const rows = (x: any): AdWeek[] => (x.data ?? []).map((r: any) => ({ id: String(r.ad_id ?? ''), name: String(r.ad_name ?? ''), campaign: String(r.campaign_name ?? ''),
+        impressions: Number(r.impressions ?? 0), frequency: Number(r.frequency ?? 0), ctr: Number(r.ctr ?? 0), spend: Number(r.spend ?? 0) }));
+      return { since: addDays(until, -6), until, ads: adFatigue(rows(cur), rows(prev)) };
+    },
   };
 }
 /** The builder's goals and what Meta calls them (ODAX objectives, v25). */
@@ -325,5 +336,22 @@ export const OBJECTIVES: Record<string, { objective: string; goal: string; label
   awareness: { objective: 'OUTCOME_AWARENESS', goal: 'REACH', label: 'Reach and awareness' },
   engagement: { objective: 'OUTCOME_ENGAGEMENT', goal: 'POST_ENGAGEMENT', label: 'Post engagement' },
 };
+export interface AdWeek { id: string; name: string; campaign: string; impressions: number; frequency: number; ctr: number; spend: number }
+/** Ads showing fatigue this week: people have seen them 3+ times on average and the click rate fell by a quarter or more
+ *  against the week before, or the average reaches 5 views whatever the click rate. Ads under 1,000 views are too small to judge. */
+export function adFatigue(cur: AdWeek[], prev: AdWeek[]) {
+  const before = new Map(prev.map(p => [p.id, p]));
+  const out: (AdWeek & { ctrPrev: number | null; ctrChange: number | null; reason: string })[] = [];
+  for (const a of cur) {
+    if (a.impressions < 1000) continue;
+    const p = before.get(a.id), ctrPrev = p && p.impressions >= 500 ? p.ctr : null;
+    const ctrChange = ctrPrev ? Math.round((a.ctr - ctrPrev) / ctrPrev * 100) : null;
+    let reason = '';
+    if (a.frequency >= 3 && ctrChange != null && ctrChange <= -25) reason = `Seen ${a.frequency.toFixed(1)} times each; clicks down ${-ctrChange}%`;
+    else if (a.frequency >= 5) reason = `Seen ${a.frequency.toFixed(1)} times each`;
+    if (reason) out.push({ ...a, ctrPrev, ctrChange, reason });
+  }
+  return out.sort((x, y) => y.spend - x.spend);
+}
 function addDays(day: string, n: number): string { return new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10); }
 export type Meta = ReturnType<typeof createMeta>;
