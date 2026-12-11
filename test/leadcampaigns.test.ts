@@ -39,3 +39,13 @@ test('leads by ad: grouped by campaign and ad, with qualified share; nothing whe
     [['Forklift hiring', 'Photo', 3, 1, 1, 1, 33], ['Forklift hiring', 'Video', 2, 2, 1, 0, 50], ['Nights', 'Photo', 1, 0, 0, 0, 0]]);
   assert.deepEqual(adQuality([L('Photo', 'new'), L('Photo', 'qualified')]), []);
 });
+
+test('weekly cost per lead: Meta spend per week beside tracked leads that week; last 8 weeks', async () => {
+  const { weeklyCost } = await import('../src/leads.ts');
+  const weeks = Array.from({ length: 10 }, (_, i) => ({ weekEnding: new Date(Date.UTC(2026, 9, 4) + i * 7 * 86400_000).toISOString().slice(0, 10), spend: 100 + i * 10 }));
+  const out = weeklyCost(weeks, [{ day: '2026-12-06', status: 'qualified' }, { day: '2026-12-01', status: 'new' }, { day: '2026-11-30', status: 'new' }, { day: '2026-11-29', status: 'qualified' }]);
+  assert.equal(out.length, 8);
+  assert.deepEqual(out.at(-1), { weekStart: '2026-11-30', weekEnding: '2026-12-06', spend: 190, leads: 3, qualified: 1, costPerLead: 63.33, costPerQualified: 190 });
+  assert.deepEqual([out.at(-2)!.weekEnding, out.at(-2)!.leads, out.at(-2)!.costPerQualified], ['2026-11-29', 1, 180]);
+  assert.equal(out[0].costPerLead, null);
+});

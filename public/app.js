@@ -1640,6 +1640,10 @@
           return '<tr><td>' + esc(x.campaign) + (x.metaLeads != null && x.metaLeads !== x.leads ? '<div class="small muted">Meta counts ' + num(x.metaLeads) + ' leads</div>' : '') + '</td><td>' + money(x.spend) + '</td><td>' + num(x.leads) + '</td><td>' + money(x.costPerLead) + '</td>' +
             '<td>' + num(x.reached) + '</td><td>' + num(x.qualified) + (x.qualifiedShare != null ? ' <span class="small muted">(' + x.qualifiedShare + '%)</span>' : '') + '</td><td>' + money(x.costPerQualified) + '</td></tr>';
         }).join('') + '</tbody></table></div>' +
+        (d.weeks && d.weeks.length ? '<h4>By week</h4><p class="small muted">Meta spend each week beside the leads that came in that week. A rising cost per qualified lead is the early sign to refresh ads or tighten targeting.</p>' +
+          '<div class="tw"><table><thead><tr><th>Week</th><th>Spend</th><th>Leads</th><th>Cost per lead</th><th>Qualified</th><th>Cost per qualified</th></tr></thead><tbody>' + d.weeks.map(function (w) {
+            return '<tr><td class="small">' + esc(dd(w.weekStart)) + ' to ' + esc(dd(w.weekEnding)) + '</td><td>' + money(w.spend) + '</td><td>' + num(w.leads) + '</td><td>' + money(w.costPerLead) + '</td><td>' + num(w.qualified) + '</td><td>' + money(w.costPerQualified) + '</td></tr>';
+          }).join('') + '</tbody></table></div>' : '') +
         (d.ads && d.ads.length ? '<h4>By ad</h4><p class="small muted">Which creative brings leads that qualify. Leads that didn’t say which ad they came from are left out.</p>' +
           '<div class="tw"><table><thead><tr><th>Ad</th><th>Campaign</th><th>Leads</th><th>Reached</th><th>Qualified</th><th>Not a fit</th></tr></thead><tbody>' + d.ads.map(function (x) {
             return '<tr><td>' + esc(x.ad) + '</td><td class="small">' + esc(x.campaign || '—') + '</td><td>' + num(x.leads) + '</td><td>' + num(x.reached) + '</td><td>' + num(x.qualified) +

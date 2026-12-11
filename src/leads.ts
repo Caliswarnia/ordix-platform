@@ -91,6 +91,18 @@ export function adQuality(leads: { campaign: string; ad: string; status: string 
   return rows.sort((a, b) => b.leads - a.leads || b.qualified - a.qualified).slice(0, 20);
 }
 
+/** Spend per week from Meta (weekEnding = last day) beside the leads tracked here that week, with cost per lead and per
+ *  qualified lead. Weeks are Meta's 7-day blocks; the latest 8 are kept, oldest first. */
+export function weeklyCost(weeks: { weekEnding: string; spend: number }[], leads: { day: string; status: string }[]) {
+  return weeks.slice(-8).map(w => {
+    const end = w.weekEnding, start = new Date(Date.parse(end) - 6 * 86400_000).toISOString().slice(0, 10);
+    const inWeek = leads.filter(l => l.day >= start && l.day <= end);
+    const n = inWeek.length, qualified = inWeek.filter(l => l.status === 'qualified').length;
+    const round = (x: number) => Math.round(x * 100) / 100;
+    return { weekStart: start, weekEnding: end, spend: w.spend, leads: n, qualified, costPerLead: n ? round(w.spend / n) : null, costPerQualified: qualified ? round(w.spend / qualified) : null };
+  });
+}
+
 export interface CampaignRow { campaign: string; spend: number | null; metaLeads: number | null; leads: number; reached: number; qualified: number; notFit: number;
   costPerLead: number | null; costPerQualified: number | null; qualifiedShare: number | null }
 /** Meta's spend per campaign (last 28 days) joined by campaign name with the leads tracked here over the same days.
@@ -379,9 +391,12 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const through: string = ads.through ?? new Date(now().getTime() - 86400_000).toISOString().slice(0, 10);
     const leads = as<{ campaign: string; ad: string; status: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('campaign', campaign, 'ad', ad, 'status', status)), '[]') FROM ad_leads
       WHERE client_id = :'c'::uuid AND source = 'meta' AND submitted_at::date BETWEEN :'t'::date - 27 AND :'t'::date;`, { c: clientId, t: through });
+    const daily = as<{ day: string; status: string }[]>(m, `SELECT coalesce(json_agg(json_build_object('day', submitted_at::date, 'status', status)), '[]') FROM ad_leads
+      WHERE client_id = :'c'::uuid AND source = 'meta' AND submitted_at::date BETWEEN :'t'::date - 90 AND :'t'::date;`, { c: clientId, t: through });
+    const weekly = ads.connected && !ads.error && Array.isArray(ads.weeks) && ads.weeks.length > 1 ? weeklyCost(ads.weeks, daily) : [];
     const campaigns = ads.connected && !ads.error ? (ads.campaigns ?? []).map((c: any) => ({ name: String(c.name ?? ''), spend: Number(c.spend ?? 0), leads: Number(c.leads ?? 0) })) : [];
     return { connected: !!ads.connected, error: ads.error ?? null, currency: ads.currency ?? null, from: new Date(Date.parse(through) - 27 * 86400_000).toISOString().slice(0, 10), through,
-      rows: campaignQuality(campaigns, leads), ads: adQuality(leads) };
+      rows: campaignQuality(campaigns, leads), ads: adQuality(leads), weeks: weekly };
   }
 
   function getQuality(m: Member, clientId: string) {
