@@ -656,6 +656,46 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   /** Emails about posts: to people with Social approve when posts wait for them, and to whoever made a post when the
    *  scheduler couldn't publish it (or, for posts made by Ordix itself, to the client's Social editors). Posts are
    *  marked first, so a notice is never sent twice; with email off they're only marked. One email per person, client and kind. */
+  /** Once a day from 14:00 UTC: comments still unanswered after a day (no reply, not handled, not hidden, last 14
+   *  days), one email per client to everyone with Social edit on it, at most once a day per client. */
+  async function commentNudge(): Promise<number> {
+    if (!o.mailer?.enabled || now().getUTCHours() < 14) return 0;
+    const t = now().toISOString();
+    const open = `k.client_id = c.id AND k.done_at IS NULL AND k.hidden_at IS NULL AND coalesce(k.commented_at, k.seen_at) < :'t'::timestamptz - interval '1 day'
+      AND coalesce(k.commented_at, k.seen_at) > :'t'::timestamptz - interval '14 days' AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = k.id)`;
+    const due = q<{ id: string; client: string; agency: string; replyTo: string | null; to: string[]; comments: { network: string; author: string | null; body: string; at: string }[] }[]>(`
+      SELECT coalesce(json_agg(json_build_object('id', c.id, 'client', c.name, 'agency', a.name, 'replyTo', a.email_sender,
+          'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
+                 WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'social', 'edit')),
+          'comments', (SELECT json_agg(json_build_object('network', k.network, 'author', k.author, 'body', k.body, 'at', coalesce(k.commented_at, k.seen_at)) ORDER BY coalesce(k.commented_at, k.seen_at))
+                       FROM social_comments k WHERE ${open}))), '[]')
+      FROM clients c JOIN agencies a ON a.id = c.agency_id AND a.status = 'active'
+      WHERE c.archived_at IS NULL AND agency_may_act(c.agency_id) AND EXISTS (SELECT 1 FROM social_comments k WHERE ${open})
+        AND NOT EXISTS (SELECT 1 FROM social_comment_nudges x WHERE x.client_id = c.id AND x.sent_on >= (:'t'::timestamptz AT TIME ZONE 'UTC')::date);`, { t }) ?? [];
+    const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+    const net: Record<string, string> = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn' };
+    let sent = 0;
+    for (const d of due.slice(0, 200)) {
+      const claimed = q<boolean>(`WITH c AS (INSERT INTO social_comment_nudges (client_id, agency_id, sent_on, comments) SELECT id, agency_id, (:'t'::timestamptz AT TIME ZONE 'UTC')::date, :'n'::int FROM clients WHERE id = :'c'::uuid
+          ON CONFLICT (client_id) DO UPDATE SET sent_on = EXCLUDED.sent_on, comments = EXCLUDED.comments WHERE social_comment_nudges.sent_on < EXCLUDED.sent_on RETURNING 1)
+        SELECT to_json(EXISTS (SELECT 1 FROM c));`, { c: d.id, n: String(d.comments.length), t });
+      if (!claimed || !d.to.length) continue;
+      const n = d.comments.length, link = `${o.publicUrl.replace(/\/$/, '')}/?client=${d.id}&tab=social`;
+      const days = (at: string) => Math.max(1, Math.floor((now().getTime() - Date.parse(at)) / 86400_000));
+      const line = (k: typeof d.comments[number]) => `${k.author || 'Someone'} on ${net[k.network] ?? k.network}, ${days(k.at)} day${days(k.at) === 1 ? '' : 's'} ago: "${k.body.replace(/\s+/g, ' ').slice(0, 160)}${k.body.length > 160 ? '…' : ''}"`;
+      const shown = d.comments.slice(-20).reverse(), more = n > 20 ? `\nand ${n - 20} older` : '';
+      const subject = `${d.client}: ${n === 1 ? '1 comment' : `${n} comments`} waiting for an answer`;
+      const text = `These comments on ${d.client}'s posts have had no answer for over a day:\n\n${shown.map(line).join('\n')}${more}\n\nReply, or mark them handled, in the Social tab: ${link}`;
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>These comments on ${esc(d.client)}’s posts have had no answer for over a day:</p><ul>` +
+        shown.map(k => `<li>${esc(line(k))}</li>`).join('') + `</ul>${n > 20 ? `<p>and ${n - 20} older</p>` : ''}<p><a href="${esc(link)}">Reply or mark them handled</a></p></div>`;
+      for (const to of d.to) {
+        try { await o.mailer.send({ to, subject, text, html, fromName: d.agency, replyTo: d.replyTo }); sent++; }
+        catch (e) { console.error('comment reminder', (e as Error).message); }
+      }
+    }
+    return sent;
+  }
+
   async function notify(): Promise<number> {
     const claimed = q<unknown[]>(`BEGIN; SELECT set_config('app.actor', 'system:notices', true) \\g /dev/null
       WITH a AS (UPDATE social_posts SET approval_notified_at = now() WHERE approval_notified_at IS NULL AND status = 'waiting_approval'
@@ -1231,6 +1271,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }
 
-  return { hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { commentNudge, hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

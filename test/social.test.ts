@@ -1162,6 +1162,34 @@ test('comment response stats: last 30 days, answered share, median time to first
   assert.deepEqual(r.data.stats, { comments: 4, answered: 3, replied: 2, medianMinutes: 40, byPerson: [{ by: 'max@ordix.example', replies: 2 }, { by: 'owner@ordix.example', replies: 1 }] });
 });
 
+test('comment reminders: once a day, comments unanswered over a day, to people with social edit; answered, handled, hidden and fresh ones left out', async () => {
+  const { createSocial } = await import('../src/social.ts');
+  const c = (await owner('POST', '/api/clients', { name: 'Comment Nudge Staffing' })).data.id;
+  query(cfg, `WITH p AS (INSERT INTO social_posts (agency_id, client_id, networks, message, status, published_at, created_by) SELECT agency_id, id, '{facebook}', 'Hiring', 'published', now() - interval '5 days', 'owner@ordix.example' FROM clients WHERE id = '${c}' RETURNING id, agency_id, client_id),
+    k AS (INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at, done_at, hidden_at)
+      SELECT p.id, x.n, p.agency_id, p.client_id, x.e, x.a, x.b, now() - (x.h || ' hours')::interval, CASE WHEN x.done THEN now() END, CASE WHEN x.hid THEN now() END
+      FROM p, (VALUES ('cn1', 'facebook', 'Ann', 'Are you hiring drivers?', 30, false, false), ('cn2', 'instagram', 'Ben', 'Pay rate?', 50, false, false), ('cn3', 'facebook', 'Cy', 'Answered', 40, false, false),
+                      ('cn4', 'facebook', 'Di', 'Handled', 40, true, false), ('cn5', 'facebook', 'Ed', 'Spam', 40, false, true), ('cn6', 'facebook', 'Fay', 'Too fresh', 3, false, false), ('cn7', 'facebook', 'Gil', 'Too old', 400, false, false)) x(e, n, a, b, h, done, hid) RETURNING id, ext_id, agency_id, client_id)
+    INSERT INTO social_replies (comment_id, agency_id, client_id, body, sent_by) SELECT id, agency_id, client_id, 'Yes', 'owner@ordix.example' FROM k WHERE ext_id = 'cn3';
+    SELECT 'null'::json;`);
+  const mails: any[] = []; const clock = new Date(); if (clock.getUTCHours() < 14) clock.setUTCHours(14, 30, 0, 0);   // at most 14.5 h ahead of the inserts
+  const make = (at: Date) => createSocial({ db: cfg, connections: {} as any, meta: {} as any, mediaDir: '/tmp', publicUrl: 'https://app.example', now: () => at,
+    mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any });
+  const early = new Date(clock); early.setUTCHours(9);
+  assert.equal(await make(early).commentNudge(), 0, 'not before 14:00 UTC');
+  await make(clock).commentNudge();
+  const mine = mails.filter(m => m.subject.startsWith('Comment Nudge Staffing'));
+  assert.ok(mine.some(m => m.to === 'owner@ordix.example'), JSON.stringify(mine.map(m => m.to)));
+  assert.equal(mine[0].subject, 'Comment Nudge Staffing: 2 comments waiting for an answer');
+  assert.match(mine[0].text, /Ann on Facebook, 1 day ago: "Are you hiring drivers\?"/);
+  assert.match(mine[0].text, /Ben on Instagram, 2 days ago: "Pay rate\?"/);
+  assert.doesNotMatch(mine[0].text, /Answered|Handled|Spam|Too fresh|Too old/);
+  assert.match(mine[0].text, new RegExp(`client=${c}&tab=social`));
+  const n = mails.length;
+  await make(clock).commentNudge();
+  assert.equal(mails.length, n, 'once a day per client');
+});
+
 test('hiding comments: from the inbox (Facebook is_hidden, Instagram hide), and automatically for blocked words', async () => {
   const d = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
   const fb = d.items.find((c: any) => c.network === 'facebook'), ig = d.items.find((c: any) => c.network === 'instagram');
