@@ -42,7 +42,7 @@ export const postImages = (p: { image_url?: string; more_images?: string[] | nul
 export const postAlts = (p: { image_url?: string; more_images?: string[] | null; image_alts?: string[] | null }) => postImages(p).map((_, i) => (p.image_alts ?? [])[i]?.trim() ?? '');
 export const ALT_LIMIT = 500;
 export interface Post {
-  id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string; more_images?: string[]; image_alts?: string[];
+  id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string; more_images?: string[]; image_alts?: string[]; repeat_weeks?: number | null; repeat_left?: number; repeat_of?: string | null;
   first_comment: string; labels?: string[]; video_id?: string | null;
   tiktok_privacy?: string; tiktok_comments?: boolean; tiktok_duet?: boolean; tiktok_stitch?: boolean; tiktok_promo?: 'none' | 'own_brand' | 'paid_partnership';
   youtube_title?: string; youtube_privacy?: '' | 'public' | 'unlisted' | 'private'; youtube_kids?: boolean | null; youtube_synthetic?: boolean;
@@ -225,6 +225,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (alts.some(a => a.length > ALT_LIMIT)) throw new AuthError(400, `Image descriptions can be up to ${ALT_LIMIT} characters`);
     while (alts.length && !alts[alts.length - 1]) alts.pop();
     const va = JSON.stringify(alts);
+    const rw = Number(b.repeat_weeks) || 0, rt = Number(b.repeat_times) || 0;
+    if (rw && (!Number.isInteger(rw) || rw < 1 || rw > 12)) throw new AuthError(400, 'Repeat every 1 to 12 weeks');
+    if (rw && (!Number.isInteger(rt) || rt < 1 || rt > 52)) throw new AuthError(400, 'Repeat 1 to 52 more times');
+    const vr = { rw: rw ? String(rw) : '', rt: rw ? String(rt) : '0' };
     if (v.vid) {
       if (v.img) throw new AuthError(400, 'A post can have images or a video, not both');
       if (!/^[0-9a-f-]{36}$/i.test(v.vid) || !as<boolean>(m, `SELECT to_json(EXISTS (SELECT 1 FROM video_files WHERE id = :'v'::uuid AND client_id = :'c'::uuid AND status = 'ready'));`, { v: v.vid, c: clientId }))
@@ -233,16 +237,16 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz, video_id = nullif(:'vid', '')::uuid,
       labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb)), more_images = ARRAY(SELECT jsonb_array_elements_text(:'more'::jsonb)), image_alts = ARRAY(SELECT jsonb_array_elements_text(:'alts'::jsonb)),
       tiktok_privacy = :'ttp', tiktok_comments = :'ttc'::boolean, tiktok_duet = :'ttd'::boolean, tiktok_stitch = :'tts'::boolean, tiktok_promo = :'ttm',
-      youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean`;
+      youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean, repeat_weeks = nullif(:'rw', '')::int, repeat_left = :'rt'::int`;
     try {
       if (id) {
-        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, more: vm, alts: va, id, c: clientId });
+        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, more: vm, alts: va, id, c: clientId });
         if (!r) throw new AuthError(403, 'Only drafts can be edited, by someone with Social edit access');
         return r;
       }
       return as<Post>(m, `
         INSERT INTO social_posts (client_id) VALUES (:'c'::uuid) RETURNING id \\gset
-        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, more: vm, alts: va, c: clientId });
+        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, more: vm, alts: va, c: clientId });
     } catch (e) {
       if (e instanceof AuthError) throw e;
       throw new AuthError(400, dbMessage(e, 'Check the post'));
@@ -537,8 +541,33 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
     const ok = p.networks.filter(n => results[n]?.id).length;
     const status = ok === p.networks.length ? 'published' : ok ? 'partly_published' : 'failed';
-    return sys(actor, p.id, `status = :'s', results = :'r'::jsonb, published_at = CASE WHEN :'s' = 'failed' THEN published_at ELSE now() END`,
+    const done = sys(actor, p.id, `status = :'s', results = :'r'::jsonb, published_at = CASE WHEN :'s' = 'failed' THEN published_at ELSE now() END`,
       { s: status, r: JSON.stringify(results) });
+    if (status !== 'failed' && done.repeat_weeks) repeatNext(done);
+    return done;
+  }
+
+  /** Schedules the next copy of a repeating post (same content, settings and labels) and moves the remaining repeats
+   *  to it. The next date is the post's planned time plus the interval, at least ten minutes from now. */
+  function repeatNext(p: Post) {
+    q(`BEGIN; SELECT set_config('app.actor', 'system:repeat', true) \\g /dev/null
+      INSERT INTO social_posts (agency_id, client_id, page_id, networks, message, link_url, image_url, more_images, image_alts, first_comment, labels, video_id,
+          tiktok_privacy, tiktok_comments, tiktok_duet, tiktok_stitch, tiktok_promo, youtube_title, youtube_privacy, youtube_kids, youtube_synthetic,
+          scheduled_at, status, repeat_weeks, repeat_left, repeat_of, created_by)
+        SELECT agency_id, client_id, page_id, networks, message, link_url, image_url, more_images, image_alts, first_comment, labels, video_id,
+          tiktok_privacy, tiktok_comments, tiktok_duet, tiktok_stitch, tiktok_promo, youtube_title, youtube_privacy, youtube_kids, youtube_synthetic,
+          greatest(coalesce(scheduled_at, published_at, now()) + make_interval(weeks => repeat_weeks), now() + interval '10 minutes'), 'scheduled',
+          CASE WHEN repeat_left > 1 THEN repeat_weeks END, repeat_left - 1, coalesce(repeat_of, id), 'system:repeat'
+        FROM social_posts WHERE id = :'id'::uuid AND repeat_weeks IS NOT NULL;
+      UPDATE social_posts SET repeat_weeks = NULL, repeat_left = 0 WHERE id = :'id'::uuid; SELECT 'null'::json; COMMIT;`, { id: p.id });
+  }
+
+  /** Stops a series: the post (whatever its state) keeps no more repeats. */
+  function stopRepeat(m: Member, id: string): Post {
+    const { edit, post } = context(m, id);
+    if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
+    if (!post.repeat_weeks) throw new AuthError(409, 'This post doesn’t repeat');
+    return sys(m.email, id, `repeat_weeks = NULL, repeat_left = 0`);
   }
 
   /** Publish now or schedule; with approve-first, someone without approve access sends it for approval instead. */
@@ -1095,6 +1124,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     catch (e) { if (e instanceof TikTokError) throw new AuthError(e.status === 401 ? 409 : e.status, e.message); throw e; }
   }
 
-  return { overview, saveDraft, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { overview, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

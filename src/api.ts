@@ -433,6 +433,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'unschedule') return { post: o.social.unschedule(m, id) };
       if (parts[3] === 'queue') return o.social.addToQueue(m, id);
       if (parts[3] === 'duplicate') return { post: o.social.duplicate(m, id) };
+      if (parts[3] === 'stop-repeat') return { post: o.social.stopRepeat(m, id) };
       if (parts[3] === 'labels') { const b = await body(req); return { post: o.social.setLabels(m, id, b.labels) }; }
       if (parts[3] === 'approve' || parts[3] === 'reject') return { post: await o.social.decide(m, id, parts[3] === 'approve') };
       throw new AuthError(404, 'Not found');

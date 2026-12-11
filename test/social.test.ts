@@ -309,6 +309,44 @@ test('scheduled posts wait, then the due run publishes them as the scheduler; th
   assert.equal((await buyer('POST', `/api/posts/${e.id}/unschedule`, {})).data.post.status, 'draft');
 });
 
+test('repeating posts: each time one goes out, the next copy is scheduled; the last copy repeats no more; a series can stop', async () => {
+  const url = `/api/clients/${echelon}/posts`, base = { page_id: '222', networks: ['facebook'], message: 'We’re hiring forklift drivers', labels: ['Hiring'] };
+  assert.match((await buyer('POST', url, { ...base, repeat_weeks: 13, repeat_times: 2 })).data.error, /1 to 12 weeks/);
+  assert.match((await buyer('POST', url, { ...base, repeat_weeks: 2, repeat_times: 0 })).data.error, /1 to 52 more times/);
+  const at = later();
+  const d = (await buyer('POST', url, { ...base, scheduled_at: at, repeat_weeks: 2, repeat_times: 2 })).data;
+  assert.deepEqual([d.repeat_weeks, d.repeat_left], [2, 2]);
+  assert.equal((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.post.status, 'scheduled');
+  const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
+    metaApp: { clientId: 'ordix-meta-app', clientSecret: 'ordix-meta-secret' }, publicUrl: 'https://app.ordixit.com' }), meta, mediaDir, publicUrl: 'https://app.ordixit.com' });
+  const series = () => query<any[]>(cfg, `SELECT json_agg(json_build_object('id', id, 'status', status, 'weeks', repeat_weeks, 'left', repeat_left, 'of', repeat_of, 'at', scheduled_at, 'labels', labels, 'by', created_by) ORDER BY created_at)
+    FROM social_posts WHERE id = '${d.id}' OR repeat_of = '${d.id}';`);
+  const due = async (id: string) => { psql(cfg, `UPDATE social_posts SET scheduled_at = now() - interval '1 minute' WHERE id = '${id}';`); return social.runDue(); };
+  assert.equal(await due(d.id), 1);
+  let s1 = series();
+  assert.equal(s1.length, 2);
+  assert.deepEqual([s1[0].status, s1[0].weeks, s1[0].left], ['published', null, 0], 'the published post keeps no repeats');
+  assert.deepEqual([s1[1].status, s1[1].weeks, s1[1].left, s1[1].of, s1[1].labels, s1[1].by], ['scheduled', 2, 1, d.id, ['Hiring'], 'system:repeat']);
+  const gap = Date.parse(s1[1].at) - Date.now();
+  assert.ok(gap > 13.9 * 86400000 && gap < 14.1 * 86400000, 'two weeks after the time it was planned for');
+  assert.equal(await due(s1[1].id), 1);
+  s1 = series();
+  assert.equal(s1.length, 3);
+  assert.deepEqual([s1[2].status, s1[2].weeks, s1[2].left, s1[2].of], ['scheduled', null, 0, d.id], 'the last copy repeats no more');
+  assert.equal(await due(s1[2].id), 1);
+  assert.equal(series().length, 3, 'the series ends');
+
+  const e = (await buyer('POST', url, { ...base, scheduled_at: later(), repeat_weeks: 1, repeat_times: 5 })).data;
+  await buyer('POST', `/api/posts/${e.id}/submit`, {});
+  assert.equal((await other('POST', `/api/posts/${e.id}/stop-repeat`, {})).status, 404, 'other agencies can’t reach it');
+  assert.deepEqual(((p) => [p.status, p.repeat_weeks, p.repeat_left])((await buyer('POST', `/api/posts/${e.id}/stop-repeat`, {})).data.post), ['scheduled', null, 0]);
+  assert.match((await buyer('POST', `/api/posts/${e.id}/stop-repeat`, {})).data.error, /doesn’t repeat/);
+  assert.equal(await due(e.id), 1);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM social_posts WHERE repeat_of = '${e.id}';`), 0, 'stopped means no copy');
+  const dup = (await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post;
+  assert.equal(dup.repeat_weeks, null, 'a duplicate doesn’t repeat unless asked');
+});
+
 test('approve first: posts from someone without approve access wait; an approver publishes or rejects', async () => {
   await owner('POST', '/api/agency/live-actions', { mode: 'approve_first' });
   const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Shift bonus this week' })).data;

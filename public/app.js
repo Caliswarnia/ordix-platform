@@ -2681,6 +2681,7 @@
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
         if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button><button class="btn btn-s" data-pl="' + p.id + '">Labels</button>';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
+        if (d.edit && p.repeat_weeks) acts += '<button class="btn btn-s" data-ps="stop-repeat" data-id="' + p.id + '">Stop repeating</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
         var mt = Object.keys(p.metrics || {}).map(function (n) { var x = p.metrics[n], bits = [];
@@ -2691,7 +2692,8 @@
           return bits.length ? '<span class="muted">' + esc(netName(n)) + ': ' + bits.join(' \u00b7 ') + '</span>' : ''; }).filter(Boolean).join('<br>');
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : x.pending ? '<span class="small muted">' + esc(netName(n)) + ': processing</span>' : ''; }).join(' ');
-        var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ');
+        var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ') +
+          (p.repeat_weeks ? ' <span class="pill">Repeats every ' + (p.repeat_weeks === 1 ? 'week' : p.repeat_weeks + ' weeks') + ', ' + p.repeat_left + ' more</span>' : '') + (p.repeat_of ? ' <span class="pill">Repeat</span>' : '');
         return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
@@ -2779,7 +2781,7 @@
       api('POST', '/api/posts/' + b.dataset.id + '/' + act, {}).then(function (x) {
         if (act === 'duplicate' && x.status === 200) { toast('Copied to a new draft'); composer = { clientId: clientId, p: x.data.post }; return renderComposer(d); }
         var st = x.data.post ? x.data.post.status : '';
-        toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' + (x.data.at ? ' (queued for ' + when(x.data.at) + ')' : '') : act === 'queue' ? 'Queued for ' + when(x.data.at) : act === 'reject' ? 'Rejected' : act === 'unschedule' ? 'Back to drafts' :
+        toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' + (x.data.at ? ' (queued for ' + when(x.data.at) + ')' : '') : act === 'queue' ? 'Queued for ' + when(x.data.at) : act === 'reject' ? 'Rejected' : act === 'stop-repeat' ? 'It won’t repeat again' : act === 'unschedule' ? 'Back to drafts' :
           st === 'scheduled' ? 'Scheduled' : st === 'published' ? 'Published' : st === 'partly_published' ? 'Published on some networks; see the error' : 'Didn’t publish; see the error');
         loadPosts();
       });
@@ -2905,6 +2907,10 @@
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
+      '<div class="field"><label for="pc-rep">Repeat (optional)</label><div class="row"><select id="pc-rep">' + [[0, 'Don’t repeat'], [1, 'Every week'], [2, 'Every 2 weeks'], [4, 'Every 4 weeks'], [8, 'Every 8 weeks'], [12, 'Every 12 weeks']].map(function (o) {
+        return '<option value="' + o[0] + '"' + (Number(p.repeat_weeks || 0) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+        '<input id="pc-rep-n" type="number" min="1" max="52" value="' + esc(p.repeat_left || 3) + '" aria-label="How many more times"><span class="small muted">more times</span></div>' +
+        '<span class="small muted">For evergreen posts like job openings: after it goes out, the same post is scheduled again. X may refuse a post identical to a recent one.</span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
         '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" multiple hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button><button type="button" class="btn btn-s" id="pc-vid-b">Video</button></div>' +
@@ -3085,6 +3091,7 @@
         p.tiktok_promo = !$('pc-tt-promo').checked ? 'none' : $('pc-tt-paid').checked ? 'paid_partnership' : $('pc-tt-own').checked ? 'own_brand' : ''; }
       p.image_alts = p.video_id ? [] : images().map(function (u) { return (altBy[u] || '').trim(); });
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || '';
+      p.repeat_weeks = Number($('pc-rep').value); p.repeat_times = p.repeat_weeks ? Number($('pc-rep-n').value) : 0;
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }
     function save() {
