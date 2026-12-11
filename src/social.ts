@@ -43,7 +43,7 @@ export const postAlts = (p: { image_url?: string; more_images?: string[] | null;
 export const ALT_LIMIT = 500;
 export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string; more_images?: string[]; image_alts?: string[]; repeat_weeks?: number | null; repeat_left?: number; repeat_of?: string | null;
-  first_comment: string; labels?: string[]; video_id?: string | null;
+  first_comment: string; labels?: string[]; video_id?: string | null; network_texts?: Partial<Record<Network, string>>;
   tiktok_privacy?: string; tiktok_comments?: boolean; tiktok_duet?: boolean; tiktok_stitch?: boolean; tiktok_promo?: 'none' | 'own_brand' | 'paid_partnership';
   youtube_title?: string; youtube_privacy?: '' | 'public' | 'unlisted' | 'private'; youtube_kids?: boolean | null; youtube_synthetic?: boolean;
   scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string; firstCommentId?: string; firstCommentError?: string; publishId?: string; pending?: boolean }>>;
@@ -216,6 +216,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
                 ttm: ['own_brand', 'paid_partnership'].includes(s('tiktok_promo', 20)) ? s('tiktok_promo', 20) : 'none',
                 ytt: s('youtube_title', 100).replace(/[<>]/g, ''), ytp: ['public', 'unlisted', 'private'].includes(s('youtube_privacy', 20)) ? s('youtube_privacy', 20) : '',
                 ytk: b.youtube_kids === true ? 'true' : b.youtube_kids === false ? 'false' : '', yts: String(b.youtube_synthetic === true) };
+    const ntIn = b.network_texts && typeof b.network_texts === 'object' && !Array.isArray(b.network_texts) ? b.network_texts as Record<string, unknown> : {};
+    const nt: Record<string, string> = {};
+    for (const n of nets) { const t = typeof ntIn[n] === 'string' ? (ntIn[n] as string).trim() : ''; if (t.length > 2200) throw new AuthError(400, 'Each network’s text can be up to 2,200 characters'); if (t && t !== v.msg) nt[n] = t; }
     const more = [...new Set((Array.isArray(b.more_images) ? b.more_images : []).map(x => String(x).trim()).filter(Boolean))].filter(u => u !== v.img);
     if (more.length && !v.img) v.img = more.shift()!;
     if (more.length > MAX_IMAGES - 1) throw new AuthError(400, `A post can have up to ${MAX_IMAGES} images`);
@@ -237,16 +240,16 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz, video_id = nullif(:'vid', '')::uuid,
       labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb)), more_images = ARRAY(SELECT jsonb_array_elements_text(:'more'::jsonb)), image_alts = ARRAY(SELECT jsonb_array_elements_text(:'alts'::jsonb)),
       tiktok_privacy = :'ttp', tiktok_comments = :'ttc'::boolean, tiktok_duet = :'ttd'::boolean, tiktok_stitch = :'tts'::boolean, tiktok_promo = :'ttm',
-      youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean, repeat_weeks = nullif(:'rw', '')::int, repeat_left = :'rt'::int`;
+      network_texts = :'nt'::jsonb, youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean, repeat_weeks = nullif(:'rw', '')::int, repeat_left = :'rt'::int`;
     try {
       if (id) {
-        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, more: vm, alts: va, id, c: clientId });
+        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, nt: JSON.stringify(nt), more: vm, alts: va, id, c: clientId });
         if (!r) throw new AuthError(403, 'Only drafts can be edited, by someone with Social edit access');
         return r;
       }
       return as<Post>(m, `
         INSERT INTO social_posts (client_id) VALUES (:'c'::uuid) RETURNING id \\gset
-        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, more: vm, alts: va, c: clientId });
+        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, nt: JSON.stringify(nt), more: vm, alts: va, c: clientId });
     } catch (e) {
       if (e instanceof AuthError) throw e;
       throw new AuthError(400, dbMessage(e, 'Check the post'));
@@ -254,10 +257,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   }
 
   const xText = (p: Post) => (p.link_url && !p.message.includes(p.link_url) ? `${p.message}\n\n${p.link_url}` : p.message).trim();
+  /** The post with its text for one network: that network's own text when it has one. */
+  const asNet = (p: Post, n: Network): Post => (p.network_texts?.[n] ? { ...p, message: p.network_texts[n]! } : p);
   function ready(p: Post) {
+    const pn = (n: Network) => asNet(p, n);
     const meta = p.networks.some(n => n === 'facebook' || n === 'instagram');
     if (meta && !p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
-    if (!p.message && !p.image_url && !p.video_id) throw new AuthError(400, 'Write something or add an image or video');
+    if (!p.message && !Object.values(p.network_texts ?? {}).some(Boolean) && !p.image_url && !p.video_id) throw new AuthError(400, 'Write something or add an image or video');
     if (p.video_id) {
       const vf = videoFile(p.video_id);
       if (!vf) throw new AuthError(400, 'That video is no longer in the video library');
@@ -278,34 +284,35 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
     if (p.networks.includes('x')) {
       if (!xAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s X account first (Connected accounts)');
-      const n = xLength(xText(p));
+      const n = xLength(xText(pn('x')));
       if (n > X_LIMIT) throw new AuthError(400, `X posts can be up to ${X_LIMIT} characters (a link counts as 23); this one is ${n}`);
       if (imgs.some(u => !localMedia(u))) throw new AuthError(400, `For X, upload the image${many ? 's' : ''} in ` + BRAND);
     }
     if (p.networks.includes('google')) {
       if (!gbpLocation(p.client_id)) throw new AuthError(400, 'Choose the client’s Business Profile location first (Connected accounts, Google)');
-      if (!p.message) throw new AuthError(400, 'Google Business Profile posts need text');
-      if (p.message.length > GBP_LIMIT) throw new AuthError(400, `Google Business Profile posts can be up to ${GBP_LIMIT.toLocaleString('en-US')} characters; this one is ${p.message.length}`);
+      const gm = pn('google').message;
+      if (!gm) throw new AuthError(400, 'Google Business Profile posts need text');
+      if (gm.length > GBP_LIMIT) throw new AuthError(400, `Google Business Profile posts can be up to ${GBP_LIMIT.toLocaleString('en-US')} characters; this one is ${gm.length}`);
     }
     if (p.networks.includes('pinterest')) {
       if (!pinterestBoard(p.client_id)) throw new AuthError(400, 'Connect the client’s Pinterest account and choose the board first (Connected accounts)');
       if (p.video_id) throw new AuthError(400, 'Video Pins aren’t supported here yet; untick Pinterest for video posts');
       if (!p.image_url) throw new AuthError(400, 'Pinterest posts need an image');
-      const n = Array.from(p.message.trim()).length;
+      const n = Array.from(pn('pinterest').message.trim()).length;
       if (n > PINTEREST_LIMIT) throw new AuthError(400, `Pinterest descriptions can be up to ${PINTEREST_LIMIT} characters; this one is ${n}`);
       if (p.link_url && p.link_url.length > 2048) throw new AuthError(400, 'Pinterest links can be up to 2,048 characters');
     }
     if (p.networks.includes('bluesky')) {
       if (!blueskyAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s Bluesky account first (Connected accounts)');
       if (p.video_id) throw new AuthError(400, 'Bluesky video isn’t supported here yet; untick Bluesky for video posts');
-      const n = blueskyLength(xText(p));
+      const n = blueskyLength(xText(pn('bluesky')));
       if (n > BLUESKY_LIMIT) throw new AuthError(400, `Bluesky posts can be up to ${BLUESKY_LIMIT} characters; this one is ${n}`);
       for (const u of imgs) { const img = localFile(u); if (!img) throw new AuthError(400, `For Bluesky, upload the image${many ? 's' : ''} in ` + BRAND); if (img.body.length > BLUESKY_IMAGE_BYTES) throw new AuthError(400, 'Bluesky takes images up to 1 MB'); }
       if (p.first_comment?.trim() && blueskyLength(p.first_comment.trim()) > BLUESKY_LIMIT) throw new AuthError(400, `The first comment is a Bluesky reply too: up to ${BLUESKY_LIMIT} characters`);
     }
     if (p.networks.includes('threads')) {
       if (!threadsAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s Threads profile first (Connected accounts)');
-      const t = xText(p), n = threadsLength(t);
+      const t = xText(pn('threads')), n = threadsLength(t);
       if (!t && !p.image_url && !p.video_id) throw new AuthError(400, 'Threads posts need text, an image or a video');
       if (n > THREADS_LIMIT) throw new AuthError(400, `Threads posts can be up to ${THREADS_LIMIT} characters (an emoji counts as several); this one is ${n}`);
       if (threadsLinks(t) > THREADS_MAX_LINKS) throw new AuthError(400, `Threads posts can have up to ${THREADS_MAX_LINKS} links`);
@@ -315,17 +322,17 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     if (p.networks.includes('youtube')) {
       if (!youtubeChannel(p.client_id)) throw new AuthError(400, 'Choose the client’s YouTube channel first (Connected accounts, Google; reconnect Google if it isn’t listed)');
       if (!p.video_id) throw new AuthError(400, 'YouTube posts need a video from the video library');
-      if (!youtubeTitle(p.youtube_title ?? '', p.message)) throw new AuthError(400, 'Give the YouTube video a title (or start the text with one)');
+      if (!youtubeTitle(p.youtube_title ?? '', pn('youtube').message)) throw new AuthError(400, 'Give the YouTube video a title (or start the text with one)');
       if (!p.youtube_privacy) throw new AuthError(400, 'Choose who can see the YouTube video');
       if (p.youtube_kids == null) throw new AuthError(400, 'Say whether the YouTube video is made for kids');
-      if (xText(p).replace(/[<>]/g, '').length > YOUTUBE_DESCRIPTION_LIMIT) throw new AuthError(400, `YouTube descriptions can be up to ${YOUTUBE_DESCRIPTION_LIMIT.toLocaleString('en-US')} characters`);
+      if (xText(pn('youtube')).replace(/[<>]/g, '').length > YOUTUBE_DESCRIPTION_LIMIT) throw new AuthError(400, `YouTube descriptions can be up to ${YOUTUBE_DESCRIPTION_LIMIT.toLocaleString('en-US')} characters`);
     }
     if (p.networks.includes('tiktok')) {
       if (!tiktokAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s TikTok account first (Connected accounts)');
       if (!p.video_id) throw new AuthError(400, 'TikTok posts need a video from the video library');
       if (!p.tiktok_privacy) throw new AuthError(400, 'Choose who can see the TikTok video');
       if (p.tiktok_promo === 'paid_partnership' && p.tiktok_privacy === 'SELF_ONLY') throw new AuthError(400, 'Branded content on TikTok can’t be “Only me”');
-      if (xText(p).length > TIKTOK_TITLE_LIMIT) throw new AuthError(400, `TikTok captions can be up to ${TIKTOK_TITLE_LIMIT.toLocaleString('en-US')} characters`);
+      if (xText(pn('tiktok')).length > TIKTOK_TITLE_LIMIT) throw new AuthError(400, `TikTok captions can be up to ${TIKTOK_TITLE_LIMIT.toLocaleString('en-US')} characters`);
     }
     if (p.networks.includes('linkedin')) {
       if (!linkedInPage(p.client_id)) throw new AuthError(400, 'Connect the client’s LinkedIn page first (Connected accounts)');
@@ -359,9 +366,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const lt = linkTracking(p.client_id);
     /** The post as sent to one network: with link tracking on, its link (also where it appears in the text) gets UTM tags. */
     const forNet = (n: Network): Post => {
-      if (!lt.enabled || !p.link_url) return p;
-      const link = tagLink(p.link_url, n, lt.campaign);
-      return link === p.link_url ? p : { ...p, link_url: link, message: p.message.split(p.link_url).join(link) };
+      const pn = asNet(p, n);
+      if (!lt.enabled || !pn.link_url) return pn;
+      const link = tagLink(pn.link_url, n, lt.campaign);
+      return link === pn.link_url ? pn : { ...pn, link_url: link, message: pn.message.split(pn.link_url).join(link) };
     };
     const known = (e: unknown) => e instanceof MetaError || e instanceof AuthError || e instanceof XError || e instanceof LinkedInError || e instanceof GoogleError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError || e instanceof PinterestError;
     const metaNets = p.networks.filter(n => n === 'facebook' || n === 'instagram');
@@ -510,7 +518,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const vf = p.video_id ? videoFile(p.video_id) : null;
         if (!vf) throw new AuthError(409, 'That video is no longer in the video library');
         const yp = forNet('youtube');
-        const id = await yt.upload(await o.connections.accessToken(ch.conn), { title: youtubeTitle(p.youtube_title ?? '', p.message), description: xText(yp).replace(/[<>]/g, ''),
+        const id = await yt.upload(await o.connections.accessToken(ch.conn), { title: youtubeTitle(p.youtube_title ?? '', yp.message), description: xText(yp).replace(/[<>]/g, ''),
           privacy: p.youtube_privacy as 'public' | 'unlisted' | 'private', forKids: !!p.youtube_kids, synthetic: !!p.youtube_synthetic, bytes: Number(vf.bytes), type: vf.type, chunk: videoReader(vf.file) });
         results.youtube = { id, url: `https://www.youtube.com/watch?v=${id}` };
       } catch (e) {
@@ -1229,7 +1237,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function duplicate(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
-    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', more_images: post.more_images ?? [], image_alts: post.image_alts ?? [], page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '' });
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', more_images: post.more_images ?? [], image_alts: post.image_alts ?? [], page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '', network_texts: post.network_texts ?? {} });
   }
   /** Copies a post to other clients as drafts (up to 20): same text, link, images, first comment, networks and labels.
    *  Not copied: the Facebook Page (each client has its own) and a video (videos belong to one client's library).
@@ -1244,7 +1252,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit') AND EXISTS (SELECT 1 FROM clients WHERE id = :'c'::uuid AND archived_at IS NULL));`, { c });
       if (!ok) { skipped.push(c); continue; }
       const p = saveDraft(m, c, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.video_id ? '' : post.image_url ?? '', more_images: post.video_id ? [] : post.more_images ?? [],
-        image_alts: post.video_id ? [] : post.image_alts ?? [], page_id: '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: '' });
+        image_alts: post.video_id ? [] : post.image_alts ?? [], page_id: '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: '', network_texts: post.network_texts ?? {} });
       copied.push({ clientId: c, postId: p.id });
     }
     return { copied, skipped, videoLeftOut: !!post.video_id };

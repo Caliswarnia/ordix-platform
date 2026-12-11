@@ -190,6 +190,20 @@ test('posting to LinkedIn as the chosen page: escaped text with the link, an upl
   assert.match((await owner('POST', `/api/posts/${multi.data.id}/submit`, {})).data.error, /Connect the client’s X account first/);
 });
 
+test('different text per network: a network’s own text replaces the post text there; unticked, empty or same-as-text ones are dropped', async () => {
+  const long = 'x'.repeat(2201);
+  assert.equal((await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin'], message: 'Hi', network_texts: { linkedin: long } })).status, 400);
+  const same = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['linkedin'], message: 'Hi', network_texts: { linkedin: 'Hi', x: 'Short' } });
+  assert.deepEqual(same.data.network_texts, {}, 'same as the text, or not ticked');
+  calls.length = 0;
+  const r = await post('Short version', { network_texts: { linkedin: '  Longer LinkedIn version with more detail  ', facebook: 'not ticked' } });
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.deepEqual(r.data.post.network_texts, { linkedin: 'Longer LinkedIn version with more detail' });
+  assert.equal(calls.find(c => c.path === '/rest/posts')!.body.commentary, 'Longer LinkedIn version with more detail');
+  const copy = await owner('POST', `/api/posts/${r.data.post.id}/duplicate`, {});
+  assert.deepEqual(copy.data.post.network_texts, { linkedin: 'Longer LinkedIn version with more detail' }, 'duplicates keep it');
+});
+
 test('several images go to LinkedIn as one multi-image post, uploaded in order', async () => {
   const a = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'a.png' }), b = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'b.png' });
   calls.length = 0;

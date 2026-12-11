@@ -3963,6 +3963,7 @@
         '<p class="small" style="margin-bottom:0">Is it made for kids? (YouTube requires an answer)</p><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-n"' + (p.youtube_kids === false ? ' checked' : '') + '> No, it’s not made for kids</label><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-y"' + (p.youtube_kids === true ? ' checked' : '') + '> Yes, it’s made for kids</label>' +
         '<label class="row small"><input type="checkbox" id="pc-yt-ai"' + (p.youtube_synthetic ? ' checked' : '') + '> It has realistic altered or AI-made content (YouTube labels it)</label></fieldset></div>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
+      '<details class="field" id="pc-nt"' + (p.network_texts && Object.keys(p.network_texts).length ? ' open' : '') + '><summary class="small"><b>Different text per network (optional)</b></summary><p class="small muted">Leave a box empty to use the text above there. Handy for a short version on X or a longer one on LinkedIn.</p><div id="pc-nt-box"></div></details>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
       '<div class="field"><label for="pc-rep">Repeat (optional)</label><div class="row"><select id="pc-rep">' + [[0, 'Don’t repeat'], [1, 'Every week'], [2, 'Every 2 weeks'], [4, 'Every 4 weeks'], [8, 'Every 8 weeks'], [12, 'Every 12 weeks']].map(function (o) {
@@ -4025,16 +4026,16 @@
     };
     var label = function () { var v = $('pc-at').value; $('pc-go').textContent = v && new Date(v).getTime() > Date.now() ? 'Schedule' : 'Post now'; $('pc-count').textContent = $('pc-msg').value.length + ' / 2,200';
       if ($('pc-x').checked) {
-        var lk = $('pc-link').value.trim(), m = $('pc-msg').value, t = lk && m.indexOf(lk) < 0 ? m + '\n\n' + lk : m;
+        var lk = $('pc-link').value.trim(), m = netText('x'), t = lk && m.indexOf(lk) < 0 ? m + '\n\n' + lk : m;
         var n = Array.from(t.trim().replace(/https?:\/\/\S+/g, '#'.repeat(23))).length;
         $('pc-count').textContent += ' · X: ' + n + ' / ' + d.xLimit + (n > d.xLimit ? ' (too long for X)' : '');
       }
       if ($('pc-bs').checked) {
-        var lk3 = $('pc-link').value.trim(), m3 = $('pc-msg').value, n3 = bsLen((lk3 && m3.indexOf(lk3) < 0 ? m3 + '\n\n' + lk3 : m3).trim());
+        var lk3 = $('pc-link').value.trim(), m3 = netText('bluesky'), n3 = bsLen((lk3 && m3.indexOf(lk3) < 0 ? m3 + '\n\n' + lk3 : m3).trim());
         $('pc-count').textContent += ' · Bluesky: ' + n3 + ' / ' + d.blueskyLimit + (n3 > d.blueskyLimit ? ' (too long for Bluesky)' : '');
       }
       if ($('pc-th').checked) {
-        var lk2 = $('pc-link').value.trim(), m2 = $('pc-msg').value, n2 = thLen((lk2 && m2.indexOf(lk2) < 0 ? m2 + '\n\n' + lk2 : m2).trim());
+        var lk2 = $('pc-link').value.trim(), m2 = netText('threads'), n2 = thLen((lk2 && m2.indexOf(lk2) < 0 ? m2 + '\n\n' + lk2 : m2).trim());
         $('pc-count').textContent += ' · Threads: ' + n2 + ' / ' + d.threadsLimit + (n2 > d.threadsLimit ? ' (too long for Threads)' : '');
       }
       previewPost(d); };
@@ -4143,6 +4144,23 @@
       };
       next(0);
     });
+    // Different text per network: one box per ticked network, kept in ntext while networks are ticked and unticked.
+    var NT_NAME = { facebook: 'Facebook', instagram: 'Instagram', x: 'X', linkedin: 'LinkedIn', google: 'Google Business Profile', tiktok: 'TikTok', youtube: 'YouTube', threads: 'Threads', bluesky: 'Bluesky', pinterest: 'Pinterest' };
+    var NT_IDS = { facebook: 'pc-fb', instagram: 'pc-ig', x: 'pc-x', linkedin: 'pc-li', google: 'pc-gb', tiktok: 'pc-tt', youtube: 'pc-yt', threads: 'pc-th', bluesky: 'pc-bs', pinterest: 'pc-pi' };
+    var ntext = Object.assign({}, p.network_texts || {});
+    function checkedNets() { return Object.keys(NT_IDS).filter(function (n) { return $(NT_IDS[n]) && $(NT_IDS[n]).checked; }); }
+    function ntSync() { $('pc-nt-box').querySelectorAll('[data-nt]').forEach(function (t) { ntext[t.dataset.nt] = t.value; }); }
+    function netText(n) { var el = $('pc-nt-' + n); return el && el.value.trim() ? el.value : $('pc-msg').value; }
+    function ntDraw() {
+      ntSync();
+      var ns = checkedNets();
+      $('pc-nt-box').innerHTML = ns.length < 2 ? '<p class="small muted">Tick two or more networks to give them different text.</p>' : ns.map(function (n) {
+        return '<label class="small" for="pc-nt-' + n + '">' + NT_NAME[n] + '</label><textarea id="pc-nt-' + n + '" data-nt="' + n + '" rows="2" maxlength="2200" placeholder="Same as the text above">' + esc(ntext[n] || '') + '</textarea>';
+      }).join('');
+    }
+    ntDraw();
+    $('pc-nt-box').addEventListener('input', function () { label(); });
+    Object.keys(NT_IDS).forEach(function (n) { if ($(NT_IDS[n])) $(NT_IDS[n]).addEventListener('change', ntDraw); });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';
       p.networks = [$('pc-fb').checked && 'facebook', $('pc-ig').checked && 'instagram', $('pc-x').checked && 'x', $('pc-li').checked && 'linkedin', $('pc-gb').checked && 'google', $('pc-tt').checked && 'tiktok', $('pc-yt').checked && 'youtube', $('pc-th').checked && 'threads', $('pc-bs').checked && 'bluesky', $('pc-pi').checked && 'pinterest'].filter(Boolean);
@@ -4150,6 +4168,7 @@
       if ($('pc-tt-priv')) { p.tiktok_privacy = $('pc-tt-priv').value; p.tiktok_comments = $('pc-tt-c').checked; p.tiktok_duet = $('pc-tt-d').checked; p.tiktok_stitch = $('pc-tt-s').checked;
         p.tiktok_promo = !$('pc-tt-promo').checked ? 'none' : $('pc-tt-paid').checked ? 'paid_partnership' : $('pc-tt-own').checked ? 'own_brand' : ''; }
       p.image_alts = p.video_id ? [] : images().map(function (u) { return (altBy[u] || '').trim(); });
+      ntSync(); p.network_texts = {}; checkedNets().forEach(function (n) { if ((ntext[n] || '').trim()) p.network_texts[n] = ntext[n]; });
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || '';
       p.repeat_weeks = Number($('pc-rep').value); p.repeat_times = p.repeat_weeks ? Number($('pc-rep-n').value) : 0;
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
