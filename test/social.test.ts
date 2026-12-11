@@ -776,3 +776,27 @@ test('lead form answers: summary per question over 90 days; ads view needed', as
   assert.deepEqual(r.data.questions.map((q: any) => [q.form, q.question, q.answers.map((a: any) => [a.value, a.leads, a.qualifiedShare])]),
     [['Apply', 'Forklift certified', [['Yes', 3, 67], ['No', 2, 0]]]]);
 });
+
+test('daily reminder about waiting leads: from 14:00 UTC, once a day per client, to the Ads editors; contacted and fresh leads left out', async () => {
+  const { createLeads } = await import('../src/leads.ts');
+  const c6 = (await owner('POST', '/api/clients', { name: 'Nudge Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at) SELECT agency_id, id, x.e, 'Apply', x.n, x.s, now() - (x.h || ' hours')::interval
+    FROM clients, (VALUES ('n1', 'Old Ana', 'new', 50), ('n2', 'Old Bo', 'contacted', 60), ('n3', 'Fresh Cy', 'new', 3)) x(e, n, s, h) WHERE id = '${c6}'; SELECT 'null'::json;`);
+  const mails: any[] = []; let clock = new Date(); clock.setUTCHours(10, 0, 0, 0);
+  const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example',
+    mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any, now: () => clock });
+  assert.equal(await leads.nudge(), 0, 'before 14:00 UTC nothing goes');
+  clock = new Date(clock); clock.setUTCHours(15);
+  await leads.nudge();
+  const mine = mails.filter(m => m.subject.startsWith('Nudge Staffing'));
+  assert.ok(mine.length >= 1 && mine.every(m => m.subject === 'Nudge Staffing: 1 lead still waiting for a reply'), JSON.stringify(mails.map(m => m.subject)));
+  assert.match(mine[0].text, /Old Ana \(Apply\), waiting 2 days/);
+  assert.doesNotMatch(mine[0].text, /Old Bo|Fresh Cy/);
+  assert.ok(mine.some(m => m.to === 'owner@ordix.example'));
+  const before = mails.length;
+  await leads.nudge();
+  assert.equal(mails.length, before, 'once a day');
+  clock = new Date(clock.getTime() + 86400_000);
+  await leads.nudge();
+  assert.ok(mails.slice(before).some(m => m.subject.startsWith('Nudge Staffing')), 'the next day again');
+});

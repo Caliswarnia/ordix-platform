@@ -184,7 +184,45 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
         AND NOT EXISTS (SELECT 1 FROM ad_lead_syncs s WHERE s.client_id = pr.client_id AND s.page_id = pr.external_id AND s.checked_at > now() - interval '14 minutes');`);
     let n = 0;
     for (const c of due.slice(0, 200)) n += (await syncClient(c)).length;
+    await nudge().catch(e => console.error('lead reminders', (e as Error).message));
     return n;
+  }
+
+  /** Once a day from 14:00 UTC: emails the team with Ads edit access the client's leads still new after a day (last 30 days).
+   *  The day is claimed before sending, so two servers never both send. Returns the number of clients reminded. */
+  async function nudge(): Promise<number> {
+    if (!o.mailer?.enabled || now().getUTCHours() < 14) return 0;
+    const due = q<{ client: string; leads: { name: string; formName: string; at: string }[] }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
+        'leads', (SELECT json_agg(json_build_object('name', l.name, 'formName', l.form_name, 'at', l.submitted_at) ORDER BY l.submitted_at) FROM ad_leads l
+                  WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days'))), '[]')
+      FROM clients cl WHERE cl.archived_at IS NULL AND agency_may_act(cl.agency_id)
+        AND EXISTS (SELECT 1 FROM ad_leads l WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days')
+        AND NOT EXISTS (SELECT 1 FROM ad_lead_nudges x WHERE x.client_id = cl.id AND x.sent_on >= (:'t'::timestamptz AT TIME ZONE 'UTC')::date);`, { t: now().toISOString() });
+    let n = 0;
+    for (const d of due.slice(0, 200)) {
+      const claimed = q<boolean>(`WITH c AS (INSERT INTO ad_lead_nudges (client_id, agency_id, sent_on, leads) SELECT id, agency_id, (:'t'::timestamptz AT TIME ZONE 'UTC')::date, :'n'::int FROM clients WHERE id = :'c'::uuid
+          ON CONFLICT (client_id) DO UPDATE SET sent_on = EXCLUDED.sent_on, leads = EXCLUDED.leads WHERE ad_lead_nudges.sent_on < EXCLUDED.sent_on RETURNING 1)
+        SELECT to_json(EXISTS (SELECT 1 FROM c));`, { c: d.client, n: String(d.leads.length), t: now().toISOString() });
+      if (!claimed) continue;
+      await remind(d.client, d.leads); n++;
+    }
+    return n;
+  }
+  async function remind(clientId: string, waiting: { name: string; formName: string; at: string }[]) {
+    const d = q<{ to: string[]; client: string; agency: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
+        'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
+               WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'ads', 'edit')))
+      FROM clients c JOIN agencies a ON a.id = c.agency_id WHERE c.id = :'c'::uuid;`, { c: clientId });
+    if (!d?.to.length) return;
+    const days = (at: string) => Math.floor((now().getTime() - Date.parse(at)) / 86400_000);
+    const subject = `${d.client}: ${waiting.length === 1 ? '1 lead' : `${waiting.length} leads`} still waiting for a reply`;
+    const lines = waiting.slice(0, 20).map(l => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}, waiting ${days(l.at)} day${days(l.at) === 1 ? '' : 's'}`);
+    const more = waiting.length > 20 ? `\nand ${waiting.length - 20} more` : '';
+    const link = `${o.publicUrl.replace(/\/$/, '')}/?client=${clientId}&tab=media`;
+    const text = `These leads from ${d.client}'s lead forms are still marked New after a day:\n\n${lines.join('\n')}${more}\n\nLeads reached within a day are far more likely to turn into hires. Mark each one Contacted once you reach them: ${link}`;
+    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>Still marked New after a day:</p><ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
+      (more ? `<p>${esc(more.trim())}</p>` : '') + `<p>Mark each one Contacted once you reach them.</p><p><a href="${esc(link)}">See and follow up</a></p></div>`;
+    for (const to of d.to) await o.mailer.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead reminder email', (e as Error).message));
   }
 
   /** Emails the team with Ads edit access for the client about new leads (names and forms only). */
@@ -366,6 +404,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers, nudge };
 }
 export type Leads = ReturnType<typeof createLeads>;

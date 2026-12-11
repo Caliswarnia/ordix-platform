@@ -1703,7 +1703,7 @@
     var dups = (d.leads || []).filter(function (l) { return l.duplicateOf; }).length;
     if (dups) html += '<p class="small muted">' + num(dups) + (dups === 1 ? ' lead is a repeat' : ' leads are repeats') + ' (same email or phone as an earlier lead): contact them once, and mark the repeat Not a fit so it doesn’t count twice.</p>';
     if (total && d.speed) html += '<p class="small">' + (d.speed.medianMinutes != null ? 'Median time to first contact, last 30 days: <b>' + dur(d.speed.medianMinutes) + '</b> (' + num(d.speed.reached) + ' reached). ' : 'Mark leads Contacted as you reach them to see how fast the team follows up. ') +
-      (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span>' : '') + '</p>';
+      (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span> <span class="small muted">The team gets a reminder email each morning while leads wait.</span>' : '') + '</p>';
     if (total) html += '<div class="row" role="group" aria-label="Show leads">' + [['', 'All (' + total + ')']].concat(Object.keys(LEAD_STATUS).map(function (k) { return [k, LEAD_STATUS[k][0] + ' (' + (d.counts[k] || 0) + ')']; })).map(function (f) {
       return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') + '</div>';
     var list = d.leads.filter(function (l) { return !leadFilter || (l.status === leadFilter && !l.erased); });
