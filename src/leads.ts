@@ -7,7 +7,7 @@
 //   GET  /api/clients/:id/leads              leads (newest 300), counts, Pages read          ads: view
 //   POST /api/clients/:id/leads/sync         read new leads now                              ads: edit
 //   GET  /api/clients/:id/leads/csv          CSV download (server.ts)                         ads: view
-//   POST /api/leads/:id {status?, note?}     mark or note a lead                             ads: edit
+//   POST /api/leads/:id {status?, note?, assignedTo?}   mark, note or assign a lead ('' unassigns; emails the assignee)   ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
@@ -159,12 +159,19 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     if (!ok) throw new AuthError(403, level === 'view' ? 'Your role doesn’t include ads for this client' : 'Your role can’t change this client’s leads');
   }
 
+  /** Active teammates with Ads edit for the client: who leads can be assigned to. */
+  function adsTeam(clientId: string) {
+    return q<{ email: string; name: string }[]>(`SELECT coalesce(json_agg(x ORDER BY x.name), '[]') FROM (SELECT DISTINCT lower(pe.email) AS email, pe.full_name AS name
+      FROM clients c JOIN memberships m ON m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) JOIN people pe ON pe.id = m.person_id
+      WHERE c.id = :'c'::uuid AND has_access(m.id, 'ads', 'edit')) x;`, { c: clientId });
+  }
+
   function list(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at,
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to,
           'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e
             WHERE e.client_id = l.client_id AND e.erased_at IS NULL AND (e.submitted_at, e.id) < (l.submitted_at, l.id)
               AND ((l.email <> '' AND lower(trim(e.email)) = lower(trim(l.email)))
@@ -180,7 +187,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
               WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND c.status = 'connected') p
         LEFT JOIN ad_lead_syncs s ON s.client_id = :'c'::uuid AND s.page_id = p.external_id),
       'edit', current_can('ads', 'edit'));`, { c: clientId });
-    return d;
+    return { ...d, me: m.email.toLowerCase(), team: d.edit ? adsTeam(clientId) : [] };
   }
 
   /** Reads new leads from each of the client's connected Pages. Returns the new leads. */
@@ -419,6 +426,19 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return l;
   }
 
+  /** Emails the teammate a lead was assigned to, with a one-tap link made for them. */
+  async function tellAssigned(clientId: string, leadId: string, to: string, by: Member) {
+    if (!o.mailer?.enabled) return;
+    const d = q<{ client: string; agency: string; name: string; form: string; phone: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name, 'name', l.name, 'form', l.form_name, 'phone', l.phone)
+      FROM ad_leads l JOIN clients c ON c.id = l.client_id JOIN agencies a ON a.id = c.agency_id WHERE l.id = :'l'::uuid;`, { l: leadId });
+    if (!d) return;
+    const url = linkFor(leadId, clientId, to), who = d.name || 'A lead', subject = `${d.client}: ${who} was assigned to you`;
+    const text = `${by.fullName || by.email} assigned you a lead from ${d.client}'s lead forms:\n\n${who}${d.form ? ` (${d.form})` : ''}${d.phone ? `\n${d.phone}` : ''}\n\nCall and update it: ${url}\n(The link works for 7 days, only for you.)`;
+    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>${esc(by.fullName || by.email)} assigned you a lead from ${esc(d.client)}’s lead forms.</p>` +
+      `<p><b>${esc(who)}</b>${d.form ? ` (${esc(d.form)})` : ''}${d.phone ? `<br>${esc(d.phone)}` : ''}</p><p><a href="${esc(url)}">Call and update it</a></p><p style="color:#666">The link works for 7 days, only for you.</p></div>`;
+    await o.mailer.send({ to, subject, text, html, fromName: d.agency });
+  }
+
   async function update(m: Member, id: string, b: Record<string, unknown>) {
     const l = lead(m, id);
     if (l.erased) throw new AuthError(409, 'This lead was erased');
@@ -426,9 +446,15 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     if (status !== null && !STATUSES.includes(status)) throw new AuthError(400, 'Choose new, contacted, qualified or not a fit');
     const note = b.note === undefined ? null : String(b.note).trim();
     if (note !== null && note.length > 2000) throw new AuthError(400, 'Keep the note to 2,000 characters');
+    const assign = b.assignedTo === undefined ? null : String(b.assignedTo).trim().toLowerCase();
+    if (assign && !adsTeam(l.clientId).some(t => t.email === assign)) throw new AuthError(400, 'Assign it to someone who can work this client’s leads');
+    const before = assign === null ? null : as<string | null>(m, `SELECT to_json(assigned_to) FROM ad_leads WHERE id = :'l'::uuid;`, { l: id });
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
-      UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END, updated_by = :'actor', updated_at = now()
-      WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '' });
+      UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END,
+        assigned_to = CASE WHEN :'ha' = '1' THEN nullif(:'a', '') ELSE assigned_to END, assigned_at = CASE WHEN :'ha' = '1' THEN now() ELSE assigned_at END,
+        updated_by = :'actor', updated_at = now()
+      WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '', ha: assign === null || assign === before ? '0' : '1', a: assign ?? '' });
+    if (assign && assign !== before && assign !== m.email.toLowerCase()) await tellAssigned(l.clientId, id, assign, m).catch(e => console.error('lead assigned email', (e as Error).message));
     const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
     return { ok: true, quality };
   }

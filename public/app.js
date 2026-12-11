@@ -1774,7 +1774,7 @@
       });
     });
   }
-  var leadSearch = '';
+  var leadSearch = '', leadMine = false;
   function renderLeads(clientId) {
     var box = $('mlead'), d = leadData; if (!box || !d) return;
     var total = Object.keys(d.counts).reduce(function (s, k) { return s + d.counts[k]; }, 0);
@@ -1789,8 +1789,11 @@
     if (dups) html += '<p class="small muted">' + num(dups) + (dups === 1 ? ' lead is a repeat' : ' leads are repeats') + ' (same email or phone as an earlier lead): contact them once, and mark the repeat Not a fit so it doesn’t count twice.</p>';
     if (total && d.speed) html += '<p class="small">' + (d.speed.medianMinutes != null ? 'Median time to first contact, last 30 days: <b>' + dur(d.speed.medianMinutes) + '</b> (' + num(d.speed.reached) + ' reached). ' : 'Mark leads Contacted as you reach them to see how fast the team follows up. ') +
       (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span> <span class="small muted">The team gets a reminder email each morning while leads wait.</span>' : '') + '</p>';
+    var mineN = (d.leads || []).filter(function (l) { return !l.erased && l.assignedTo && l.assignedTo === d.me; }).length;
+    var who = function (e) { var t = (d.team || []).filter(function (x) { return x.email === e; })[0]; return t ? t.name : e; };
     if (total) html += '<div class="row" role="group" aria-label="Show leads">' + [['', 'All (' + total + ')']].concat(Object.keys(LEAD_STATUS).map(function (k) { return [k, LEAD_STATUS[k][0] + ' (' + (d.counts[k] || 0) + ')']; })).map(function (f) {
-      return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') + '</div>';
+      return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') +
+      (mineN || leadMine ? '<button class="btn btn-s' + (leadMine ? ' btn-p' : '') + '" id="ml-mine" aria-pressed="' + leadMine + '">Assigned to me (' + mineN + ')</button>' : '') + '</div>';
     if (total) html += '<div class="field field-narrow"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>';
     var qtext = leadSearch.trim().toLowerCase(), qdigits = qtext.replace(/[^0-9]/g, '');
     var matches = function (l) {
@@ -1799,7 +1802,7 @@
       var hay = [l.name, l.email, l.note, l.formName, l.campaign, l.ad].concat((l.answers || []).map(function (a) { return a.value; })).join(' ').toLowerCase();
       return hay.indexOf(qtext) >= 0 || (qdigits.length >= 4 && (l.phone || '').replace(/[^0-9]/g, '').indexOf(qdigits) >= 0);
     };
-    var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && matches(l); });
+    var list = d.leads.filter(function (l) { return (!leadFilter || (l.status === leadFilter && !l.erased)) && (!leadMine || (l.assignedTo === d.me && !l.erased)) && matches(l); });
     if (list.length) html += '<div class="tw"><table><thead><tr><th>Lead</th><th>Form</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody>' + list.map(function (l) {
       if (l.erased) return '<tr><td class="muted">Erased</td><td class="small">' + esc(l.formName) + '</td><td class="small">' + esc(when(l.submittedAt)) + '</td><td></td><td></td></tr>';
       var st = LEAD_STATUS[l.status] || ['', ''];
@@ -1810,7 +1813,11 @@
         (l.qualitySent && l.qualitySent.length ? '<div class="small muted">Sent to Meta: ' + esc(l.qualitySent.join(', ')) + '</div>' : '') + (l.qualityError ? '<div class="small err">Meta: ' + esc(l.qualityError) + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + (l.duplicateOf ? ' <span class="pill" title="Same email or phone as ' + esc(l.duplicateOf.name || 'an earlier lead') + ', ' + esc(when(l.duplicateOf.submittedAt)) + '">Repeat of ' + esc((l.duplicateOf.name || 'earlier lead').split(' ')[0]) + '’s earlier form</span>' : '') + (l.status === 'new' && Date.parse(l.submittedAt) < Date.now() - 864e5 ? ' <span class="pill p-warn">Waiting</span>' : '') + (l.contactedAt ? '<div class="muted">Reached after ' + dur((Date.parse(l.contactedAt) - Date.parse(l.submittedAt)) / 60000) + '</div>' : '') + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
-          return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') + '</td>' +
+          return '<option value="' + k + '"' + (k === l.status ? ' selected' : '') + '>' + LEAD_STATUS[k][0] + '</option>'; }).join('') + '</select>' : '<span class="pill ' + st[1] + '">' + st[0] + '</span>') +
+        (d.edit && d.team && d.team.length ? '<div><select class="inline small" data-mla="' + l.id + '" aria-label="Assign ' + esc(l.name || 'this lead') + '"><option value="">Unassigned</option>' +
+          d.team.map(function (t) { return '<option value="' + esc(t.email) + '"' + (t.email === l.assignedTo ? ' selected' : '') + '>' + esc(t.name) + (t.email === d.me ? ' (me)' : '') + '</option>'; }).join('') +
+          (l.assignedTo && !d.team.some(function (t) { return t.email === l.assignedTo; }) ? '<option value="' + esc(l.assignedTo) + '" selected>' + esc(l.assignedTo) + '</option>' : '') + '</select></div>'
+          : l.assignedTo ? '<div class="small muted">Assigned to ' + esc(who(l.assignedTo)) + '</div>' : '') + '</td>' +
         '<td>' + (d.edit ? '<div class="row"><button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div>' : '') + '</td></tr>';
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
@@ -1827,6 +1834,15 @@
       });
     });
     box.querySelectorAll('[data-mlf]').forEach(function (b) { b.addEventListener('click', function () { leadFilter = b.dataset.mlf; renderLeads(clientId); }); });
+    if ($('ml-mine')) $('ml-mine').addEventListener('click', function () { leadMine = !leadMine; renderLeads(clientId); });
+    box.querySelectorAll('[data-mla]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        api('POST', '/api/leads/' + sel.dataset.mla, { assignedTo: sel.value }).then(function (x) {
+          if (x.status !== 200) { toast(x.data.error); return loadLeads(clientId); }
+          toast(sel.value ? 'Assigned to ' + who(sel.value) + (sel.value === d.me ? '' : '; they’ve been emailed') : 'Unassigned'); loadLeads(clientId);
+        });
+      });
+    });
     if ($('ml-q')) $('ml-q').addEventListener('input', function () {
       leadSearch = this.value; var pos = this.selectionStart; renderLeads(clientId);
       var q = $('ml-q'); if (q) { q.focus(); try { q.setSelectionRange(pos, pos); } catch (e) {} }

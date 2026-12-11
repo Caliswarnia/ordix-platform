@@ -902,3 +902,28 @@ test('approval reminders: one follow-up per waiting round when the post goes out
   assert.equal(await social.notify(), 1, 'sent back for approval: a new round');
   assert.match(mail.at(-1)!.text, /was due 3 hours ago; it goes out once approved/);
 });
+
+test('lead assignment: to a teammate with Ads edit, who gets an email with their own link; cleared with an empty value', async () => {
+  const lid = query<string>(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, phone, submitted_at) SELECT agency_id, id, 'as-1', 'Apply', 'Jo Rivera', '602-555-0199', now()
+    FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  const list = (await owner('GET', `/api/clients/${echelon}/leads`)).data;
+  assert.ok(list.team.some((t: any) => t.email === 'max@ordix.example'));
+  assert.equal(list.me, 'owner@ordix.example');
+  assert.equal((await owner('POST', `/api/leads/${lid}`, { assignedTo: 'kim@copperline.example' })).status, 400, 'not on this client');
+  mailOn = true; const n = sent.length;
+  try {
+    assert.equal((await owner('POST', `/api/leads/${lid}`, { assignedTo: 'MAX@ordix.example' })).status, 200);
+    const mine = sent.slice(n).filter(x => x.to === 'max@ordix.example');
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].subject, 'Echelon Staffing Solutions: Jo Rivera was assigned to you');
+    assert.match(mine[0].text, /https:\/\/app\.ordixit\.com\/lead-link\/[A-Za-z0-9_-]{43}/);
+    await owner('POST', `/api/leads/${lid}`, { assignedTo: 'max@ordix.example', note: 'Prefers mornings' });
+    assert.equal(sent.slice(n).length, 1, 'no second email when unchanged');
+  } finally { mailOn = false; }
+  let row = (await buyer('GET', `/api/clients/${echelon}/leads`)).data.leads.find((x: any) => x.id === lid);
+  assert.equal(row.assignedTo, 'max@ordix.example');
+  await buyer('POST', `/api/leads/${lid}`, { assignedTo: '' });
+  row = (await buyer('GET', `/api/clients/${echelon}/leads`)).data.leads.find((x: any) => x.id === lid);
+  assert.equal(row.assignedTo, null);
+  assert.equal((await other('POST', `/api/leads/${lid}`, { assignedTo: '' })).status, 404);
+});
