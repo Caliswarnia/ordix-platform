@@ -884,7 +884,19 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
           FROM social_comments c JOIN social_posts p ON p.id = c.post_id WHERE c.client_id = :'c'::uuid ORDER BY c.commented_at DESC NULLS LAST LIMIT 200) x));`, { c: clientId });
     if (!d.ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
     const filter = as<{ enabled: boolean; words: string[] } | null>(m, `SELECT json_build_object('enabled', enabled, 'words', words) FROM social_comment_filters WHERE client_id = :'c'::uuid;`, { c: clientId });
-    return { edit: d.edit, reply: d.reply, open: d.items.filter(i => i.open).length, items: d.items, filter: filter ?? { enabled: false, words: [] } };
+    return { edit: d.edit, reply: d.reply, open: d.items.filter(i => i.open).length, items: d.items, filter: filter ?? { enabled: false, words: [] }, stats: commentStats(m, clientId) };
+  }
+  /** Last 30 days of comments (hidden ones left out): how many came in, how many were answered (a reply, or marked
+   *  handled), the median time from the comment to the first reply, and replies per teammate. */
+  function commentStats(m: Member, clientId: string) {
+    return as<{ comments: number; answered: number; replied: number; medianMinutes: number | null; byPerson: { by: string; replies: number }[] }>(m, `
+      WITH c AS (SELECT c.id, c.done_at, coalesce(c.commented_at, c.seen_at) AS at, (SELECT min(r.sent_at) FROM social_replies r WHERE r.comment_id = c.id) AS first_reply
+                 FROM social_comments c WHERE c.client_id = :'c'::uuid AND c.hidden_at IS NULL AND coalesce(c.commented_at, c.seen_at) > now() - interval '30 days')
+      SELECT json_build_object('comments', (SELECT count(*) FROM c), 'answered', (SELECT count(*) FROM c WHERE first_reply IS NOT NULL OR done_at IS NOT NULL),
+        'replied', (SELECT count(*) FROM c WHERE first_reply IS NOT NULL),
+        'medianMinutes', (SELECT round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(first_reply - at, interval '0'))) / 60) FROM c WHERE first_reply IS NOT NULL),
+        'byPerson', (SELECT coalesce(json_agg(json_build_object('by', x.by, 'replies', x.n) ORDER BY x.n DESC, x.by), '[]') FROM (
+          SELECT r.sent_by AS by, count(*) AS n FROM social_replies r JOIN c ON c.id = r.comment_id GROUP BY r.sent_by) x));`, { c: clientId });
   }
   function commentFor(m: Member, id: string) {
     const c = as<{ id: string; clientId: string; network: 'facebook' | 'instagram' | 'linkedin'; ext: string; postId: string; pageId: string; postExt: string } | null>(m, `

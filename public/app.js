@@ -3415,7 +3415,11 @@
         (d.edit ? '<button class="btn btn-s btn-p" id="bw-save">Save</button>' : '') + '</details>';
       if (!d.items.length && !sv.items.length && !sv.edit) { box.innerHTML = ''; return; }
       if (!d.items.length) { box.innerHTML = ''; return; }
-      box.innerHTML = '<div class="card"><div class="card-h"><h3>Comments' + (d.open ? ' <span class="pill p-warn">' + d.open + ' to answer</span>' : '') + '</h3><button class="btn btn-s" id="sc-all">' + (scAll ? 'Show open only' : 'Show all') + '</button></div><div class="card-b">' +
+      var st = d.stats, rt = function (m) { return m < 60 ? Math.max(1, Math.round(m)) + ' min' : m < 1440 ? Math.round(m / 60 * 10) / 10 + ' h' : Math.round(m / 1440 * 10) / 10 + ' days'; };
+      var statsHtml = st && st.comments ? '<p class="small">Last 30 days: <b>' + num(st.comments) + '</b> comment' + (st.comments === 1 ? '' : 's') + ', <b>' + Math.round(st.answered / st.comments * 100) + '%</b> answered' +
+        (st.medianMinutes != null ? ', median time to first reply <b>' + rt(st.medianMinutes) + '</b>' : '') + '.' +
+        (st.byPerson.length ? ' <span class="muted">Replies: ' + st.byPerson.map(function (x) { return esc(x.by.split('@')[0]) + ' ' + num(x.replies); }).join(', ') + '.</span>' : '') + '</p>' : '';
+      box.innerHTML = '<div class="card"><div class="card-h"><h3>Comments' + (d.open ? ' <span class="pill p-warn">' + d.open + ' to answer</span>' : '') + '</h3><button class="btn btn-s" id="sc-all">' + (scAll ? 'Show open only' : 'Show all') + '</button></div><div class="card-b">' + statsHtml +
         (list.length ? list.map(function (c) {
           return '<div class="sc-item"><div class="small muted">' + esc(netName(c.network)) + ' \u00b7 ' + esc(c.author || 'Someone') + (c.at ? ' \u00b7 ' + esc(when(c.at)) : '') + ' \u00b7 on ' +
             (c.postUrl ? '<a href="' + esc(c.postUrl) + '" target="_blank" rel="noopener">' + esc(c.post || 'a post') + '</a>' : esc(c.post || 'a post')) + '</div><div>' + esc(c.body) + '</div>' +

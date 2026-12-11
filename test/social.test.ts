@@ -1035,6 +1035,20 @@ test('lead sources: Facebook, Instagram and website sources over 90 days, with r
     [['meta', 'facebook', 2, 1, 1, 0], ['web', 'google', 2, 2, 1, 0], ['meta', 'instagram', 1, 1, 1, 1], ['web', '', 1, 0, 0, 0]]);
 });
 
+test('comment response stats: last 30 days, answered share, median time to first reply, replies per person; hidden left out', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Reply Stats Staffing' })).data.id;
+  query(cfg, `WITH p AS (INSERT INTO social_posts (agency_id, client_id, networks, message, status, published_at, created_by) SELECT agency_id, id, '{facebook}', 'Hiring', 'published', now() - interval '50 days', 'owner@ordix.example' FROM clients WHERE id = '${c}' RETURNING id, agency_id, client_id),
+    k AS (INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at, done_at, done_by, hidden_at)
+      SELECT p.id, 'facebook', p.agency_id, p.client_id, x.e, 'Pat', 'Hi', now() - (x.h || ' hours')::interval, CASE WHEN x.done THEN now() END, CASE WHEN x.done THEN 'max@ordix.example' END, CASE WHEN x.hid THEN now() END
+      FROM p, (VALUES ('rs1', 3, false, false), ('rs2', 2, false, false), ('rs3', 5, true, false), ('rs4', 1, false, false), ('rs5', 4, false, true), ('rs6', 960, false, false)) x(e, h, done, hid) RETURNING id, ext_id, commented_at, agency_id, client_id)
+    INSERT INTO social_replies (comment_id, agency_id, client_id, body, sent_by, sent_at)
+      SELECT k.id, k.agency_id, k.client_id, 'Thanks', x.by, k.commented_at + (x.m || ' minutes')::interval FROM k JOIN (VALUES ('rs1', 'owner@ordix.example', 60), ('rs1', 'max@ordix.example', 90), ('rs2', 'max@ordix.example', 20), ('rs5', 'max@ordix.example', 5), ('rs6', 'max@ordix.example', 5)) x(e, by, m) ON x.e = k.ext_id;
+    SELECT 'null'::json;`);
+  const r = await owner('GET', `/api/clients/${c}/social-comments`);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.stats, { comments: 4, answered: 3, replied: 2, medianMinutes: 40, byPerson: [{ by: 'max@ordix.example', replies: 2 }, { by: 'owner@ordix.example', replies: 1 }] });
+});
+
 test('hiding comments: from the inbox (Facebook is_hidden, Instagram hide), and automatically for blocked words', async () => {
   const d = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
   const fb = d.items.find((c: any) => c.network === 'facebook'), ig = d.items.find((c: any) => c.network === 'instagram');
