@@ -20,6 +20,7 @@
 // Automatic reply (081): when on, each new lead with an email address that arrived in the last 2 days gets the
 // client's message once, from the client's name with replies to the client's address. {first_name}, {name}, {form}
 // and {client} are filled in. Never sent to leads read in from further back (the first check reads 90 days).
+import { createHash, randomBytes } from 'node:crypto';
 import { query, asMember, type DbConfig } from './db.ts';
 import { AuthError, type SignedIn, type Workspace } from './auth.ts';
 import { MetaError, type Meta, type MetaLead } from './meta.ts';
@@ -223,8 +224,8 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
    *  The day is claimed before sending, so two servers never both send. Returns the number of clients reminded. */
   async function nudge(): Promise<number> {
     if (!o.mailer?.enabled || now().getUTCHours() < 14) return 0;
-    const due = q<{ client: string; leads: { name: string; formName: string; at: string }[] }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
-        'leads', (SELECT json_agg(json_build_object('name', l.name, 'formName', l.form_name, 'at', l.submitted_at) ORDER BY l.submitted_at) FROM ad_leads l
+    const due = q<{ client: string; leads: { id: string; name: string; formName: string; at: string }[] }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
+        'leads', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'formName', l.form_name, 'at', l.submitted_at) ORDER BY l.submitted_at) FROM ad_leads l
                   WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days'))), '[]')
       FROM clients cl WHERE cl.archived_at IS NULL AND agency_may_act(cl.agency_id)
         AND EXISTS (SELECT 1 FROM ad_leads l WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days')
@@ -239,7 +240,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     }
     return n;
   }
-  async function remind(clientId: string, waiting: { name: string; formName: string; at: string }[]) {
+  async function remind(clientId: string, waiting: { id: string; name: string; formName: string; at: string }[]) {
     const d = q<{ to: string[]; client: string; agency: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
         'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
                WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'ads', 'edit')))
@@ -247,17 +248,72 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     if (!d?.to.length) return;
     const days = (at: string) => Math.floor((now().getTime() - Date.parse(at)) / 86400_000);
     const subject = `${d.client}: ${waiting.length === 1 ? '1 lead' : `${waiting.length} leads`} still waiting for a reply`;
-    const lines = waiting.slice(0, 20).map(l => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}, waiting ${days(l.at)} day${days(l.at) === 1 ? '' : 's'}`);
+    const line = (l: { name: string; formName: string; at: string }) => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}, waiting ${days(l.at)} day${days(l.at) === 1 ? '' : 's'}`;
     const more = waiting.length > 20 ? `\nand ${waiting.length - 20} more` : '';
-    const link = `${o.publicUrl.replace(/\/$/, '')}/?client=${clientId}&tab=media`;
-    const text = `These leads from ${d.client}'s lead forms are still marked New after a day:\n\n${lines.join('\n')}${more}\n\nLeads reached within a day are far more likely to turn into hires. Mark each one Contacted once you reach them: ${link}`;
-    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>Still marked New after a day:</p><ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
-      (more ? `<p>${esc(more.trim())}</p>` : '') + `<p>Mark each one Contacted once you reach them.</p><p><a href="${esc(link)}">See and follow up</a></p></div>`;
-    for (const to of d.to) await o.mailer.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead reminder email', (e as Error).message));
+    const link = `${base()}/?client=${clientId}&tab=media`;
+    for (const to of d.to) {
+      const items = waiting.slice(0, 20).map(l => ({ text: line(l), url: linkFor(l.id, clientId, to) }));
+      const text = `These leads from ${d.client}'s lead forms are still marked New after a day:\n\n${items.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${more}\n\nLeads reached within a day are far more likely to turn into hires. Mark each one Contacted once you reach them: ${link}`;
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>Still marked New after a day:</p><ul>${items.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Mark contacted</a></li>`).join('')}</ul>` +
+        (more ? `<p>${esc(more.trim())}</p>` : '') + `<p>Each “Mark contacted” link works for 7 days, only for you.</p><p><a href="${esc(link)}">See all leads</a></p></div>`;
+      await o.mailer!.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead reminder email', (e as Error).message));
+    }
+  }
+
+  const base = () => o.publicUrl.replace(/\/$/, '');
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  /** A one-tap update link for one lead, made for one recipient (only its hash is stored). */
+  function linkFor(leadId: string, clientId: string, to: string) {
+    const token = randomBytes(32).toString('base64url');
+    q(`INSERT INTO ad_lead_links (token_sha256, lead_id, agency_id, client_id, sent_to) SELECT :'h', :'l'::uuid, agency_id, id, :'to' FROM clients WHERE id = :'c'::uuid; SELECT 'null'::json;`,
+      { h: sha(token), l: leadId, c: clientId, to });
+    return `${base()}/lead-link/${token}`;
+  }
+  /** The lead behind a link, if the link still works and its recipient still has Ads edit access to the client. */
+  function fromLink(token: string) {
+    const bad = (m: string) => new AuthError(404, m);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw bad('This link doesn’t work.');
+    const d = q<Record<string, any> | null>(`SELECT json_build_object('lead', l.id, 'client', c.name, 'agency', a.name, 'to', k.sent_to, 'expired', k.expires_at < now(),
+        'allowed', EXISTS (SELECT 1 FROM memberships m JOIN people pe ON pe.id = m.person_id WHERE m.agency_id = c.agency_id AND m.active AND lower(pe.email) = lower(k.sent_to)
+                           AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'ads', 'edit')) AND agency_may_act(c.agency_id),
+        'erased', l.erased_at IS NOT NULL, 'name', l.name, 'email', l.email, 'phone', l.phone, 'form', l.form_name, 'status', l.status, 'at', l.submitted_at, 'clientId', c.id)
+      FROM ad_lead_links k JOIN ad_leads l ON l.id = k.lead_id JOIN clients c ON c.id = k.client_id JOIN agencies a ON a.id = c.agency_id WHERE k.token_sha256 = :'h';`, { h: sha(token) });
+    if (!d) throw bad('This link doesn’t work.');
+    if (d.expired) throw new AuthError(410, 'This link has expired. Open the leads in the app instead.');
+    if (!d.allowed) throw new AuthError(403, 'This link no longer works for you.');
+    if (d.erased) throw new AuthError(409, 'This lead was erased.');
+    return d;
+  }
+  const PAGE_STATUS: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', not_fit: 'Not a fit' };
+  function linkHtml(title: string, body: string, agency: string) {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>${esc(title)}</title><link rel="stylesheet" href="/lead-link.css"></head><body><main>${body}<p class="foot">Sent by ${esc(agency)}</p></main></body></html>`;
+  }
+  /** The page behind a link (GET), or after a change (POST {status}). Errors become a short page too. */
+  async function linkPage(token: string, status?: string): Promise<{ status: number; html: string }> {
+    let d: Record<string, any>;
+    try { d = fromLink(token); } catch (e) {
+      if (!(e instanceof AuthError)) throw e;
+      return { status: e.status, html: linkHtml('Link', `<h1>Lead link</h1><p>${esc(e.message)}</p>`, '') };
+    }
+    let done = '';
+    if (status !== undefined) {
+      if (!['contacted', 'qualified', 'not_fit'].includes(status)) return { status: 400, html: linkHtml('Lead', '<p>Choose contacted, qualified or not a fit.</p>', d.agency) };
+      q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+        UPDATE ad_leads SET status = :'s', updated_by = :'actor', updated_at = now() WHERE id = :'l'::uuid AND erased_at IS NULL;
+        UPDATE ad_lead_links SET used_at = now() WHERE token_sha256 = :'h'; COMMIT;`, { actor: `${d.to} (email link)`, s: status, l: d.lead, h: sha(token) });
+      if (QUALITY_STEPS.includes(status)) await sendQuality(d.clientId, d.lead, status).catch(e => console.error('lead quality', (e as Error).message));
+      d.status = status; done = `<p class="ok">Marked ${esc(PAGE_STATUS[status])}.</p>`;
+    }
+    const btn = (s: string) => `<button name="status" value="${s}"${d.status === s ? ' class="on"' : ''}>${esc(PAGE_STATUS[s])}</button>`;
+    return { status: 200, html: linkHtml(`${d.name || 'Lead'} · ${d.client}`, `<p class="muted">${esc(d.client)} · ${esc(d.form)}</p><h1>${esc(d.name || 'No name given')}</h1>` +
+      (d.phone ? `<p><a class="big" href="tel:${esc(d.phone)}">${esc(d.phone)}</a></p>` : '') + (d.email ? `<p><a href="mailto:${esc(d.email)}">${esc(d.email)}</a></p>` : '') +
+      `<p class="muted">Came in ${esc(new Date(d.at).toUTCString().slice(0, 22))} UTC · now ${esc(PAGE_STATUS[d.status] ?? d.status)}</p>${done}` +
+      `<form method="post">${btn('contacted')}${btn('qualified')}${btn('not_fit')}</form>`, d.agency) };
   }
 
   /** Emails the team with Ads edit access for the client about new leads (names and forms only). */
-  async function tell(clientId: string, fresh: { name: string; formName: string }[]) {
+  async function tell(clientId: string, fresh: { id: string; name: string; formName: string }[]) {
     if (!o.mailer?.enabled) return;
     const d = q<{ to: string[]; client: string; agency: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
         'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
@@ -265,13 +321,15 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
       FROM clients c JOIN agencies a ON a.id = c.agency_id WHERE c.id = :'c'::uuid;`, { c: clientId });
     if (!d?.to.length) return;
     const subject = `${d.client}: ${fresh.length === 1 ? '1 new lead' : `${fresh.length} new leads`}`;
-    const lines = fresh.slice(0, 20).map(l => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}`);
-    const link = `${o.publicUrl.replace(/\/$/, '')}/?client=${clientId}&tab=media`;
+    const link = `${base()}/?client=${clientId}&tab=media`;
     const more = fresh.length > 20 ? `\nand ${fresh.length - 20} more` : '';
-    const text = `New leads from ${d.client}'s lead forms:\n\n${lines.join('\n')}${more}\n\nSee and follow up: ${link}`;
-    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` +
-      (more ? `<p>${esc(more.trim())}</p>` : '') + `<p><a href="${esc(link)}">See and follow up</a></p></div>`;
-    for (const to of d.to) await o.mailer.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead email', (e as Error).message));
+    for (const to of d.to) {
+      const items = fresh.slice(0, 20).map(l => ({ text: `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}`, url: linkFor(l.id, clientId, to) }));
+      const text = `New leads from ${d.client}'s lead forms:\n\n${items.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${more}\n\nSee and follow up: ${link}`;
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><ul>${items.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Call and update</a></li>`).join('')}</ul>` +
+        (more ? `<p>${esc(more.trim())}</p>` : '') + `<p><a href="${esc(link)}">See and follow up</a></p></div>`;
+      await o.mailer!.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead email', (e as Error).message));
+    }
   }
 
   /** {first_name}, {name}, {form} and {client} filled in. */
@@ -438,6 +496,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers, nudge };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers, nudge, linkPage };
 }
 export type Leads = ReturnType<typeof createLeads>;

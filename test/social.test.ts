@@ -807,3 +807,37 @@ test('daily reminder about waiting leads: from 14:00 UTC, once a day per client,
   await leads.nudge();
   assert.ok(mails.slice(before).some(m => m.subject.startsWith('Nudge Staffing')), 'the next day again');
 });
+
+test('one-tap lead links in emails: per recipient, update the lead without signing in, 7 days, only while the recipient has Ads edit', async () => {
+  const { createLeads } = await import('../src/leads.ts');
+  const c7 = (await owner('POST', '/api/clients', { name: 'Link Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, phone, status, submitted_at) SELECT agency_id, id, 'lk-1', 'Apply', 'Dee <b>Lopez</b>', '602-555-0101', 'new', now() - interval '30 hours'
+    FROM clients WHERE id = '${c7}'; SELECT 'null'::json;`);
+  const mails: any[] = []; const clock = new Date(); clock.setUTCHours(15, 0, 0, 0);
+  const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example/',
+    mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any, now: () => clock });
+  await leads.nudge();
+  const mine = mails.filter(m => m.subject.startsWith('Link Staffing') && m.to === 'owner@ordix.example');
+  assert.equal(mine.length, 1);
+  const url = mine[0].text.match(/https:\/\/app\.example\/lead-link\/([A-Za-z0-9_-]{43})/);
+  assert.ok(url, mine[0].text);
+  assert.match(mine[0].html, /Mark contacted<\/a>/);
+  const token = url[1];
+  const page = await leads.linkPage(token);
+  assert.equal(page.status, 200);
+  assert.match(page.html, /Dee &lt;b&gt;Lopez&lt;\/b&gt;/, 'escaped');
+  assert.match(page.html, /href="tel:602-555-0101"/);
+  assert.equal((await leads.linkPage(token, 'erase')).status, 400);
+  const done = await leads.linkPage(token, 'contacted');
+  assert.match(done.html, /Marked Contacted/);
+  const row = query(cfg, `SELECT json_build_object('s', status, 'by', updated_by, 'c', contacted_at IS NOT NULL) FROM ad_leads WHERE ext_id = 'lk-1';`);
+  assert.deepEqual(row, { s: 'contacted', by: 'owner@ordix.example (email link)', c: true });
+  assert.equal((await leads.linkPage('x'.repeat(43))).status, 404);
+  query(cfg, `UPDATE ad_lead_links SET expires_at = now() - interval '1 minute' WHERE lead_id = (SELECT id FROM ad_leads WHERE ext_id = 'lk-1'); SELECT 'null'::json;`);
+  assert.equal((await leads.linkPage(token)).status, 410);
+  query(cfg, `UPDATE ad_lead_links SET expires_at = now() + interval '1 day', sent_to = 'nobody@elsewhere.example' WHERE lead_id = (SELECT id FROM ad_leads WHERE ext_id = 'lk-1'); SELECT 'null'::json;`);
+  assert.equal((await leads.linkPage(token)).status, 403, 'someone without access to the client');
+  const r = await fetch(`${base}/lead-link/${'y'.repeat(43)}`);
+  assert.equal(r.status, 404);
+  assert.match(r.headers.get('content-security-policy') ?? '', /form-action 'self'/);
+});

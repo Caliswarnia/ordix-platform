@@ -86,6 +86,7 @@ const STATIC: Record<string, [string, string]> = {
   '/oauth/pinterest/callback': ['oauth.html', 'text/html; charset=utf-8'],
   '/oauth.js': ['oauth.js', 'text/javascript; charset=utf-8'],
   '/review.js': ['review.js', 'text/javascript; charset=utf-8'],
+  '/lead-link.css': ['lead-link.css', 'text/css; charset=utf-8'],
 };
 /** app.html carries the product name (BRAND_NAME) in a meta tag that app.js reads; other files pass through. */
 function brandPage(file: string, body: Buffer): Buffer {
@@ -334,6 +335,18 @@ export function createAppServer(o: AppOptions): Server {
         const html = bio.page(bp[1]);
         if (html === null) { res.writeHead(404, { ...BIO_HEADERS, 'cache-control': 'no-store' }); res.end('<!DOCTYPE html><title>Not found</title><p style="font-family:system-ui;text-align:center;margin-top:20vh">This page isn’t available.</p>'); return; }
         res.writeHead(200, BIO_HEADERS); res.end(html); return;
+      }
+      // One-tap lead updates from email (no session; the token is the access, checked against the recipient's access).
+      const ll = path.match(/^\/lead-link\/([A-Za-z0-9_-]{43})$/);
+      if (ll && (req.method === 'GET' || req.method === 'POST')) {
+        let status: string | undefined;
+        if (req.method === 'POST') {
+          let raw = ''; for await (const c of req) { raw += c; if (raw.length > 2000) throw new AuthError(413, 'Request too large'); }
+          status = new URLSearchParams(raw).get('status') ?? '';
+        }
+        const r = await leads.linkPage(ll[1], status);
+        res.writeHead(r.status, { ...SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        res.end(r.html); return;
       }
       // Client approval links (no session; the token is the access): the page, its data and the answers.
       const rv = path.match(/^\/review\/([A-Za-z0-9_-]{43})$/);

@@ -1,0 +1,12 @@
+/* The one-tap lead page (/lead-link/<token>): a phone-sized page, no script. */
+body { margin: 0; font: 16px/1.5 system-ui, -apple-system, sans-serif; background: #f5f6f8; color: #18202b; }
+main { max-width: 440px; margin: 0 auto; padding: 28px 20px; }
+h1 { font-size: 24px; margin: 4px 0 12px; }
+.muted, .foot { color: #5f6b7a; font-size: 14px; }
+.foot { margin-top: 32px; }
+a { color: #0a6a5c; }
+a.big { font-size: 22px; font-weight: 600; text-decoration: none; }
+form { display: grid; gap: 10px; margin-top: 20px; }
+button { font: inherit; font-weight: 600; padding: 14px; border-radius: 10px; border: 1px solid #c9d1db; background: #fff; color: #18202b; cursor: pointer; }
+button.on { background: #0a6a5c; border-color: #0a6a5c; color: #fff; }
+.ok { background: #e3f4ee; color: #0a5a4c; padding: 10px 12px; border-radius: 8px; font-weight: 600; }
