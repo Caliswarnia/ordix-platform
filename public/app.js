@@ -1955,12 +1955,12 @@
         if (!ids.length || !Object.keys(body).length) return;
         if (ids.length > 5 && !confirm('Update ' + ids.length + ' leads?')) return;
         this.disabled = true; this.textContent = 'Working…';
-        var ok = 0, failed = [], i = 0;
-        var next = function () {
-          if (i >= ids.length) { toast((ok ? ok + (ok === 1 ? ' lead updated' : ' leads updated') : 'Nothing changed') + (failed.length ? '; ' + failed.length + ' didn’t work: ' + failed[0] : '')); return loadLeads(clientId); }
-          api('POST', '/api/leads/' + ids[i++], body).then(function (x) { if (x.status === 200) ok++; else failed.push((x.data && x.data.error) || 'error'); next(); });
-        };
-        next();
+        body.ids = ids;
+        api('POST', '/api/clients/' + clientId + '/leads/bulk', body).then(function (x) {
+          if (x.status !== 200) { toast(x.data.error || 'That didn’t work'); return loadLeads(clientId); }
+          toast((x.data.done ? x.data.done + (x.data.done === 1 ? ' lead updated' : ' leads updated') : 'Nothing changed') + (x.data.failed ? '; ' + x.data.failed + ' didn’t work: ' + x.data.error : ''));
+          loadLeads(clientId);
+        });
       });
     }
     box.querySelectorAll('[data-mlu]').forEach(function (inp) {

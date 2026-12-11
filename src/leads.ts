@@ -8,6 +8,7 @@
 //   POST /api/clients/:id/leads/sync         read new leads now                              ads: edit
 //   GET  /api/clients/:id/leads/csv          CSV download (server.ts)                         ads: view
 //   POST /api/leads/:id {status?, note?, assignedTo?, followUpOn?}   mark, note, assign a lead ('' unassigns; emails the assignee) or set a follow-up date (YYYY-MM-DD, '' clears; 096)   ads: edit
+//   POST /api/clients/:id/leads/bulk {ids, status?, assignedTo?}   the same change on up to 200 leads; one email per assignee   ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
@@ -549,9 +550,25 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return l;
   }
 
-  /** Emails the teammate a lead was assigned to, with a one-tap link made for them. */
-  async function tellAssigned(clientId: string, leadId: string, to: string, byName: string) {
+  /** Emails the teammate a lead was assigned to, with a one-tap link made for them; several leads go in one email. */
+  async function tellAssigned(clientId: string, leadId: string | string[], to: string, byName: string) {
     if (!o.mailer?.enabled) return;
+    if (Array.isArray(leadId)) {
+      if (leadId.length === 1) return tellAssigned(clientId, leadId[0], to, byName);
+      if (!leadId.length) return;
+      const g = q<{ client: string; agency: string; leads: { id: string; name: string; form: string; phone: string }[] } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
+          'leads', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'form', l.form_name, 'phone', l.phone) ORDER BY l.submitted_at) FROM ad_leads l WHERE l.id = ANY(:'ids'::uuid[]) AND l.client_id = c.id))
+        FROM clients c JOIN agencies a ON a.id = c.agency_id WHERE c.id = :'c'::uuid;`, { c: clientId, ids: `{${leadId.join(',')}}` });
+      if (!g?.leads?.length) return;
+      const items = g.leads.slice(0, 20).map(l => ({ text: `${l.name || 'No name given'}${l.form ? ` (${l.form})` : ''}${l.phone ? `, ${l.phone}` : ''}`, url: linkFor(l.id, clientId, to) }));
+      const more = g.leads.length > 20 ? `and ${g.leads.length - 20} more` : '', all = `${base()}/?client=${clientId}&tab=media`;
+      const subject = `${g.client}: ${g.leads.length} leads were assigned to you`;
+      const text = `${byName} assigned you ${g.leads.length} leads from ${g.client}'s lead forms:\n\n${items.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${more ? `\n${more}` : ''}\n\nAll leads: ${all}\n(Each link works for 7 days, only for you.)`;
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>${esc(byName)} assigned you these leads from ${esc(g.client)}’s lead forms:</p><ul>` +
+        items.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Update</a></li>`).join('') + `</ul>${more ? `<p>${esc(more)}</p>` : ''}<p><a href="${esc(all)}">See all leads</a></p><p style="color:#666">Each link works for 7 days, only for you.</p></div>`;
+      await o.mailer.send({ to, subject, text, html, fromName: g.agency });
+      return;
+    }
     const d = q<{ client: string; agency: string; name: string; form: string; phone: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name, 'name', l.name, 'form', l.form_name, 'phone', l.phone)
       FROM ad_leads l JOIN clients c ON c.id = l.client_id JOIN agencies a ON a.id = c.agency_id WHERE l.id = :'l'::uuid;`, { l: leadId });
     if (!d) return;
@@ -562,7 +579,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     await o.mailer.send({ to, subject, text, html, fromName: d.agency });
   }
 
-  async function update(m: Member, id: string, b: Record<string, unknown>) {
+  async function update(m: Member, id: string, b: Record<string, unknown>, quiet = false) {
     const l = lead(m, id);
     if (l.erased) throw new AuthError(409, 'This lead was erased');
     const status = b.status === undefined ? null : String(b.status);
@@ -590,9 +607,33 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
         updated_by = :'actor', updated_at = now()
       WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '', ha: assign === null || assign === before ? '0' : '1', a: assign ?? '',
         hf: follow === null ? '0' : '1', f: follow ?? '' });
-    if (assign && assign !== before && assign !== m.email.toLowerCase()) await tellAssigned(l.clientId, id, assign, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
+    const told = !!assign && assign !== before && assign !== m.email.toLowerCase();
+    if (told && !quiet) await tellAssigned(l.clientId, id, assign, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
     const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
-    return { ok: true, quality };
+    return quiet ? { ok: true, quality, told } : { ok: true, quality };
+  }
+
+  /** The same status and/or assignee on several of a client's leads (up to 200); newly assigned ones go to the
+   *  assignee in one email. Leads that fail (erased, not this client's) are counted, not fatal. */
+  async function bulk(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))] : [];
+    if (!ids.length) throw new AuthError(400, 'Choose some leads first');
+    if (ids.length > 200 || ids.some(x => !/^[0-9a-f-]{36}$/i.test(x))) throw new AuthError(400, 'Choose up to 200 leads');
+    const body: Record<string, unknown> = {};
+    if (b.status !== undefined && b.status !== '') body.status = b.status;
+    if (b.assignedTo !== undefined) body.assignedTo = b.assignedTo;
+    if (!Object.keys(body).length) throw new AuthError(400, 'Choose a status or someone to assign them to');
+    let done = 0; const failed: string[] = [], told: string[] = [];
+    for (const id of ids) {
+      try {
+        if (lead(m, id).clientId !== clientId) throw new AuthError(404, 'Lead not found');
+        const r = await update(m, id, body, true) as { told?: boolean }; done++; if (r.told) told.push(id);
+      } catch (e) { if (!(e instanceof AuthError)) throw e; failed.push(e.message); }
+    }
+    const to = typeof body.assignedTo === 'string' ? body.assignedTo.trim().toLowerCase() : '';
+    if (told.length && to) await tellAssigned(clientId, told, to, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
+    return { done, failed: failed.length, error: failed[0] ?? null };
   }
 
   /** Sends a lead's step to the client's Meta dataset, if that's on and the step wasn't sent before. */
@@ -713,6 +754,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, bulk, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;

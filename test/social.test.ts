@@ -839,6 +839,29 @@ test('lead follow-ups: a date on a lead, listed in the daily reminder when due o
   assert.equal((await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'Today Tia').followUpOn, null, 'cleared');
 });
 
+test('bulk lead updates: one status and assignee for several leads, one email to the assignee, other clients\' leads refused', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Bulk Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, x.e, 'Apply', x.n, now() FROM clients, (VALUES ('bk1', 'Ana'), ('bk2', 'Bo'), ('bk3', 'Cy')) x(e, n) WHERE id = '${c}'; SELECT 'null'::json;`);
+  const leads = (await owner('GET', `/api/clients/${c}/leads`)).data.leads, ids = leads.filter((l: any) => l.name !== 'Cy').map((l: any) => l.id);
+  const c2 = (await owner('POST', '/api/clients', { name: 'Bulk Other Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'bk9', 'Apply', 'Dee', now() FROM clients WHERE id = '${c2}'; SELECT 'null'::json;`);
+  const elsewhere = (await owner('GET', `/api/clients/${c2}/leads`)).data.leads[0].id;
+  assert.equal((await other('POST', `/api/clients/${c}/leads/bulk`, { ids, status: 'contacted' })).status, 403);
+  assert.equal((await owner('POST', `/api/clients/${c}/leads/bulk`, { ids })).status, 400);
+  mailOn = true; const n = sent.length;
+  try {
+    const r = await owner('POST', `/api/clients/${c}/leads/bulk`, { ids: [...ids, elsewhere], status: 'contacted', assignedTo: 'max@ordix.example' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([r.data.done, r.data.failed], [2, 1]);
+    const mine = sent.slice(n).filter(x => x.to === 'max@ordix.example');
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].subject, 'Bulk Staffing: 2 leads were assigned to you');
+    assert.match(mine[0].text, /Ana \(Apply\)/); assert.match(mine[0].text, /Bo \(Apply\)/); assert.doesNotMatch(mine[0].text, /Cy|Dee/);
+  } finally { mailOn = false; }
+  const after = (await owner('GET', `/api/clients/${c}/leads`)).data.leads;
+  assert.deepEqual(after.map((l: any) => [l.name, l.status, l.assignedTo]).sort(), [['Ana', 'contacted', 'max@ordix.example'], ['Bo', 'contacted', 'max@ordix.example'], ['Cy', 'new', null]]);
+});
+
 test('lead note history: each new note kept with who and when, repeats not doubled, erased with the lead', async () => {
   const c = (await owner('POST', '/api/clients', { name: 'Notes Staffing' })).data.id;
   query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'nh1', 'Apply', 'Nora', now() FROM clients WHERE id = '${c}'; SELECT 'null'::json;`);
