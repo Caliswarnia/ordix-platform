@@ -348,6 +348,13 @@ export function createAppServer(o: AppOptions): Server {
         if (html === null) { res.writeHead(404, { ...BIO_HEADERS, 'cache-control': 'no-store' }); res.end('<!DOCTYPE html><title>Not found</title><p style="font-family:system-ui;text-align:center;margin-top:20vh">This page isn’t available.</p>'); return; }
         res.writeHead(200, BIO_HEADERS); res.end(html); return;
       }
+      // Calendar feeds (no session; the token is the access, checked against the person's membership each time).
+      const cf = path.match(/^\/calendar\/([A-Za-z0-9_-]{43})\.ics$/);
+      if (cf && req.method === 'GET') {
+        const ics = social.calendarIcs(cf[1]);
+        if (ics === null) { res.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); res.end('This calendar link doesn’t work any more. Make a new one on the Dashboard.'); return; }
+        res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }); res.end(ics); return;
+      }
       // One-tap lead updates from email (no session; the token is the access, checked against the recipient's access).
       const ll = path.match(/^\/lead-link\/([A-Za-z0-9_-]{43})$/);
       if (ll && (req.method === 'GET' || req.method === 'POST')) {

@@ -179,6 +179,36 @@ test('first comment: posted as the Page right after publishing; a comment that f
   assert.equal(copy.data.post.first_comment, '#jobs #phoenix', 'duplicates keep it');
 });
 
+test('calendar feed: a private .ics link of upcoming and recent posts, read as the person; a new link stops the old; stop works', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Calendar Staffing' })).data.id;
+  query(cfg, `INSERT INTO social_posts (agency_id, client_id, networks, message, status, scheduled_at, published_at, created_by)
+      SELECT agency_id, id, ARRAY['facebook', 'linkedin'], x.m, x.s::text, now() + (x.h || ' hours')::interval, CASE WHEN x.s = 'published' THEN now() + (x.h || ' hours')::interval END, 'seed' FROM clients,
+        (VALUES ('Hiring forklift drivers; nights, weekends', 'scheduled', 30), ('Check me', 'waiting_approval', 50), ('Old news', 'published', -48), ('Way later', 'scheduled', 24 * 90), ('Draft', 'draft', 10)) x(m, s, h)
+      WHERE id = '${c}'; SELECT 'null'::json;`);
+  assert.deepEqual((await owner('GET', '/api/calendar-feed')).data, { feed: null });
+  const made = (await owner('POST', '/api/calendar-feed', {})).data;
+  const path = new URL(made.url).pathname;
+  assert.match(path, /^\/calendar\/[A-Za-z0-9_-]{43}\.ics$/);
+  const res = await fetch(base + path);
+  assert.equal(res.status, 200); assert.match(res.headers.get('content-type')!, /text\/calendar/);
+  const ics = await res.text();
+  assert.match(ics, /^BEGIN:VCALENDAR\r\n/); assert.match(ics, /END:VCALENDAR\r\n$/);
+  assert.match(ics, /SUMMARY:Calendar Staffing: Hiring forklift drivers\\; nights\\, weekends/);
+  assert.match(ics, /SUMMARY:\[Needs approval\] Calendar Staffing: Check me/);
+  assert.match(ics, /SUMMARY:Calendar Staffing: Old news/);
+  assert.doesNotMatch(ics, /Way later|SUMMARY:Calendar Staffing: Draft/);
+  assert.ok(ics.split('\r\n').every(l => l.length <= 75), 'lines folded');
+  assert.ok((await owner('GET', '/api/calendar-feed')).data.feed.lastUsedAt, 'last read is noted');
+  const theirs = (await other('POST', '/api/calendar-feed', {})).data;
+  assert.doesNotMatch(await (await fetch(base + new URL(theirs.url).pathname)).text(), /Calendar Staffing/, 'another agency sees none of it');
+  const again = (await owner('POST', '/api/calendar-feed', {})).data;
+  assert.equal((await fetch(base + path)).status, 404, 'the old link stops');
+  assert.equal((await fetch(base + new URL(again.url).pathname)).status, 200);
+  assert.deepEqual((await owner('POST', '/api/calendar-feed/stop', {})).data, { feed: null });
+  assert.equal((await fetch(base + new URL(again.url).pathname)).status, 404);
+  assert.equal((await fetch(base + '/calendar/nope.ics')).status, 404);
+});
+
 test('copy a post to other clients: drafts with the same content, no Page or video; other agencies\' clients skipped', async () => {
   const c2 = (await owner('POST', '/api/clients', { name: 'Copy Target Staffing' })).data.id;
   const theirs = (await other('POST', '/api/clients', { name: 'Not Yours' })).data.id;

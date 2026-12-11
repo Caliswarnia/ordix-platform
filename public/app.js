@@ -347,7 +347,27 @@
               : '<td colspan="5" class="small muted">No social access</td>') +
             '<td>' + (x.ads ? (x.leadsWaiting || x.followUps ? (x.leadsWaiting ? '<span class="pill p-warn" title="New leads waiting over a day">' + num(x.leadsWaiting) + ' waiting</span> ' : '') +
               (x.followUps ? '<span class="pill p-info" title="Follow-ups due today or overdue">' + num(x.followUps) + ' to follow up</span>' : '') : '<span class="muted">—</span>') + goalPill(x.goal) : '<span class="small muted">No ads access</span>') + '</td></tr>';
-        }).join('') + '</tbody></table></div></div>';
+        }).join('') + '</tbody></table></div><div class="card-b" id="wk-cal"></div></div>';
+      loadCalFeed();
+    });
+  }
+  // The person's calendar feed: a private .ics link with posts coming up and recently published, for their own calendar app.
+  var calFeedUrl = '';
+  function loadCalFeed() {
+    api('GET', '/api/calendar-feed').then(function (r) {
+      var box = $('wk-cal'); if (!box || r.status !== 200) return;
+      var f = r.data.feed;
+      box.innerHTML = '<details class="small"' + (calFeedUrl ? ' open' : '') + '><summary>See posts in your calendar (Google, Outlook, Apple)</summary>' +
+        '<p class="muted">A private link with posts scheduled for the next 60 days and published in the last 14, for every client you can see. Add it in your calendar app as a calendar “from URL” (Google: Other calendars, +, From URL). Calendar apps refresh it every few hours. Anyone with the link sees these posts, so keep it to yourself.</p>' +
+        (calFeedUrl ? '<div class="row"><input id="cal-url" readonly value="' + esc(calFeedUrl) + '" aria-label="Calendar link"><button class="btn btn-s" id="cal-copy">Copy</button></div><p class="muted">Copy it now; it isn’t shown again. Making a new link stops this one.</p>' : '') +
+        '<div class="row">' + (f ? '<span class="muted">Link made ' + esc(when(f.createdAt)) + (f.lastUsedAt ? ', last read ' + esc(when(f.lastUsedAt)) : ', not read yet') + '.</span>' : '') +
+        '<button class="btn btn-s" id="cal-new">' + (f ? 'Make a new link' : 'Make my calendar link') + '</button>' + (f ? '<button class="btn btn-s" id="cal-stop">Stop the link</button>' : '') + '</div></details>';
+      $('cal-new').addEventListener('click', function () {
+        if (f && !this.dataset.sure) { this.dataset.sure = '1'; this.textContent = 'Click again: the old link stops'; return; }
+        api('POST', '/api/calendar-feed', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error || 'That didn’t work'); calFeedUrl = x.data.url; loadCalFeed(); });
+      });
+      if ($('cal-stop')) $('cal-stop').addEventListener('click', function () { api('POST', '/api/calendar-feed/stop', {}).then(function () { calFeedUrl = ''; toast('Calendar link stopped'); loadCalFeed(); }); });
+      if ($('cal-copy')) $('cal-copy').addEventListener('click', function () { $('cal-url').select(); (navigator.clipboard ? navigator.clipboard.writeText(calFeedUrl) : Promise.reject()).then(function () { toast('Link copied'); }, function () { document.execCommand('copy'); toast('Link copied'); }); });
     });
   }
   function emptyClients() {

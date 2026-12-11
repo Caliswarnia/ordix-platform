@@ -79,6 +79,7 @@
 //   GET  /api/clients/:id/posting-queue  weekly posting times, next free ones, best times so far   social: view
 //   POST /api/clients/:id/posting-queue  { tz, slots: [{ day: 0-6, time: 'HH:MM' }] }   social: edit
 //   POST /api/posts/:id/duplicate         a new draft with the same content                social: edit
+//   GET  /api/calendar-feed, POST /api/calendar-feed (new link, stops the old), POST /api/calendar-feed/stop   the person's .ics feed of posts (105)
 //   POST /api/posts/:id/copy-to {clientIds}  drafts of the post for other clients (no Page, no video); skipped ones listed   social: edit per client
 //   GET  /api/clients/:id/snippets       saved snippets (hashtag sets, sign-offs)          social: view
 //   POST /api/clients/:id/snippets       { name, body }                                     social: edit
@@ -358,6 +359,9 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'api-keys' && UUID.test(parts[2] ?? '') && parts[3] === 'revoke' && parts.length === 4) return o.publicApi.revoke(m, parts[2]);
 
     if (method === 'GET' && path === '/api/week') return o.social.week(m);
+    if (method === 'GET' && path === '/api/calendar-feed') return o.social.calendarFeed(m);
+    if (method === 'POST' && path === '/api/calendar-feed') return o.social.makeCalendarFeed(m);
+    if (method === 'POST' && path === '/api/calendar-feed/stop') return o.social.stopCalendarFeed(m);
     if (method === 'GET' && path === '/api/clients') {
       return as(m, `SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name, 'domain', c.domain, 'cms', c.cms,
                       'connected', (SELECT count(*) FROM connections x WHERE x.client_id = c.id AND x.status = 'connected')) ORDER BY c.name), '[]')

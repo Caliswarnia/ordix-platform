@@ -6,7 +6,7 @@
 //
 // Drafts are written as the member (row-level security: social edit). Scheduling, approval and publishing run
 // after the access checks with the member (or the scheduler) as the recorded actor.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1276,6 +1276,58 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     catch (e) { if (e instanceof TikTokError) throw new AuthError(e.status === 401 ? 409 : e.status, e.message); throw e; }
   }
 
+  /** The person's calendar feed (one live link per membership); the link itself is shown only when it's made. */
+  const feedUrl = (token: string) => `${o.publicUrl.replace(/\/$/, '')}/calendar/${token}.ics`;
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  function calendarFeed(m: Member) {
+    return { feed: q<{ createdAt: string; lastUsedAt: string | null } | null>(`SELECT json_build_object('createdAt', created_at, 'lastUsedAt', last_used_at) FROM calendar_feeds
+      WHERE membership_id = :'mid'::uuid AND revoked_at IS NULL;`, { mid: m.workspace.membershipId }) };
+  }
+  /** Makes a new feed link, stopping the person's old one. */
+  function makeCalendarFeed(m: Member) {
+    const token = randomBytes(32).toString('base64url');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE calendar_feeds SET revoked_at = now() WHERE membership_id = :'mid'::uuid AND revoked_at IS NULL;
+      INSERT INTO calendar_feeds (agency_id, membership_id, token_sha256, created_by) SELECT agency_id, id, :'h', :'actor' FROM memberships WHERE id = :'mid'::uuid AND active; COMMIT;`,
+      { actor: m.email, mid: m.workspace.membershipId, h: sha(token) });
+    return { url: feedUrl(token), ...calendarFeed(m) };
+  }
+  function stopCalendarFeed(m: Member) {
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE calendar_feeds SET revoked_at = now() WHERE membership_id = :'mid'::uuid AND revoked_at IS NULL; COMMIT;`, { actor: m.email, mid: m.workspace.membershipId });
+    return calendarFeed(m);
+  }
+  /** The .ics for a feed token, or null when the link doesn't work (unknown, stopped, membership or agency not active).
+   *  Posts are read as the person, so it holds only what they can see in the app. Each post is a 15-minute event. */
+  function calendarIcs(token: string): string | null {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+    const f = q<{ id: string; mid: string; email: string; agency: string } | null>(`SELECT json_build_object('id', f.id, 'mid', f.membership_id, 'email', p.email, 'agency', a.name)
+      FROM calendar_feeds f JOIN memberships m ON m.id = f.membership_id JOIN people p ON p.id = m.person_id JOIN agencies a ON a.id = f.agency_id
+      WHERE f.token_sha256 = :'h' AND f.revoked_at IS NULL AND m.active AND a.status = 'active';`, { h: sha(token) });
+    if (!f) return null;
+    q(`UPDATE calendar_feeds SET last_used_at = now() WHERE id = :'id'::uuid AND (last_used_at IS NULL OR last_used_at < now() - interval '10 minutes');`, { id: f.id });
+    const posts = asMember<{ id: string; client: string; message: string; networks: string[]; status: string; at: string }[]>(o.db, f.mid, `calendar:${f.email}`, `
+      SELECT coalesce(json_agg(json_build_object('id', p.id, 'client', c.name, 'message', p.message, 'networks', p.networks, 'status', p.status, 'at', coalesce(p.published_at, p.scheduled_at)) ORDER BY coalesce(p.published_at, p.scheduled_at)), '[]')
+      FROM social_posts p JOIN clients c ON c.id = p.client_id
+      WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND current_can('social', 'view') AND (
+        (p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now() - interval '1 day' AND p.scheduled_at < now() + interval '60 days')
+        OR (p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '14 days'));`) ?? [];
+    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+    const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const fold = (line: string) => { const out: string[] = []; let rest = line; while (rest.length > 73) { out.push(rest.slice(0, 73)); rest = ' ' + rest.slice(73); } out.push(rest); return out.join('\r\n'); };
+    const word: Record<string, string> = { scheduled: 'Scheduled', waiting_approval: 'Waiting for approval', published: 'Published', partly_published: 'Partly published' };
+    const now = stamp(new Date());
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', `PRODID:-//${esc(f.agency)}//Social posts//EN`, 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', `X-WR-CALNAME:${esc(f.agency)} social posts`, 'REFRESH-INTERVAL;VALUE=DURATION:PT1H'];
+    for (const p of posts) {
+      const at = new Date(p.at), text = p.message.replace(/\s+/g, ' ').trim();
+      lines.push('BEGIN:VEVENT', `UID:${p.id}@social-posts`, `DTSTAMP:${now}`, `DTSTART:${stamp(at)}`, `DTEND:${stamp(new Date(at.getTime() + 15 * 60e3))}`,
+        `SUMMARY:${esc(`${p.status === 'waiting_approval' ? '[Needs approval] ' : ''}${p.client}: ${text.slice(0, 60) || '(image or video)'}${text.length > 60 ? '…' : ''}`)}`,
+        `DESCRIPTION:${esc(`${word[p.status] ?? p.status} on ${p.networks.join(', ')}\n\n${p.message.slice(0, 1000)}`)}`, `URL:${o.publicUrl.replace(/\/$/, '')}/`, 'END:VEVENT');
+    }
+    lines.push('END:VCALENDAR');
+    return lines.map(fold).join('\r\n') + '\r\n';
+  }
+
   /** The dashboard's week across clients: for each client this member can reach, the next scheduled post, how many posts
    *  are scheduled in the next 7 days, waiting for approval, or failed in the last 7 days, comments from the last 14 days
    *  not replied to or marked done (social view), and new leads
@@ -1301,6 +1353,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }
 
-  return { copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { calendarFeed, makeCalendarFeed, stopCalendarFeed, calendarIcs, copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;
