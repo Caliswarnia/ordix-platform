@@ -612,3 +612,35 @@ test('lead ads: leads are read from each connected Page, emailed, marked, downlo
   assert.equal((await buyer('POST', `/api/leads/${ben.id}`, { status: 'qualified' })).status, 409);
   assert.equal((await owner('POST', `/api/clients/${echelon}/leads/sync`, {})).data.added, 0, 'an erased lead isn’t read in again');
 });
+
+test('team notes on posts: a thread per post, @mentions and the post’s author are emailed, only the writer removes a note', async () => {
+  const p = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Night shift openings in Garland' })).data;
+  assert.equal((await other('GET', `/api/posts/${p.id}/notes`)).status, 404);
+  const first = (await owner('GET', `/api/posts/${p.id}/notes`)).data;
+  assert.deepEqual(first.notes, []);
+  assert.ok(first.team.some((x: any) => x.handle === 'max' && x.name === 'Max Buyer'));
+  assert.match((await owner('POST', `/api/posts/${p.id}/notes`, { body: '  ' })).data.error, /Write a note/);
+
+  mailOn = true; let before = sent.length;
+  const r = await owner('POST', `/api/posts/${p.id}/notes`, { body: '@max can we swap the photo? cc @nobody' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.notes.map((n: any) => [n.authorName, n.mentions, n.mine]), [['Pat Owner', ['max@ordix.example'], true]]);
+  let mails = sent.slice(before);
+  assert.deepEqual(mails.map(m => [m.to, m.subject]), [['max@ordix.example', 'Echelon Staffing Solutions: Pat Owner mentioned you on a post']], 'mentioned once, not also as author');
+  assert.match(mails[0].text, /can we swap the photo/); assert.equal(mails[0].replyTo, 'owner@ordix.example');
+
+  before = sent.length;
+  await owner('POST', `/api/posts/${p.id}/notes`, { body: 'Also check the hours.' });
+  assert.deepEqual(sent.slice(before).map(m => m.subject), ['Echelon Staffing Solutions: Pat Owner added a note to your post']);
+  before = sent.length;
+  const mine = (await buyer('POST', `/api/posts/${p.id}/notes`, { body: 'Done, @Pat' })).data;
+  mailOn = false;
+  assert.deepEqual(sent.slice(before).map(m => m.to), ['owner@ordix.example'], 'first name works; the writer isn’t emailed');
+
+  const maxNote = mine.notes.find((n: any) => n.mine);
+  assert.equal((await owner('POST', `/api/post-notes/${maxNote.id}/remove`, {})).status, 403);
+  const after = (await buyer('POST', `/api/post-notes/${maxNote.id}/remove`, {})).data;
+  assert.deepEqual(after.notes.map((n: any) => [n.body === '', n.removed]), [[false, false], [false, false], [true, true]]);
+  const listed = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.id === p.id);
+  assert.equal(listed.notes, 2);
+});

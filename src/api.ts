@@ -149,6 +149,7 @@
 //   POST /api/clients/:id/link-profile    { domain? } the client (empty) or any domain (reused 20 hours; 20 a day)   backlinks: edit
 //   GET  /api/clients/:id/web-analytics   Ordix's own page-view stats, last 30 days vs the 30 before   seo: view
 //   POST /api/clients/:id/web-analytics/enable|disable|rotate  the tracking script and its key   site: edit
+//   GET  /api/posts/:id/notes             team notes on a post (POST adds one, @name emails; /api/post-notes/:id/remove)   social: view
 //   GET  /api/clients/:id/leads           lead ads leads (POST .../leads/sync reads new ones; /api/leads/:id marks, /erase clears)   ads: view / edit
 //   GET  /api/clients/:id/bio             link-in-bio page settings and clicks (POST saves it)          social: view / edit
 //   GET  /api/clients/:id/gbp             Business Profile reviews, rating, posts (live from Google)   seo: view
@@ -230,6 +231,7 @@ import type { Feeds } from './feeds.ts';
 import type { Review } from './review.ts';
 import type { Bio } from './bio.ts';
 import type { Leads } from './leads.ts';
+import type { PostNotes } from './postnotes.ts';
 import type { SiteHealth } from './sitehealth.ts';
 import type { Assistant } from './assistant.ts';
 import type { SitePrs } from './sitepr.ts';
@@ -283,7 +285,7 @@ export function dbMessage(e: unknown, fallback: string): string {
   return msg;
 }
 
-export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; rules: MediaRules; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds; review: Review; bio: Bio; leads: Leads }) {
+export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; rules: MediaRules; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds; review: Review; bio: Bio; leads: Leads; postNotes: PostNotes }) {
   const budgets = createBudgets({ db: o.db });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);
@@ -438,6 +440,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (parts[3] === 'queue') return o.social.addToQueue(m, id);
       if (parts[3] === 'duplicate') return { post: o.social.duplicate(m, id) };
       if (parts[3] === 'stop-repeat') return { post: o.social.stopRepeat(m, id) };
+      if (parts[3] === 'notes') return await o.postNotes.add(m, id, await body(req));
       if (parts[3] === 'labels') { const b = await body(req); return { post: o.social.setLabels(m, id, b.labels) }; }
       if (parts[3] === 'approve' || parts[3] === 'reject') return { post: await o.social.decide(m, id, parts[3] === 'approve') };
       throw new AuthError(404, 'Not found');
@@ -784,6 +787,8 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     }
     if (method === 'POST' && parts[1] === 'snippets' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.social.removeSnippet(m, parts[2]);
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.feeds.removeFeed(m, parts[2]);
+    if (method === 'GET' && parts[1] === 'posts' && UUID.test(parts[2] ?? '') && parts[3] === 'notes' && parts.length === 4) return o.postNotes.list(m, parts[2]);
+    if (method === 'POST' && parts[1] === 'post-notes' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.postNotes.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts.length === 3) return o.leads.update(m, parts[2], await body(req));
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts[3] === 'erase' && parts.length === 4) return o.leads.erase(m, parts[2]);
     if (method === 'POST' && parts[1] === 'review-links' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.review.remove(m, parts[2]);

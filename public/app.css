@@ -285,3 +285,8 @@ details.cluster table { margin-top: 8px; }
 .alts { margin-top: 6px; }
 .alts summary { cursor: pointer; }
 .alts input { margin: 2px 0 6px; width: 100%; }
+
+/* Team notes on a post */
+.notes { list-style: none; padding: 0; margin: 0 0 12px; }
+.notes li { padding: 8px 0; border-bottom: 1px solid var(--line, #e5e5e0); }
+.note-b { white-space: pre-wrap; margin-top: 2px; }

@@ -67,6 +67,7 @@ import { createPublicApi } from './publicapi.ts';
 import { createReview } from './review.ts';
 import { createBio, BIO_HEADERS } from './bio.ts';
 import { createLeads } from './leads.ts';
+import { createPostNotes } from './postnotes.ts';
 import type { DbConfig } from './db.ts';
 import { BRAND } from './brand.ts';
 
@@ -185,6 +186,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   const social = createSocial({ db: o.db, connections, meta: metaApi, x: xApi, linkedIn: o.linkedIn, tiktok: tiktokApi, youtube: youtubeApi, threads: threadsApi, bluesky: blueskyApi, pinterest: pinterestApi, google: googleApi, mediaDir: o.mediaDir ?? '.media', publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const feeds = createFeeds({ db: o.db, crawl: o.crawl });
+  const postNotes = createPostNotes({ db: o.db, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
   const leads = createLeads({ db: o.db, connections, meta: metaApi, mailer: o.mailer ?? createSesMailer(null), publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const bio = createBio({ db: o.db, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const review = createReview({ db: o.db, social, publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800', mailer: o.mailer ?? createSesMailer(null) });
@@ -272,7 +274,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   // api is defined on the next line; the closure only runs per request.
   const publicApi = createPublicApi({ db: o.db, handle: (req, path, m) => api.handle(req, null as never, path, m) });
-  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds, review, bio, leads });
+  const api = createApi({ db: o.db, connections, ai, competitors, backlinks, ops, paid, media, rules, social, site, assistant, sitePrs, siteCms, market, studio, video, infra, billing, keywords, traffic, linkProfile, writing, local, alerts, reports, mentions, batch, adResearch, volatility, logs, clusters, inventory, web, indexNow, gbp, fixAi, portfolios , publicApi, feeds, review, bio, leads, postNotes });
   const files = new Map(Object.entries(STATIC).map(([route, [file, type]]) =>
     [route, { body: brandPage(file, readFileSync(new URL(`../public/${file}`, import.meta.url))), type }]));
   const reviewPage = readFileSync(new URL('../public/review.html', import.meta.url));

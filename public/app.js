@@ -2819,7 +2819,7 @@
         var res = Object.keys(p.results || {}).map(function (n) { var x = p.results[n];
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : x.pending ? '<span class="small muted">' + esc(netName(n)) + ': processing</span>' : ''; }).join(' ');
         var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ') +
-          (p.repeat_weeks ? ' <span class="pill">Repeats every ' + (p.repeat_weeks === 1 ? 'week' : p.repeat_weeks + ' weeks') + ', ' + p.repeat_left + ' more</span>' : '') + (p.repeat_of ? ' <span class="pill">Repeat</span>' : '');
+          (p.repeat_weeks ? ' <span class="pill">Repeats every ' + (p.repeat_weeks === 1 ? 'week' : p.repeat_weeks + ' weeks') + ', ' + p.repeat_left + ' more</span>' : '') + (p.repeat_of ? ' <span class="pill">Repeat</span>' : '') + (p.notes ? ' <span class="pill">' + p.notes + (p.notes === 1 ? ' note' : ' notes') + '</span>' : '');
         return '<tr><td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
@@ -3007,6 +3007,39 @@
       run(b.dataset.aimode);
     }); });
   }
+  // Team notes: an internal thread on a post (never published or shown to the client); @name emails a teammate.
+  function loadNotes(postId, fresh, clear) {
+    (fresh ? Promise.resolve(fresh) : api('GET', '/api/posts/' + postId + '/notes')).then(function (r) {
+      var box = $('pc-notes'); if (!box || !composer || !composer.p || composer.p.id !== postId) return;
+      if (r.status !== 200) { box.innerHTML = '<p class="err">' + esc(r.data.error) + '</p>'; return; }
+      var d = r.data, draft = $('pn-body') ? $('pn-body').value : '';
+      var mark = function (t) { return esc(t).replace(/(^|[^\w@.])@([A-Za-z0-9._-]{2,64})/g, '$1<b>@$2</b>'); };
+      box.innerHTML = '<h4>Team notes</h4><p class="small muted">Only your team sees these; they’re never posted or shown on approval links. Type @ and a name to email someone' +
+        (d.team.length ? ' (' + d.team.slice(0, 8).map(function (x) { return '@' + esc(x.handle); }).join(', ') + (d.team.length > 8 ? ', …' : '') + ')' : '') + '.</p>' +
+        (d.notes.length ? '<ul class="notes">' + d.notes.map(function (n) {
+          return '<li><div class="small"><b>' + esc(n.authorName || n.author) + '</b> <span class="muted">' + esc(when(n.createdAt)) + '</span>' +
+            (n.mine && !n.removed ? ' <button class="btn btn-s" data-pnr="' + n.id + '">Remove</button>' : '') + '</div>' +
+            (n.removed ? '<div class="small muted">Note removed</div>' : '<div class="note-b">' + mark(n.body) + '</div>') + '</li>'; }).join('') + '</ul>' : '<p class="small muted">No notes yet.</p>') +
+        '<div class="field"><label for="pn-body">Add a note</label><textarea id="pn-body" rows="2" maxlength="2000" placeholder="Add a note for the team"></textarea></div>' +
+        '<div class="row"><button type="button" class="btn btn-s" id="pn-add">Add note</button></div>';
+      $('pn-body').value = clear ? '' : draft;
+      $('pn-add').addEventListener('click', function () {
+        var b = this, body = $('pn-body').value; if (!body.trim()) return toast('Write a note first');
+        b.disabled = true;
+        api('POST', '/api/posts/' + postId + '/notes', { body: body }).then(function (x) {
+          b.disabled = false; if (x.status !== 200) return toast(x.data.error);
+          var last = x.data.notes[x.data.notes.length - 1];
+          toast(last && last.mentions.length ? 'Note added; ' + last.mentions.length + (last.mentions.length === 1 ? ' person' : ' people') + ' emailed' : 'Note added');
+          loadNotes(postId, x, true);
+        });
+      });
+      box.querySelectorAll('[data-pnr]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          api('POST', '/api/post-notes/' + b.dataset.pnr + '/remove', {}).then(function (x) { if (x.status !== 200) return toast(x.data.error); loadNotes(postId, x); });
+        });
+      });
+    });
+  }
   function renderComposer(d) {
     var p = composer.p, has = function (n) { return p.networks.indexOf(n) >= 0; };
     $('posts').innerHTML = '<div class="card"><div class="card-h"><h3>' + (p.id ? 'Edit post' : 'New post') + '</h3><button class="btn btn-s" id="pc-close">Close</button></div>' +
@@ -3043,7 +3076,9 @@
         '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-more"></div><div id="pc-alts"></div><span class="small muted">Once there’s an image, Upload and Library add more (up to 10: a carousel on Instagram and Threads, several photos on Facebook and LinkedIn, up to 4 on X and Bluesky).</span><div id="pc-lib"></div><div id="pc-vid" class="small"></div></div>' +
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
       '<div id="pc-prev" class="pc-prev"></div>' +
-      '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
+      '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form>' +
+      (p.id ? '<div class="card-b" id="pc-notes" aria-live="polite"></div>' : '') + '</div>';
+    if (p.id) loadNotes(p.id);
     var thumb = function () { var u = $('pc-img').value, t = $('pc-thumb'); var same = u.indexOf(location.origin + '/media/') === 0; t.hidden = !same; if (same) t.src = u; };
     p.more_images = Array.isArray(p.more_images) ? p.more_images.slice() : [];
     // Each image's description (alt text), kept by address so it follows its image when others are added or removed.

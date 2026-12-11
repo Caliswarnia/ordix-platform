@@ -191,7 +191,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'edit', current_can('social', 'edit'), 'approve', current_can('social', 'approve'),
         'mode', (SELECT live_actions FROM agencies WHERE id = current_agency_id()),
         'posts', (SELECT coalesce(json_agg(to_jsonb(p) || jsonb_build_object('metrics', (SELECT coalesce(jsonb_object_agg(x.network, jsonb_build_object('likes', x.likes, 'comments', x.comments, 'shares', x.shares, 'views', x.views, 'at', x.checked_at)), '{}')
-                    FROM social_metrics x WHERE x.post_id = p.id AND x.error IS NULL)) ORDER BY coalesce(p.scheduled_at, p.published_at, p.created_at) DESC), '[]')
+                    FROM social_metrics x WHERE x.post_id = p.id AND x.error IS NULL), 'notes', (SELECT count(*) FROM social_post_notes n WHERE n.post_id = p.id AND n.removed_at IS NULL)) ORDER BY coalesce(p.scheduled_at, p.published_at, p.created_at) DESC), '[]')
                   FROM social_posts p WHERE p.client_id = :'c'::uuid));`, { c: clientId });
     if (!d.ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
     const pages = q<{ id: string; label: string }[]>(`
