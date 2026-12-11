@@ -260,6 +260,27 @@ test('several images: a multi-photo Facebook post and an Instagram carousel; up 
   assert.deepEqual((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.more_images, imgs.slice(1, 3), 'a duplicate keeps the images');
 });
 
+test('image descriptions (alt text) go with each image to Facebook and Instagram; too long is refused; kept on duplicates', async () => {
+  const imgs = ['https://app.ordixit.com/media/alt0.jpg', 'https://app.ordixit.com/media/alt1.jpg'];
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Long', image_url: imgs[0], image_alts: ['x'.repeat(501)] })).data.error, /up to 500 characters/);
+  const one = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], message: 'One photo', image_url: imgs[0], image_alts: ['  A forklift   driver ', 'extra'] })).data;
+  assert.deepEqual(one.image_alts, ['A forklift driver'], 'one per image, spaces tidied');
+  let before1 = posts.length;
+  assert.equal((await buyer('POST', `/api/posts/${one.id}/submit`, {})).data.post.status, 'published');
+  let sent = posts.slice(before1);
+  assert.equal(sent.find(x => x.path === '222/photos')!.body.get('alt_text_custom'), 'A forklift driver');
+  assert.equal(sent.find(x => x.path === 'ig-777/media')!.body.get('alt_text'), 'A forklift driver');
+  const two = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], message: 'Two photos', image_url: imgs[0], more_images: [imgs[1]], image_alts: ['', 'The loading dock'] })).data;
+  assert.deepEqual(two.image_alts, ['', 'The loading dock']);
+  before1 = posts.length;
+  assert.equal((await buyer('POST', `/api/posts/${two.id}/submit`, {})).data.post.status, 'published');
+  sent = posts.slice(before1);
+  assert.deepEqual(sent.filter(x => x.path === '222/photos').map(x => x.body.get('alt_text_custom')), [null, 'The loading dock'], 'no description, nothing sent');
+  assert.deepEqual(sent.filter(x => x.path === 'ig-777/media').slice(0, 2).map(x => x.body.get('alt_text')), [null, 'The loading dock']);
+  assert.deepEqual((await buyer('POST', `/api/posts/${two.id}/duplicate`, {})).data.post.image_alts, ['', 'The loading dock']);
+  assert.throws(() => psql(cfg, `UPDATE social_posts SET image_alts = '{}' WHERE id = '${two.id}';`), /published post can.t be edited/);
+});
+
 test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {
   const d = (await owner('POST', `/api/clients/${echelon}/posts`, { page_id: '333', networks: ['facebook', 'instagram'], message: 'Careers fair Saturday',
     image_url: 'https://app.ordixit.com/media/b.jpg' })).data;

@@ -282,3 +282,6 @@ details.cluster table { margin-top: 8px; }
 /* The post editor's other images (074) */
 .more-note { margin: 6px 0 2px; }
 .more-link { overflow-wrap: anywhere; padding: 4px; }
+.alts { margin-top: 6px; }
+.alts summary { cursor: pointer; }
+.alts input { margin: 2px 0 6px; width: 100%; }

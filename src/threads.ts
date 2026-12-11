@@ -73,16 +73,16 @@ export function createThreads(fetchFn: typeof fetch = fetch, o: { wait?: (ms: nu
       return { accessToken: String(d.access_token), expiresIn: Number(d.expires_in ?? 5184000) };
     },
     /** Publishes one post (or a reply) and returns its id and address. */
-    async post(token: string, userId: string, p: { text: string; image?: string; images?: string[]; video?: string; link?: string; replyTo?: string }): Promise<{ id: string; url?: string }> {
+    async post(token: string, userId: string, p: { text: string; image?: string; images?: string[]; alts?: string[]; video?: string; link?: string; replyTo?: string }): Promise<{ id: string; url?: string }> {
       const many = !p.video && p.images && p.images.length > 1;
       const body: Record<string, string> = { media_type: p.video ? 'VIDEO' : many ? 'CAROUSEL' : p.image ? 'IMAGE' : 'TEXT' };
       if (p.text) body.text = p.text;
       if (many) {                                       // a carousel: one item container per image, then the carousel
         const ids: string[] = [];
-        for (const url of p.images!) { const it = { media_type: 'IMAGE', image_url: url, is_carousel_item: 'true' };
+        for (const [i, url] of p.images!.entries()) { const it: Record<string, string> = { media_type: 'IMAGE', image_url: url, is_carousel_item: 'true', ...(p.alts?.[i] ? { alt_text: p.alts[i] } : {}) };
           ids.push(String((await send(`${V}/${encodeURIComponent(userId)}/threads`, { ...form(it), headers: { ...form(it).headers, ...auth(token) } })).id)); }
         body.children = ids.join(',');
-      } else if (p.video) body.video_url = p.video; else if (p.image) body.image_url = p.image;
+      } else if (p.video) body.video_url = p.video; else if (p.image) { body.image_url = p.image; if (p.alts?.[0]) body.alt_text = p.alts[0]; }
       else if (p.link) body.link_attachment = p.link;
       if (p.replyTo) body.reply_to_id = p.replyTo;
       const c = await send(`${V}/${encodeURIComponent(userId)}/threads`, { ...form(body), headers: { ...form(body).headers, ...auth(token) } });

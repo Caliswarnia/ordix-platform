@@ -81,6 +81,10 @@ export function createX(fetchFn: typeof fetch = fetch) {
       if (!id) throw new XError(502, 'X didn’t accept the image');
       return String(id);
     },
+    /** An image's description (alt text, up to 1,000 characters), set after its upload. */
+    async altText(token: string, mediaId: string, text: string) {
+      await call('POST', 'https://api.x.com/2/media/metadata', { token, json: { id: mediaId, metadata: { alt_text: { text: text.slice(0, 1000) } } } });
+    },
     /** Uploads a video in 4 MB pieces (initialize, append, finalize), then waits (up to 5 minutes) for X to process it.
      *  `chunk(offset, length)` reads the file a piece at a time, so large videos never sit in memory whole. */
     async uploadVideo(token: string, v: { bytes: number; type: string; chunk: (offset: number, length: number) => Promise<Buffer> }, sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))): Promise<string> {

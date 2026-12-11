@@ -159,6 +159,15 @@ test('several images go to Threads as a carousel: one item per image, then the c
   assert.match(r.id, /^m-c-\d+$/);
 });
 
+test('image descriptions go to Threads as alt_text, on one image and on carousel items', async () => {
+  calls.length = 0;
+  await threads.post('long-1', '17841400000000001', { text: 'One', image: 'https://app.ordixit.com/media/a.png', alts: ['A sunny warehouse'] });
+  assert.equal(calls.find(c => c.method === 'POST' && c.url.endsWith('/threads'))!.body.get('alt_text'), 'A sunny warehouse');
+  calls.length = 0;
+  await threads.post('long-1', '17841400000000001', { text: 'Two', image: 'https://app.ordixit.com/media/a.png', images: ['https://app.ordixit.com/media/a.png', 'https://app.ordixit.com/media/b.png'], alts: ['', 'The break room'] });
+  assert.deepEqual(calls.filter(c => c.method === 'POST' && c.url.endsWith('/threads')).map(c => c.body.get('alt_text')), [null, 'The break room', null]);
+});
+
 test('a Threads sign-in in its last days is renewed for another 60 days; an expired one asks to reconnect', async () => {
   const c = query<{ id: string; ref: string }>(cfg, `SELECT json_build_object('id', id, 'ref', token_ref) FROM connections WHERE provider = 'threads' AND status = 'connected';`);
   const soon = new Date(Date.now() + 5 * 86400_000).toISOString(), old = new Date(Date.now() - 55 * 86400_000).toISOString();

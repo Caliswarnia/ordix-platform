@@ -49,6 +49,7 @@ const fakeX = (async (url: string | URL | Request, init?: RequestInit) => {
   if (u.pathname === '/2/oauth2/revoke') return auth === BASIC ? json(200, { revoked: true }) : json(401, {});
   const bearer = auth.replace(/^Bearer /, '');
   if (!access.has(bearer)) return json(401, { title: 'Unauthorized', detail: 'Unauthorized', status: 401 });
+  if (u.pathname === '/2/media/metadata') return json(200, { data: { id: body?.id, associated_metadata: true } });
   if (u.pathname === '/2/users/me') return json(200, { data: { id: '1500', username: 'EchelonJobs', name: 'Echelon Staffing' } });
   if (u.pathname === '/2/media/upload/initialize') return body?.media_category === 'tweet_video' && body?.media_type === 'video/mp4' && body?.total_bytes > 0 ? json(200, { data: { id: '9200', media_key: '7_9200' } }) : json(400, { detail: 'bad init' });
   if (u.pathname === '/2/media/upload/9200/append') return json(200, {});
@@ -177,6 +178,14 @@ test('X takes up to 4 images a post, each uploaded, all attached', async () => {
   assert.equal(calls.find(c => c.path === '/2/tweets')!.body.media.media_ids.length, 3);
 });
 
+test('an image description goes to X as the uploaded image’s alt text', async () => {
+  const up = (await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'alt.png' })).data.url;
+  calls.length = 0;
+  const d = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['x'], message: 'With alt', image_url: up, image_alts: ['Our team at the job fair'] });
+  assert.equal((await owner('POST', `/api/posts/${d.data.id}/submit`, {})).data.post.status, 'published');
+  assert.deepEqual(calls.find(c => c.path === '/2/media/metadata')!.body, { id: '9100', metadata: { alt_text: { text: 'Our team at the job fair' } } });
+});
+
 test('video posts to X: the library video is uploaded in 4 MB pieces, processed, then attached', async () => {
   const name = 'b'.repeat(32) + '.mp4';
   mkdirSync(join(mediaDir, 'video'), { recursive: true });
@@ -219,7 +228,7 @@ test('X likes, replies, reposts and views are read back for published posts', as
   const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, x, xApp: APP, publicUrl: 'https://app.ordixit.com' });
   const social = createSocial({ db: cfg, connections: conns, meta: {} as any, x, mediaDir, publicUrl: 'https://app.ordixit.com' });
   calls.length = 0;
-  assert.equal(await social.refreshStats(), 5);
+  assert.equal(await social.refreshStats(), 6);
   assert.equal(calls.filter(c => c.method === 'GET' && c.path === '/2/tweets').length, 1, 'one read for all of the client’s posts');
   const p = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.results?.x?.id);
   assert.deepEqual(p.metrics.x, { likes: 7, comments: 2, shares: 4, views: 950, at: p.metrics.x.at });

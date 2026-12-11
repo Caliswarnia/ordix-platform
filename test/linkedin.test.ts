@@ -199,6 +199,16 @@ test('several images go to LinkedIn as one multi-image post, uploaded in order',
   assert.deepEqual(calls.find(c => c.path === '/rest/posts')!.body.content, { multiImage: { images: [{ id: 'urn:li:image:C4E10AQF' }, { id: 'urn:li:image:C4E10AQF' }] } });
 });
 
+test('image descriptions go to LinkedIn as altText, on one image or several', async () => {
+  const a = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'a.png' }), b = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'b.png' });
+  calls.length = 0;
+  await post('One', { image_url: a.data.url, image_alts: ['A hard hat on a desk'] });
+  assert.deepEqual(calls.find(c => c.path === '/rest/posts')!.body.content, { media: { id: 'urn:li:image:C4E10AQF', altText: 'A hard hat on a desk' } });
+  calls.length = 0;
+  await post('Two', { image_url: a.data.url, more_images: [b.data.url], image_alts: ['First', 'Second'] });
+  assert.deepEqual(calls.find(c => c.path === '/rest/posts')!.body.content, { multiImage: { images: [{ id: 'urn:li:image:C4E10AQF', altText: 'First' }, { id: 'urn:li:image:C4E10AQF', altText: 'Second' }] } });
+});
+
 test('LinkedIn video: uploaded in the parts LinkedIn asks for, finalized with their ETags, then posted', async () => {
   const name = 'c'.repeat(32) + '.mp4', bytes = Buffer.from(Array.from({ length: 1001 }, (_, i) => i % 251));
   mkdirSync(join(mediaDir, 'video'), { recursive: true });

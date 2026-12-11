@@ -27,8 +27,8 @@
           (p.youtubeTitle ? '<p><b>' + esc(p.youtubeTitle) + '</b></p>' : '') +
           '<p class="review-text">' + esc(p.message) + '</p>' +
           (p.link ? '<p class="small"><a href="' + esc(p.link) + '" target="_blank" rel="noopener noreferrer">' + esc(p.link) + '</a></p>' : '') +
-          [p.image].concat(p.moreImages || []).filter(Boolean).map(function (u, i, all) { var alt = all.length > 1 ? 'Image ' + (i + 1) + ' of ' + all.length : 'The post’s image';
-            return same(u) ? '<img class="review-media" src="' + esc(u) + '" alt="' + alt + '">' : '<p class="small">' + alt.replace('The post’s image', 'Image') + ': <a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></p>'; }).join('') +
+          [p.image].concat(p.moreImages || []).filter(Boolean).map(function (u, i, all) { var alt = (p.imageAlts || [])[i] || (all.length > 1 ? 'Image ' + (i + 1) + ' of ' + all.length : 'The post’s image');
+            return same(u) ? '<img class="review-media" src="' + esc(u) + '" alt="' + esc(alt) + '">' : '<p class="small">' + (all.length > 1 ? 'Image ' + (i + 1) : 'Image') + ': <a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></p>'; }).join('') +
           (p.video ? '<video class="review-media" src="' + esc(p.video) + '" controls preload="metadata"></video>' : '') +
           (p.firstComment ? '<p class="small muted">First comment: ' + esc(p.firstComment) + '</p>' : '') +
           '<div class="field" hidden data-cbox="' + p.id + '"><label for="c-' + p.id + '">What should change?</label><textarea id="c-' + p.id + '" rows="3" maxlength="2000"></textarea></div>' +

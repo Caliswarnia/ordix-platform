@@ -2908,14 +2908,27 @@
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
         '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" multiple hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button><button type="button" class="btn btn-s" id="pc-vid-b">Video</button></div>' +
-        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-more"></div><span class="small muted">Once there’s an image, Upload and Library add more (up to 10: a carousel on Instagram and Threads, several photos on Facebook and LinkedIn, up to 4 on X and Bluesky).</span><div id="pc-lib"></div><div id="pc-vid" class="small"></div></div>' +
+        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-more"></div><div id="pc-alts"></div><span class="small muted">Once there’s an image, Upload and Library add more (up to 10: a carousel on Instagram and Threads, several photos on Facebook and LinkedIn, up to 4 on X and Bluesky).</span><div id="pc-lib"></div><div id="pc-vid" class="small"></div></div>' +
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
       '<div id="pc-prev" class="pc-prev"></div>' +
       '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
     var thumb = function () { var u = $('pc-img').value, t = $('pc-thumb'); var same = u.indexOf(location.origin + '/media/') === 0; t.hidden = !same; if (same) t.src = u; };
     p.more_images = Array.isArray(p.more_images) ? p.more_images.slice() : [];
+    // Each image's description (alt text), kept by address so it follows its image when others are added or removed.
+    var altBy = {};
+    [p.image_url].concat(p.more_images).forEach(function (u, i) { if (u && (p.image_alts || [])[i]) altBy[u] = p.image_alts[i]; });
+    var images = function () { var main = $('pc-img').value.trim(); return main ? [main].concat(p.more_images) : []; };
+    var showAlts = function () {
+      var box = $('pc-alts'), list = p.video_id ? [] : images();
+      if (!list.length) { box.innerHTML = ''; return; }
+      box.innerHTML = '<details class="alts"' + (list.some(function (u) { return altBy[u]; }) ? ' open' : '') + '><summary class="small">Image descriptions (alt text) for people using screen readers</summary>' + list.map(function (u, i) {
+        return '<label class="small" for="pc-alt-' + i + '">' + (list.length > 1 ? 'Image ' + (i + 1) : 'The image') + '</label><input id="pc-alt-' + i + '" data-alt-url="' + esc(u) + '" maxlength="500" placeholder="What the image shows, e.g. Two forklift drivers loading pallets in a warehouse" value="' + esc(altBy[u] || '') + '">'; }).join('') +
+        '<span class="small muted">Sent to Facebook, Instagram, X, LinkedIn, Threads, Bluesky and Pinterest. Up to 500 characters each.</span></details>';
+      box.querySelectorAll('[data-alt-url]').forEach(function (el) { el.addEventListener('input', function () { altBy[el.dataset.altUrl] = el.value; }); });
+    };
     // The post's other images, in order after the first; each can be removed.
     var showMore = function () {
+      showAlts();
       var box = $('pc-more');
       if (!p.more_images.length) { box.innerHTML = ''; return; }
       box.innerHTML = '<p class="small more-note">' + (p.more_images.length + 1) + ' images, posted in this order (the one above first):</p><div class="lib-grid">' + p.more_images.map(function (u, i) {
@@ -2989,7 +3002,7 @@
     $('pc-tt').addEventListener('change', function () { if (!$('pc-tt').checked) { $('pc-tt-box').dataset.ready = ''; $('pc-go').disabled = false; } ttBox(); label(); });
     ttBox();
     $('pc-img').addEventListener('input', label); $('pc-fc').addEventListener('input', label);
-    $('pc-img').addEventListener('input', thumb); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label); $('pc-link').addEventListener('input', label); $('pc-x').addEventListener('change', label);
+    $('pc-img').addEventListener('input', thumb); $('pc-img').addEventListener('change', showAlts); $('pc-at').addEventListener('input', label); $('pc-msg').addEventListener('input', label); $('pc-link').addEventListener('input', label); $('pc-x').addEventListener('change', label);
     loadSnippets(composer.clientId, label);
     wireAssist(composer.clientId, label);
 
@@ -3060,6 +3073,7 @@
       if ($('pc-yt-priv')) { p.youtube_title = $('pc-yt-title').value.trim(); p.youtube_privacy = $('pc-yt-priv').value; p.youtube_kids = $('pc-yt-kids-y').checked ? true : $('pc-yt-kids-n').checked ? false : null; p.youtube_synthetic = $('pc-yt-ai').checked; }
       if ($('pc-tt-priv')) { p.tiktok_privacy = $('pc-tt-priv').value; p.tiktok_comments = $('pc-tt-c').checked; p.tiktok_duet = $('pc-tt-d').checked; p.tiktok_stitch = $('pc-tt-s').checked;
         p.tiktok_promo = !$('pc-tt-promo').checked ? 'none' : $('pc-tt-paid').checked ? 'paid_partnership' : $('pc-tt-own').checked ? 'own_brand' : ''; }
+      p.image_alts = p.video_id ? [] : images().map(function (u) { return (altBy[u] || '').trim(); });
       p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || '';
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }

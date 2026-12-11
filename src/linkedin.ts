@@ -136,12 +136,12 @@ export function createLinkedIn(fetchFn: typeof fetch = fetch, version = LINKEDIN
         json: { actor: `urn:li:organization:${org}`, object: postUrn, parentComment: commentUrn, message: { text } } });
       return { id: headers.get('x-restli-id') ?? '' };
     },
-    async post(token: string, org: string, p: { text: string; image?: string; images?: string[]; altText?: string }) {
+    async post(token: string, org: string, p: { text: string; image?: string; images?: string[]; altText?: string; alts?: string[] }) {
       const { headers } = await call('POST', 'https://api.linkedin.com/rest/posts', { token, json: {
         author: `urn:li:organization:${org}`, commentary: littleText(p.text), visibility: 'PUBLIC',
         distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] },
-        ...(p.images && p.images.length > 1 ? { content: { multiImage: { images: p.images.map(id => ({ id })) } } }
-          : p.image ? { content: { media: { id: p.image, ...(p.altText ? { altText: p.altText.slice(0, 300) } : {}) } } } : {}),
+        ...(p.images && p.images.length > 1 ? { content: { multiImage: { images: p.images.map((id, i) => ({ id, ...(p.alts?.[i] ? { altText: p.alts[i].slice(0, 4086) } : {}) })) } } }
+          : p.image ? { content: { media: { id: p.image, ...(p.altText ? { altText: p.altText.slice(0, 4086) } : {}) } } } : {}),
         lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false } });
       const id = headers.get('x-restli-id');
       if (!id) throw new LinkedInError(502, 'LinkedIn didn’t confirm the post');
