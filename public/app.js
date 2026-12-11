@@ -1717,7 +1717,7 @@
       (d.speed.waiting ? '<span class="pill p-warn">' + num(d.speed.waiting) + ' new lead' + (d.speed.waiting === 1 ? '' : 's') + ' waiting over a day</span> <span class="small muted">The team gets a reminder email each morning while leads wait.</span>' : '') + '</p>';
     if (total) html += '<div class="row" role="group" aria-label="Show leads">' + [['', 'All (' + total + ')']].concat(Object.keys(LEAD_STATUS).map(function (k) { return [k, LEAD_STATUS[k][0] + ' (' + (d.counts[k] || 0) + ')']; })).map(function (f) {
       return '<button class="btn btn-s' + (leadFilter === f[0] ? ' btn-p' : '') + '" data-mlf="' + f[0] + '" aria-pressed="' + (leadFilter === f[0]) + '">' + esc(f[1]) + '</button>'; }).join('') + '</div>';
-    if (total) html += '<div class="field" style="max-width:360px"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>';
+    if (total) html += '<div class="field field-narrow"><label for="ml-q" class="small">Find a lead</label><input id="ml-q" type="search" placeholder="Name, email, phone, note or answer" value="' + esc(leadSearch) + '"></div>';
     var qtext = leadSearch.trim().toLowerCase(), qdigits = qtext.replace(/[^0-9]/g, '');
     var matches = function (l) {
       if (!qtext) return true;
@@ -2727,6 +2727,7 @@
       if (labelRows.length) html += '<div class="card"><div class="card-h"><h3>Labels, last 30 days</h3></div><div class="tw"><table><thead><tr><th>Label</th><th>Posts</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Per post</th></tr></thead><tbody>' +
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
+      html += rhythmCard(d);
       html += igGrid(d.posts);
       html += postDaysCard(d);
       html += repostCard(d);
@@ -3024,6 +3025,39 @@
     return pub.filter(function (p) { return !(p.message && recent[p.message.trim().toLowerCase()]); })
       .map(function (p) { return { p: p, score: score(p) }; }).filter(function (x) { return x.score > 0 && x.score >= median; })
       .sort(function (a, b) { return b.score - a.score; }).slice(0, 5);
+  }
+  // Posting rhythm: posts published per week over the last 12 weeks (Monday to Sunday), with the average score per post,
+  // so gaps and the link between how often and how well the client posts are easy to see.
+  function postingWeeks(posts, now) {
+    var d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7);
+    var weeks = [];
+    for (var i = 11; i >= 0; i--) { var st = new Date(d); st.setDate(d.getDate() - 7 * i); weeks.push({ start: st, posts: 0, score: 0, scored: 0 }); }
+    posts.forEach(function (p) {
+      if (!p.published_at || (p.status !== 'published' && p.status !== 'partly_published')) return;
+      var t = Date.parse(p.published_at);
+      for (var j = weeks.length - 1; j >= 0; j--) if (t >= weeks[j].start.getTime()) {
+        var end = new Date(weeks[j].start); end.setDate(end.getDate() + 7);
+        if (t < end.getTime()) {
+          weeks[j].posts++;
+          var keys = Object.keys(p.metrics || {});
+          if (keys.length) { weeks[j].scored++; weeks[j].score += keys.reduce(function (n, k) { var x = p.metrics[k]; return n + (x.likes || 0) + 2 * (x.comments || 0) + 3 * (x.shares || 0); }, 0); }
+        }
+        break;
+      }
+    });
+    return weeks;
+  }
+  function rhythmCard(d) {
+    var w = postingWeeks(d.posts, Date.now()), total = w.reduce(function (n, x) { return n + x.posts; }, 0);
+    if (!total) return '';
+    var mx = Math.max.apply(null, w.map(function (x) { return x.posts; })), empty = w.filter(function (x) { return !x.posts; }).length;
+    return '<div class="card"><div class="card-h"><h3>Posting rhythm, last 12 weeks</h3><span class="small muted">' + num(total) + ' posts, about ' + (Math.round(total / 12 * 10) / 10) + ' a week' + (empty ? '; ' + empty + (empty === 1 ? ' week' : ' weeks') + ' with none' : '') + '</span></div>' +
+      '<div class="card-b"><div class="rhythm" role="img" aria-label="Posts per week, last 12 weeks: ' + w.map(function (x) { return x.posts; }).join(', ') + '">' + w.map(function (x) {
+        var avg = x.scored ? Math.round(x.score / x.scored) : null, label = x.start.toLocaleDateString([], { month: 'short', day: 'numeric' });
+        return '<div class="rh-col" title="Week of ' + esc(label) + ': ' + x.posts + (x.posts === 1 ? ' post' : ' posts') + (avg != null ? ', average score ' + avg : '') + '">' +
+          '<span class="rh-n">' + (x.posts || '') + '</span><div class="rh-bar rh-h' + (x.posts ? Math.max(1, Math.round(x.posts / mx * 10)) : 0) + (x.posts ? '' : ' rh-none') + '"></div>' +
+          '<span class="rh-avg">' + (avg != null ? avg : '') + '</span><span class="rh-w">' + esc(label) + '</span></div>';
+      }).join('') + '</div><p class="small muted">Bars: posts published each week (weeks start Monday). Number under each bar: average score per post (likes + 2× comments + 3× shares), where numbers were read back.</p></div></div>';
   }
   var againOpen = false;
   function repostCard(d) {
