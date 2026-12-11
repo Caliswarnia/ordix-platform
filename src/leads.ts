@@ -7,7 +7,7 @@
 //   GET  /api/clients/:id/leads              leads (newest 300), counts, Pages read          ads: view
 //   POST /api/clients/:id/leads/sync         read new leads now                              ads: edit
 //   GET  /api/clients/:id/leads/csv          CSV download (server.ts)                         ads: view
-//   POST /api/leads/:id {status?, note?, assignedTo?}   mark, note or assign a lead ('' unassigns; emails the assignee)   ads: edit
+//   POST /api/leads/:id {status?, note?, assignedTo?, followUpOn?}   mark, note, assign a lead ('' unassigns; emails the assignee) or set a follow-up date (YYYY-MM-DD, '' clears; 096)   ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
@@ -33,6 +33,7 @@ import { MetaError, type Meta, type MetaLead } from './meta.ts';
 import type { Mailer } from './mail.ts';
 
 type Member = SignedIn & { workspace: Workspace };
+type Nudged = { id: string; name: string; formName: string; at: string; assignedTo?: string | null; followUpOn?: string };
 type Fresh = { id: string; name: string; email: string; formName: string; at: string };
 interface Reply { enabled: boolean; replyTo: string; subject: string; body: string; client: string; agency: string }
 interface Connections { accessToken(connectionId: string): Promise<string>; adsData?(clientId: string): Promise<Record<string, any>> }
@@ -181,7 +182,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const d = as<{ leads: unknown[]; counts: Record<string, number>; pages: unknown[]; edit: boolean }>(m, `SELECT json_build_object(
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
-          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to, 'source', source,
+          'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to, 'source', source, 'followUpOn', follow_up_on,
           'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e
             WHERE e.client_id = l.client_id AND e.erased_at IS NULL AND (e.submitted_at, e.id) < (l.submitted_at, l.id)
               AND ((l.email <> '' AND lower(trim(e.email)) = lower(trim(l.email)))
@@ -257,29 +258,33 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return n;
   }
 
-  /** Once a day from 14:00 UTC: emails the team with Ads edit access the client's leads still new after a day (last 30 days).
-   *  The day is claimed before sending, so two servers never both send. Returns the number of clients reminded. */
+  /** Once a day from 14:00 UTC: emails the team with Ads edit access the client's leads still new after a day (last 30 days)
+   *  and follow-ups due today or overdue (up to 60 days; not won or ruled out). The day is claimed before sending, so
+   *  two servers never both send. Returns the number of clients reminded. */
   async function nudge(): Promise<number> {
     if (!o.mailer?.enabled || now().getUTCHours() < 14) return 0;
-    const due = q<{ client: string; leads: { id: string; name: string; formName: string; at: string; assignedTo?: string | null }[] }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
-        'leads', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'formName', l.form_name, 'at', l.submitted_at, 'assignedTo', l.assigned_to) ORDER BY l.submitted_at) FROM ad_leads l
-                  WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days'))), '[]')
+    const waitingSql = `l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days'`;
+    const followSql = `l.client_id = cl.id AND l.status NOT IN ('won', 'not_fit') AND l.erased_at IS NULL AND l.follow_up_on <= (:'t'::timestamptz AT TIME ZONE 'UTC')::date
+      AND l.follow_up_on > (:'t'::timestamptz AT TIME ZONE 'UTC')::date - 60`;
+    const due = q<{ client: string; leads: Nudged[] | null; follow: Nudged[] | null }[]>(`SELECT coalesce(json_agg(json_build_object('client', cl.id,
+        'leads', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'formName', l.form_name, 'at', l.submitted_at, 'assignedTo', l.assigned_to) ORDER BY l.submitted_at) FROM ad_leads l WHERE ${waitingSql}),
+        'follow', (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'formName', l.form_name, 'at', l.submitted_at, 'assignedTo', l.assigned_to, 'followUpOn', l.follow_up_on) ORDER BY l.follow_up_on, l.submitted_at) FROM ad_leads l WHERE ${followSql}))), '[]')
       FROM clients cl WHERE cl.archived_at IS NULL AND agency_may_act(cl.agency_id)
-        AND EXISTS (SELECT 1 FROM ad_leads l WHERE l.client_id = cl.id AND l.status = 'new' AND l.erased_at IS NULL AND l.submitted_at < :'t'::timestamptz - interval '1 day' AND l.submitted_at > :'t'::timestamptz - interval '30 days')
+        AND (EXISTS (SELECT 1 FROM ad_leads l WHERE ${waitingSql}) OR EXISTS (SELECT 1 FROM ad_leads l WHERE ${followSql}))
         AND NOT EXISTS (SELECT 1 FROM ad_lead_nudges x WHERE x.client_id = cl.id AND x.sent_on >= (:'t'::timestamptz AT TIME ZONE 'UTC')::date);`, { t: now().toISOString() });
     let n = 0;
     for (const d of due.slice(0, 200)) {
       const claimed = q<boolean>(`WITH c AS (INSERT INTO ad_lead_nudges (client_id, agency_id, sent_on, leads) SELECT id, agency_id, (:'t'::timestamptz AT TIME ZONE 'UTC')::date, :'n'::int FROM clients WHERE id = :'c'::uuid
           ON CONFLICT (client_id) DO UPDATE SET sent_on = EXCLUDED.sent_on, leads = EXCLUDED.leads WHERE ad_lead_nudges.sent_on < EXCLUDED.sent_on RETURNING 1)
-        SELECT to_json(EXISTS (SELECT 1 FROM c));`, { c: d.client, n: String(d.leads.length), t: now().toISOString() });
+        SELECT to_json(EXISTS (SELECT 1 FROM c));`, { c: d.client, n: String((d.leads ?? []).length + (d.follow ?? []).length), t: now().toISOString() });
       if (!claimed) continue;
-      await remind(d.client, d.leads); n++;
+      await remind(d.client, d.leads ?? [], d.follow ?? []); n++;
     }
     return n;
   }
   /** Each teammate is reminded of the waiting leads assigned to them plus the unassigned ones (or ones whose assignee
    *  can no longer work them); nobody gets an email with nothing in it. */
-  async function remind(clientId: string, all: { id: string; name: string; formName: string; at: string; assignedTo?: string | null }[]) {
+  async function remind(clientId: string, all: Nudged[], follow: Nudged[] = []) {
     const d = q<{ to: string[]; client: string; agency: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name,
         'to', (SELECT coalesce(json_agg(DISTINCT pe.email), '[]') FROM memberships m JOIN people pe ON pe.id = m.person_id
                WHERE m.agency_id = c.agency_id AND m.active AND (m.client_id IS NULL OR m.client_id = c.id) AND has_access(m.id, 'ads', 'edit')))
@@ -289,15 +294,23 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     const line = (l: { name: string; formName: string; at: string }) => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}, waiting ${days(l.at)} day${days(l.at) === 1 ? '' : 's'}`;
     const link = `${base()}/?client=${clientId}&tab=media`;
     const team = new Set(d.to.map(e => e.toLowerCase()));
+    const mine = (to: string) => (l: Nudged) => !l.assignedTo || !team.has(l.assignedTo) || l.assignedTo === to.toLowerCase();
+    const dueLine = (l: Nudged) => `${l.name || 'No name given'}${l.formName ? ` (${l.formName})` : ''}, follow up ${l.followUpOn! < now().toISOString().slice(0, 10) ? `was due ${new Date(l.followUpOn + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}` : 'today'}`;
     for (const to of d.to) {
-      const waiting = all.filter(l => !l.assignedTo || !team.has(l.assignedTo) || l.assignedTo === to.toLowerCase());
-      if (!waiting.length) continue;
-      const subject = `${d.client}: ${waiting.length === 1 ? '1 lead' : `${waiting.length} leads`} still waiting for a reply`;
-      const more = waiting.length > 20 ? `\nand ${waiting.length - 20} more` : '';
+      const waiting = all.filter(mine(to)), fu = follow.filter(mine(to)).filter(l => !waiting.some(w => w.id === l.id));
+      if (!waiting.length && !fu.length) continue;
+      const subject = `${d.client}: ${[waiting.length ? `${waiting.length === 1 ? '1 lead' : `${waiting.length} leads`} still waiting for a reply` : '',
+        fu.length ? `${fu.length === 1 ? '1 follow-up' : `${fu.length} follow-ups`} due` : ''].filter(Boolean).join(', ')}`;
+      const more = waiting.length > 20 ? `\nand ${waiting.length - 20} more` : '', fuMore = fu.length > 20 ? `\nand ${fu.length - 20} more` : '';
       const items = waiting.slice(0, 20).map(l => ({ text: line(l), url: linkFor(l.id, clientId, to) }));
-      const text = `These leads from ${d.client}'s lead forms are still marked New after a day:\n\n${items.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${more}\n\nLeads reached within a day are far more likely to turn into hires. Mark each one Contacted once you reach them: ${link}`;
-      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>Still marked New after a day:</p><ul>${items.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Mark contacted</a></li>`).join('')}</ul>` +
-        (more ? `<p>${esc(more.trim())}</p>` : '') + `<p>Each “Mark contacted” link works for 7 days, only for you.</p><p><a href="${esc(link)}">See all leads</a></p></div>`;
+      const fuItems = fu.slice(0, 20).map(l => ({ text: dueLine(l), url: linkFor(l.id, clientId, to) }));
+      const text = [waiting.length ? `These leads from ${d.client}'s lead forms are still marked New after a day:\n\n${items.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${more}` : '',
+        fu.length ? `Follow-ups due:\n\n${fuItems.map(x => `${x.text}\n  Update: ${x.url}`).join('\n')}${fuMore}` : ''].filter(Boolean).join('\n\n') +
+        (waiting.length ? `\n\nLeads reached within a day are far more likely to turn into hires. Mark each one Contacted once you reach them: ${link}` : `\n\nChange or clear the follow-up date on the lead once it's done: ${link}`);
+      const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2>` +
+        (waiting.length ? `<p>Still marked New after a day:</p><ul>${items.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Mark contacted</a></li>`).join('')}</ul>` + (more ? `<p>${esc(more.trim())}</p>` : '') : '') +
+        (fu.length ? `<p>Follow-ups due:</p><ul>${fuItems.map(x => `<li>${esc(x.text)} · <a href="${esc(x.url)}">Update</a></li>`).join('')}</ul>` + (fuMore ? `<p>${esc(fuMore.trim())}</p>` : '') : '') +
+        `<p>Each link works for 7 days, only for you.</p><p><a href="${esc(link)}">See all leads</a></p></div>`;
       await o.mailer!.send({ to, subject, text, html, fromName: d.agency }).catch(e => console.error('lead reminder email', (e as Error).message));
     }
   }
@@ -557,12 +570,23 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     if (note !== null && note.length > 2000) throw new AuthError(400, 'Keep the note to 2,000 characters');
     const assign = b.assignedTo === undefined ? null : String(b.assignedTo).trim().toLowerCase();
     if (assign && !adsTeam(l.clientId).some(t => t.email === assign)) throw new AuthError(400, 'Assign it to someone who can work this client’s leads');
+    let follow: string | null = null;
+    if (b.followUpOn !== undefined) {
+      follow = String(b.followUpOn ?? '').trim();
+      if (follow) {
+        const t = Date.parse(follow + 'T00:00:00Z'), today = Date.parse(now().toISOString().slice(0, 10) + 'T00:00:00Z');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(follow) || Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== follow) throw new AuthError(400, 'Choose a follow-up date');
+        if (t < today - 86400_000 || t > today + 366 * 86400_000) throw new AuthError(400, 'Choose a follow-up date from today to a year ahead');
+      }
+    }
     const before = assign === null ? null : as<string | null>(m, `SELECT to_json(assigned_to) FROM ad_leads WHERE id = :'l'::uuid;`, { l: id });
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
       UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END,
         assigned_to = CASE WHEN :'ha' = '1' THEN nullif(:'a', '') ELSE assigned_to END, assigned_at = CASE WHEN :'ha' = '1' THEN now() ELSE assigned_at END,
+        follow_up_on = CASE WHEN :'hf' = '1' THEN nullif(:'f', '')::date ELSE follow_up_on END,
         updated_by = :'actor', updated_at = now()
-      WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '', ha: assign === null || assign === before ? '0' : '1', a: assign ?? '' });
+      WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '', ha: assign === null || assign === before ? '0' : '1', a: assign ?? '',
+        hf: follow === null ? '0' : '1', f: follow ?? '' });
     if (assign && assign !== before && assign !== m.email.toLowerCase()) await tellAssigned(l.clientId, id, assign, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
     const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
     return { ok: true, quality };

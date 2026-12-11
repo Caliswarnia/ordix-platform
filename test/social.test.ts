@@ -811,6 +811,34 @@ test('daily reminder about waiting leads: from 14:00 UTC, once a day per client,
   assert.ok(mails.slice(before).some(m => m.subject.startsWith('Nudge Staffing')), 'the next day again');
 });
 
+test('lead follow-ups: a date on a lead, listed in the daily reminder when due or overdue; won and future ones left out', async () => {
+  const { createLeads } = await import('../src/leads.ts');
+  const c = (await owner('POST', '/api/clients', { name: 'Follow Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at, contacted_at) SELECT agency_id, id, x.e, 'Apply', x.n, x.s, now() - interval '2 hours', now() - interval '1 hour'
+    FROM clients, (VALUES ('fu1', 'Today Tia', 'contacted'), ('fu2', 'Late Lou', 'qualified'), ('fu3', 'Won Wes', 'won'), ('fu4', 'Later Lee', 'contacted')) x(e, n, s) WHERE id = '${c}'; SELECT 'null'::json;`);
+  const ids = (await owner('GET', `/api/clients/${c}/leads`)).data.leads.reduce((a: any, l: any) => ({ ...a, [l.name]: l.id }), {});
+  const today = new Date().toISOString().slice(0, 10), day = (n: number) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10);
+  assert.equal((await owner('POST', `/api/leads/${ids['Today Tia']}`, { followUpOn: '2026-02-31' })).status, 400);
+  assert.equal((await owner('POST', `/api/leads/${ids['Today Tia']}`, { followUpOn: day(-10) })).status, 400, 'not in the past');
+  assert.equal((await other('POST', `/api/leads/${ids['Today Tia']}`, { followUpOn: today })).status, 404);
+  for (const [n, d] of [['Today Tia', today], ['Won Wes', today], ['Later Lee', day(3)]]) assert.equal((await owner('POST', `/api/leads/${ids[n]}`, { followUpOn: d })).status, 200);
+  query(cfg, `UPDATE ad_leads SET follow_up_on = (now() AT TIME ZONE 'UTC')::date - 5 WHERE id = '${ids['Late Lou']}'; SELECT 'null'::json;`);
+  const l = (await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'Today Tia');
+  assert.equal(l.followUpOn, today);
+  const mails: any[] = []; const clock = new Date(); clock.setUTCHours(15, 0, 0, 0);
+  const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example',
+    mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any, now: () => clock });
+  await leads.nudge();
+  const mine = mails.filter(m => m.subject.startsWith('Follow Staffing') && m.to === 'owner@ordix.example');
+  assert.equal(mine.length, 1, JSON.stringify(mails.map(m => m.subject)));
+  assert.equal(mine[0].subject, 'Follow Staffing: 2 follow-ups due');
+  assert.match(mine[0].text, /Late Lou \(Apply\), follow up was due/);
+  assert.match(mine[0].text, /Today Tia \(Apply\), follow up today/);
+  assert.doesNotMatch(mine[0].text, /Won Wes|Later Lee|still marked New/);
+  assert.equal((await owner('POST', `/api/leads/${ids['Today Tia']}`, { followUpOn: '' })).status, 200);
+  assert.equal((await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'Today Tia').followUpOn, null, 'cleared');
+});
+
 test('one-tap lead links in emails: per recipient, update the lead without signing in, 7 days, only while the recipient has Ads edit', async () => {
   const { createLeads } = await import('../src/leads.ts');
   const c7 = (await owner('POST', '/api/clients', { name: 'Link Staffing' })).data.id;
