@@ -3963,7 +3963,7 @@
         '<p class="small" style="margin-bottom:0">Is it made for kids? (YouTube requires an answer)</p><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-n"' + (p.youtube_kids === false ? ' checked' : '') + '> No, it’s not made for kids</label><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-y"' + (p.youtube_kids === true ? ' checked' : '') + '> Yes, it’s made for kids</label>' +
         '<label class="row small"><input type="checkbox" id="pc-yt-ai"' + (p.youtube_synthetic ? ' checked' : '') + '> It has realistic altered or AI-made content (YouTube labels it)</label></fieldset></div>' +
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
-      '<details class="field" id="pc-nt"' + (p.network_texts && Object.keys(p.network_texts).length ? ' open' : '') + '><summary class="small"><b>Different text per network (optional)</b></summary><p class="small muted">Leave a box empty to use the text above there. Handy for a short version on X or a longer one on LinkedIn.</p><div id="pc-nt-box"></div></details>' +
+      '<details class="field" id="pc-nt"' + (p.network_texts && Object.keys(p.network_texts).length ? ' open' : '') + '><summary class="small"><b>Different text per network (optional)</b></summary><p class="small muted">Leave a box empty to use the text above there. Handy for a short version on X or a longer one on LinkedIn.</p><div id="pc-nt-box"></div><button type="button" class="btn btn-s" id="pc-nt-ai">Adapt for each network with AI</button></details>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
       '<div class="field"><label for="pc-rep">Repeat (optional)</label><div class="row"><select id="pc-rep">' + [[0, 'Don’t repeat'], [1, 'Every week'], [2, 'Every 2 weeks'], [4, 'Every 4 weeks'], [8, 'Every 8 weeks'], [12, 'Every 12 weeks']].map(function (o) {
@@ -4160,6 +4160,18 @@
     }
     ntDraw();
     $('pc-nt-box').addEventListener('input', function () { label(); });
+    $('pc-nt-ai').addEventListener('click', function () {
+      var btn = this, ns = checkedNets();
+      if (!$('pc-msg').value.trim()) return toast('Write the main text first');
+      if (ns.length < 2) return toast('Tick two or more networks');
+      btn.disabled = true; btn.textContent = 'Writing…';
+      api('POST', '/api/clients/' + composer.clientId + '/studio/adapt', { text: $('pc-msg').value, link: $('pc-link').value, networks: ns }).then(function (r) {
+        btn.disabled = false; btn.textContent = 'Adapt for each network with AI';
+        if (r.status !== 200) return toast(r.data.error || 'That didn’t work');
+        ntSync(); Object.keys(r.data.texts).forEach(function (n) { ntext[n] = r.data.texts[n]; }); ntDraw(); label();
+        toast('Filled ' + Object.keys(r.data.texts).length + ' networks; check them before posting' + (r.data.tooLong.length ? ' (' + r.data.tooLong.map(function (n) { return NT_NAME[n]; }).join(', ') + ' came back too long and was left as is)' : ''));
+      });
+    });
     Object.keys(NT_IDS).forEach(function (n) { if ($(NT_IDS[n])) $(NT_IDS[n]).addEventListener('change', ntDraw); });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';

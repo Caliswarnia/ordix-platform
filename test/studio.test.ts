@@ -41,6 +41,7 @@ const fakeAi = (async (input: string | URL | Request, init?: RequestInit) => {
     if (url.includes('/v1/models/')) return url.endsWith('/nope') ? json({ error: { message: 'model not found' } }, 404) : json({ id: url.split('/').pop(), object: 'model' });
     if (url.endsWith('/v1/images/generations')) return json({ data: [{ b64_json: PNG }] });
     if (String(body?.instructions ?? '').includes('"alts"')) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ alts: ['Two  forklift drivers loading pallets in a bright warehouse.', 'A hiring banner reading "Start Monday".'] }) }] }], usage: { input_tokens: 2000, output_tokens: 40 } });
+    if (String(body?.instructions ?? '').includes('{"texts":')) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ texts: { x: 'Forklift drivers wanted in Dallas. Apply today!', linkedin: 'We are hiring forklift drivers in Dallas. Day and night shifts, weekly pay. Apply today.', bluesky: 'y'.repeat(400) } }) }] }], usage: { input_tokens: 80, output_tokens: 60 } });
     if (String(body?.instructions ?? '').includes('"options"')) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ options: ['Staff by Monday.', 'Need help fast? We fill shifts.', 'Temp staff, this week.'] }) }] }], usage: { input_tokens: 50, output_tokens: 30 } });
     const posts = { posts: [{ text: 'Need warehouse staff by Monday? We fill shifts fast.' }, { text: 'Dallas employers: reliable temp staff, ready this week.' }, { text: 'x'.repeat(270) }] };
     return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '```json\n' + JSON.stringify(posts) + '\n```' }] }], usage: { input_tokens: 300, output_tokens: 120 } });
@@ -305,6 +306,19 @@ test('reply ideas for a comment: three options from the client’s AI, with the 
   assert.match(sent.instructions, /Facebook posts/); assert.match(sent.instructions, /Never invent facts/);
   assert.match(sent.input, /Post:\nWe are hiring forklift drivers/); assert.match(sent.input, /Comment by Sam:\nWhat does it pay\?/);
   assert.equal(query<number>(cfg, `SELECT count(*) FROM social_replies;`), replies, 'nothing is sent');
+});
+
+test('adapt a post for each network: one version per ticked network from the client’s AI; too long ones left out; nothing stored', async () => {
+  const path = `/api/clients/${echelon}/studio/adapt`;
+  assert.equal((await viewer('POST', path, { text: 'Hi', networks: ['x', 'linkedin'] })).status, 403, 'social edit is needed');
+  assert.equal((await owner('POST', path, { text: '', networks: ['x', 'linkedin'] })).status, 400);
+  assert.equal((await owner('POST', path, { text: 'Hi', networks: ['x'] })).status, 400, 'two networks or more');
+  const r = await owner('POST', path, { text: 'We are hiring forklift drivers in Dallas', link: 'https://example.com/jobs', networks: ['x', 'linkedin', 'bluesky', 'nope'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(Object.keys(r.data.texts).sort(), ['linkedin', 'x']); assert.deepEqual(r.data.tooLong, ['bluesky']);
+  const sent = calls.at(-1)!.body;
+  assert.match(sent.instructions, /- x: X, up to 250 characters/); assert.match(sent.instructions, /- linkedin: LinkedIn, up to 3000/); assert.doesNotMatch(sent.instructions, /nope/);
+  assert.match(sent.instructions, /don't write it in the text/); assert.match(sent.input, /Post:\nWe are hiring forklift drivers in Dallas/);
 });
 
 test('message ideas for a lead: three options from the client’s AI, from the form and answers; contact details stay out', async () => {

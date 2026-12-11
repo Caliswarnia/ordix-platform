@@ -68,6 +68,7 @@
 //   GET  /api/clients/:id/social-comments comments on published posts, open ones first   social: view
 //   POST /api/social-comments/:id/reply   { text } reply publicly as the page   social: approve, or edit when live actions are immediate
 //   POST /api/leads/:id/message-ideas {channel: email|text}  three first messages from the client's AI, nothing stored or sent   ads: edit
+//   POST /api/clients/:id/studio/adapt {text, link, networks}  a version of the post per network from the client's AI, nothing stored   social: edit
 //   POST /api/social-comments/:id/reply-ideas  three reply options from the client's AI, nothing stored or sent   social: edit
 //   POST /api/social-comments/:id/done|reopen  mark handled without replying   social: edit
 //   GET/POST /api/clients/:id/saved-replies, POST /api/saved-replies/:id/remove   saved replies to comments (savedreplies.ts)   social: view / edit
@@ -696,6 +697,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
         return o.studio.connect(m, clientId, { provider: str(b, 'provider'), model: str(b, 'model', 100), imageModel: str(b, 'imageModel', 100), key: typeof b.key === 'string' ? b.key.slice(0, 400) : '', purpose: str(b, 'purpose', 10) });
       }
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'ai' && parts[5] === 'disconnect' && parts.length === 6) { o.studio.disconnect(m, clientId, str(await body(req), 'purpose', 10)); return { ok: true }; }
+      if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'adapt' && parts.length === 5) return o.studio.adapt(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'assist' && parts.length === 5) { const b = await body(req); return o.studio.assist(m, clientId, b as never); }
       if (method === 'POST' && parts[3] === 'alt-text' && parts.length === 4) return o.studio.describeImages(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'studio' && parts[4] === 'generate' && parts.length === 5) {

@@ -332,6 +332,44 @@ ${c.body.slice(0, 2000)}`);
     return { options, provider: who.provider, own: who.own };
   }
 
+  /** Each network's character limit and style, for adapting one post to several networks. */
+  const ADAPT: Record<string, [string, number, string]> = {
+    facebook: ['Facebook', 2200, 'conversational, a clear call to action'], instagram: ['Instagram', 2200, 'visual and friendly, a few relevant hashtags at the end, no clickable links (say "link in bio")'],
+    x: ['X', 250, 'very short and punchy, at most one hashtag'], linkedin: ['LinkedIn', 3000, 'professional, a little more detail, short paragraphs'],
+    threads: ['Threads', 450, 'casual and short'], bluesky: ['Bluesky', 280, 'casual and short, no hashtags'], pinterest: ['Pinterest', 480, 'descriptive, searchable keywords'],
+    google: ['Google Business Profile', 1400, 'plain and local, no hashtags'], tiktok: ['TikTok', 2000, 'casual, a hook first, a few hashtags'], youtube: ['YouTube', 4500, 'a clear description of the video'] };
+  /** A version of the post for each ticked network, from the client's AI; nothing stored. Versions over a network's limit are left out. */
+  async function adapt(m: Member, clientId: string, b: { text?: unknown; link?: unknown; networks?: unknown }) {
+    need(m, clientId, 'social', 'edit');
+    const text = String(b.text ?? '').trim().slice(0, 2200), link = String(b.link ?? '').trim().slice(0, 500);
+    const nets = [...new Set((Array.isArray(b.networks) ? b.networks : []).map(String))].filter(n => ADAPT[n]);
+    if (!text) throw new AuthError(400, 'Write the main text first');
+    if (nets.length < 2) throw new AuthError(400, 'Tick two or more networks');
+    const who = aiFor(clientId);
+    limit(clientId);
+    const r = await who_write(who, `You adapt a small business's social media post for each network, as the business. Keep the meaning, facts, offers and any [placeholders];
+never invent facts. ${link ? 'The post has a link that is added automatically on networks that show it; don\'t write it in the text.' : ''}
+Write one version per network, within its character limit:
+${nets.map(n => `- ${n}: ${ADAPT[n][0]}, up to ${ADAPT[n][1]} characters, ${ADAPT[n][2]}`).join('\n')}
+Reply with only JSON in this shape: {"texts":{${nets.map(n => `"${n}":"..."`).join(',')}}}.`,
+      `${facts(m, clientId)}
+
+Post:
+${text}`);
+    const json = r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1);
+    let got: Record<string, unknown> = {};
+    try { got = JSON.parse(json).texts ?? {}; } catch { /* handled below */ }
+    const texts: Record<string, string> = {}, tooLong: string[] = [];
+    for (const n of nets) {
+      const t = String(got[n] ?? '').trim();
+      if (!t) continue;
+      if (Array.from(t).length > ADAPT[n][1] + (n === 'x' || n === 'bluesky' ? 30 : 0)) { tooLong.push(n); continue; }
+      texts[n] = t;
+    }
+    if (!Object.keys(texts).length && !tooLong.length) throw new AuthError(502, `${AI_NAMES[who.provider]} didn’t answer in the expected form. Try again.`);
+    return { texts, tooLong, provider: who.provider, own: who.own };
+  }
+
   const ASSIST: Record<string, string> = {
     write: 'Write three different options for this post from the brief.',
     shorter: 'Rewrite the post three ways, each clearly shorter and punchier, keeping the meaning and any [placeholders].',
@@ -464,7 +502,7 @@ Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links 
       WHERE s.slug = :'s' AND s.status = 'published' AND c.archived_at IS NULL AND a.status = 'active';`, { s: slug });
   }
 
-  return { overview, connect, disconnect, generate, assist, replyIdeas, leadMessageIdeas, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
+  return { overview, connect, disconnect, generate, assist, adapt, replyIdeas, leadMessageIdeas, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
 }
 export type Studio = ReturnType<typeof createStudio>;
 
