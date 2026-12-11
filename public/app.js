@@ -2764,6 +2764,7 @@
   function previewPost(d) {
     var box = $('pc-prev'); if (!box) return;
     var msg = $('pc-msg').value.trim(), link = $('pc-link').value.trim(), img = $('pc-img').value.trim(), fc = $('pc-fc') ? $('pc-fc').value.trim() : '', vid = composer && composer.p.video_id;
+    var nImg = img ? 1 + ((composer && composer.p.more_images) || []).length : 0;
     var withLink = link && msg.indexOf(link) < 0 ? (msg ? msg + '\n\n' : '') + link : msg;
     var nets = [['pc-fb', 'facebook'], ['pc-ig', 'instagram'], ['pc-x', 'x'], ['pc-li', 'linkedin'], ['pc-gb', 'google'], ['pc-tt', 'tiktok'], ['pc-yt', 'youtube'], ['pc-th', 'threads'], ['pc-bs', 'bluesky'], ['pc-pi', 'pinterest']].filter(function (n) { return $(n[0]).checked; }).map(function (n) { return n[1]; });
     if (!nets.length || (!msg && !img && !vid)) { box.innerHTML = ''; return; }
@@ -2772,7 +2773,13 @@
       var tagged = lt && link ? tagLink(link, n, lt.campaign) : link, tag = function (t) { return tagged !== link ? t.split(link).join(tagged) : t; };
       var text = tag(n === 'facebook' && !img ? msg : withLink), notes = [];
       if (vid) { if (n === 'facebook') text = withLink; notes.push(n === 'facebook' ? 'Page video; the link is in the text.' : n === 'instagram' ? 'Posted as a Reel (also shown in the feed).' : n === 'x' ? 'Video up to 2 min 20 s.' : n === 'linkedin' ? 'Video from 3 s to 30 min.' : 'Video posts can’t go here (untick it).'); }
-      else if (n === 'facebook') notes.push(img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
+      else if (n === 'facebook') notes.push(nImg > 1 ? nImg + ' photos in one post; the link is in the text.' : img ? 'Photo post; the link is in the text.' : link ? 'The link shows as a preview card under the text.' : '');
+      if (nImg > 1 && !vid) {
+        if (n === 'instagram' || n === 'threads') notes.push('A carousel of ' + nImg + ' images.');
+        if (n === 'linkedin') notes.push(nImg + ' images in one post.');
+        if ((n === 'x' || n === 'bluesky') && nImg > 4) notes.push('Takes up to 4 images (too many images).');
+        if (n === 'google' || n === 'pinterest') notes.push('Takes one image; can’t go here with ' + nImg + '.');
+      }
       if (n === 'instagram') { notes.push('Links in captions aren’t clickable on Instagram.'); if (!img && !vid) notes.push('Needs an image or a video.'); }
       if (n === 'pinterest') { var pl = Array.from(msg).length; notes.push(vid ? 'Video Pins aren’t supported here yet; can’t go here.' : !img ? 'Needs an image.' : 'Pin title: ' + ((msg.split('\n').map(function (x) { return x.trim(); }).filter(Boolean)[0] || '(none)').slice(0, 100)) + '. ' + pl + ' / ' + d.pinterestLimit + ' characters' + (pl > d.pinterestLimit ? ' (too long)' : '') + (link ? '. The link opens from the Pin.' : '.')); }
       if (n === 'bluesky') { var bl = bsLen(text); notes.push(vid ? 'Bluesky video isn’t supported here yet; can’t go here.' : bl + ' / ' + d.blueskyLimit + ' characters' + (bl > d.blueskyLimit ? ' (too long)' : '') + '. Links and hashtags become clickable.'); }
@@ -2783,8 +2790,8 @@
       if (n === 'google') { text = tag(msg); if (msg.length > d.gbpLimit) notes.push('Over ' + num(d.gbpLimit) + ' characters (too long).'); if (link) notes.push('The link becomes a Learn more button.'); }
       if (tagged !== link) notes.push('Link tagged for tracking' + (n === 'facebook' && !img ? ': ' + tagged : '') + '.');
       if (fc && (n === 'facebook' || n === 'instagram' || n === 'linkedin')) notes.push('First comment: ' + fc.slice(0, 80) + (fc.length > 80 ? '…' : ''));
-      var bad = /too long|Needs an image|Needs a video|Needs a title|can’t go here/.test(notes.join(' '));
-      return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">[image]</span>' : vid ? '<span class="small muted">[video]</span>' : '') +
+      var bad = /too long|Needs an image|Needs a video|Needs a title|can’t go here|too many images/.test(notes.join(' '));
+      return '<div class="prev' + (bad ? ' prev-bad' : '') + '"><b class="small">' + esc(netName(n)) + '</b>' + (img ? '<span class="small muted">' + (nImg > 1 ? '[' + nImg + ' images]' : '[image]') + '</span>' : vid ? '<span class="small muted">[video]</span>' : '') +
         '<div class="post-txt small">' + esc(text.length > 600 ? text.slice(0, 600) + '…' : text) + '</div>' +
         (n === 'google' && link ? '<span class="pill">Learn more</span>' : '') + notes.filter(Boolean).map(function (t) { return '<div class="small muted">' + esc(t) + '</div>'; }).join('') + '</div>';
     }).join('') + '</div>';
@@ -2844,12 +2851,33 @@
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
       '<div class="field"><label for="pc-link">Link (optional)</label><input id="pc-link" type="url" placeholder="https://" value="' + esc(p.link_url) + '"></div>' +
       '<div class="field"><label for="pc-img">Image</label><div class="row"><input id="pc-img" class="grow" type="url" placeholder="https:// link, or upload" value="' + esc(p.image_url) + '">' +
-        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button><button type="button" class="btn btn-s" id="pc-vid-b">Video</button></div>' +
-        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-lib"></div><div id="pc-vid" class="small"></div></div>' +
+        '<label class="btn btn-s" for="pc-file">Upload</label><input id="pc-file" type="file" accept="image/jpeg,image/png" multiple hidden><button type="button" class="btn btn-s" id="pc-lib-b">Library</button><button type="button" class="btn btn-s" id="pc-vid-b">Video</button></div>' +
+        '<img id="pc-thumb" class="thumb" alt="" hidden><div id="pc-more"></div><span class="small muted">Once there’s an image, Upload and Library add more (up to 10: a carousel on Instagram and Threads, several photos on Facebook and LinkedIn, up to 4 on X and Bluesky).</span><div id="pc-lib"></div><div id="pc-vid" class="small"></div></div>' +
       '<div class="field"><label for="pc-at">When</label><input id="pc-at" type="datetime-local" value="' + esc(localInput(p.scheduled_at)) + '"><span class="small muted">Leave empty to post as soon as you send it.</span></div>' +
       '<div id="pc-prev" class="pc-prev"></div>' +
       '<p class="err" id="pc-err"></p><div class="row"><button type="button" class="btn" id="pc-save">Save draft</button><button class="btn btn-p" type="submit" id="pc-go">Post now</button></div></form></div>';
     var thumb = function () { var u = $('pc-img').value, t = $('pc-thumb'); var same = u.indexOf(location.origin + '/media/') === 0; t.hidden = !same; if (same) t.src = u; };
+    p.more_images = Array.isArray(p.more_images) ? p.more_images.slice() : [];
+    // The post's other images, in order after the first; each can be removed.
+    var showMore = function () {
+      var box = $('pc-more');
+      if (!p.more_images.length) { box.innerHTML = ''; return; }
+      box.innerHTML = '<p class="small more-note">' + (p.more_images.length + 1) + ' images, posted in this order (the one above first):</p><div class="lib-grid">' + p.more_images.map(function (u, i) {
+        var own = u.indexOf(location.origin + '/media/') === 0;   // only our own uploads can show here (the page loads no outside images)
+        return '<div class="lib-item">' + (own ? '<img src="' + esc(u) + '" alt="Image ' + (i + 2) + '" loading="lazy">' : '<span class="small more-link">' + (i + 2) + '. ' + esc(u) + '</span>') +
+          '<button type="button" class="btn btn-s" data-mx="' + i + '">Remove</button></div>'; }).join('') + '</div>';
+      box.querySelectorAll('[data-mx]').forEach(function (b) { b.addEventListener('click', function () { p.more_images.splice(+b.dataset.mx, 1); showMore(); label(); }); });
+    };
+    // Upload and Library fill the image field first, then add more images after it.
+    var addImage = function (u) {
+      var main = $('pc-img').value.trim();
+      if (!main || p.video_id) $('pc-img').value = u;
+      else if (u !== main && p.more_images.indexOf(u) < 0) {
+        if (p.more_images.length >= 9) { toast('Up to 10 images a post'); return; }
+        p.more_images.push(u);
+      }
+      p.video_id = ''; showVid(); thumb(); showMore(); label();
+    };
     var label = function () { var v = $('pc-at').value; $('pc-go').textContent = v && new Date(v).getTime() > Date.now() ? 'Schedule' : 'Post now'; $('pc-count').textContent = $('pc-msg').value.length + ' / 2,200';
       if ($('pc-x').checked) {
         var lk = $('pc-link').value.trim(), m = $('pc-msg').value, t = lk && m.indexOf(lk) < 0 ? m + '\n\n' + lk : m;
@@ -2922,7 +2950,7 @@
           return '<button type="button" class="lib-item" data-lib="' + n + '" title="' + esc((i.name || 'image') + ' · ' + when(i.at) + (i.used ? ' · used in ' + i.used + ' post' + (i.used === 1 ? '' : 's') : '')) + '"><img src="' + esc(i.url) + '" alt="' + esc(i.name || 'Image') + '" loading="lazy">' +
             (i.used ? '<span class="small muted">Used ' + i.used + '×</span>' : '<span class="small muted">Not used yet</span>') + '</button>'; }).join('') + '</div>';
         box.querySelectorAll('[data-lib]').forEach(function (b) { b.addEventListener('click', function () {
-          $('pc-img').value = r.data.images[+b.dataset.lib].url; p.video_id = ''; showVid(); box.innerHTML = ''; thumb(); label();
+          box.innerHTML = ''; addImage(r.data.images[+b.dataset.lib].url);
         }); });
       });
     });
@@ -2934,7 +2962,7 @@
         ' <span class="muted">(Facebook, Instagram Reel, X, LinkedIn)</span></span><button type="button" class="btn btn-s" id="pc-vid-x">Remove video</button></div>';
       $('pc-vid-x').addEventListener('click', function () { p.video_id = ''; showVid(); label(); });
     };
-    showVid();
+    showVid(); showMore();
     $('pc-vid-b').addEventListener('click', function () {
       var box = $('pc-lib');
       box.innerHTML = '<p class="small muted">Loading videos…</p>';
@@ -2946,23 +2974,29 @@
         box.innerHTML = '<div class="lib-grid">' + list.map(function (v, n) {
           return '<button type="button" class="lib-item" data-vid="' + n + '" title="' + esc(v.name || 'video') + '"><img src="' + esc(v.thumb) + '" alt="' + esc(v.name || 'Video') + '" loading="lazy"><span class="small muted">' + Math.round(v.duration) + ' s · ' + v.width + '×' + v.height + '</span></button>'; }).join('') + '</div>';
         box.querySelectorAll('[data-vid]').forEach(function (b) { b.addEventListener('click', function () {
-          var v = list[+b.dataset.vid]; p.video_id = v.id; $('pc-img').value = ''; box.innerHTML = ''; thumb(); showVid(v); label();
+          var v = list[+b.dataset.vid]; p.video_id = v.id; $('pc-img').value = ''; p.more_images = []; box.innerHTML = ''; thumb(); showMore(); showVid(v); label();
         }); });
       });
     });
     $('pc-img').addEventListener('input', function () { if ($('pc-img').value.trim() && p.video_id) { p.video_id = ''; showVid(); } });
+    // Several files can be chosen at once; they're uploaded one after another, in order.
     $('pc-file').addEventListener('change', function () {
-      var f = this.files[0]; if (!f) return;
-      if (f.size > 8 * 1024 * 1024) { $('pc-err').textContent = 'Images can be up to 8 MB'; return; }
-      var rd = new FileReader();
-      rd.onload = function () {
-        $('pc-err').textContent = 'Uploading…';
-        api('POST', '/api/clients/' + composer.clientId + '/media', { data: rd.result, name: f.name }).then(function (r) {
-          if (r.status !== 200) { $('pc-err').textContent = r.data.error; return; }
-          $('pc-err').textContent = ''; $('pc-img').value = r.data.url; p.video_id = ''; showVid(); thumb();
-        });
+      var files = Array.prototype.slice.call(this.files, 0, 10), input = this;
+      if (!files.length) return;
+      if (files.some(function (f) { return f.size > 8 * 1024 * 1024; })) { $('pc-err').textContent = 'Images can be up to 8 MB'; input.value = ''; return; }
+      var next = function (i) {
+        if (i >= files.length) { $('pc-err').textContent = ''; input.value = ''; return; }
+        var rd = new FileReader();
+        rd.onload = function () {
+          $('pc-err').textContent = 'Uploading' + (files.length > 1 ? ' ' + (i + 1) + ' of ' + files.length : '') + '…';
+          api('POST', '/api/clients/' + composer.clientId + '/media', { data: rd.result, name: files[i].name }).then(function (r) {
+            if (r.status !== 200) { $('pc-err').textContent = r.data.error; input.value = ''; return; }
+            addImage(r.data.url); next(i + 1);
+          });
+        };
+        rd.readAsDataURL(files[i]);
       };
-      rd.readAsDataURL(f);
+      next(0);
     });
     function collect() {
       p.page_id = $('pc-page') ? $('pc-page').value : '';

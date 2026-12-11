@@ -108,7 +108,7 @@ export function createReview(o: { db: DbConfig; social: Social; publicUrl: strin
     const d = q<{ agency: string; client: string; posts: any[]; recent: any[] }>(`SELECT json_build_object(
       'agency', (SELECT name FROM agencies WHERE id = :'a'::uuid), 'client', (SELECT name FROM clients WHERE id = :'c'::uuid),
       'posts', (SELECT coalesce(json_agg(json_build_object('id', p.id, 'networks', p.networks, 'message', p.message, 'link', nullif(p.link_url, ''),
-          'image', nullif(p.image_url, ''), 'videoId', p.video_id, 'firstComment', nullif(p.first_comment, ''), 'youtubeTitle', nullif(p.youtube_title, ''),
+          'image', nullif(p.image_url, ''), 'moreImages', p.more_images, 'videoId', p.video_id, 'firstComment', nullif(p.first_comment, ''), 'youtubeTitle', nullif(p.youtube_title, ''),
           'scheduledAt', p.scheduled_at, 'by', p.created_by) ORDER BY p.scheduled_at NULLS LAST, p.created_at), '[]')
         FROM social_posts p WHERE p.client_id = :'c'::uuid AND p.status = 'waiting_approval'),
       'recent', (SELECT coalesce(json_agg(x ORDER BY x.at DESC), '[]') FROM (SELECT d.decision, d.reviewer, d.comment, d.decided_at AS at, left(p.message, 120) AS message

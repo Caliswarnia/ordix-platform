@@ -190,6 +190,15 @@ test('posting to LinkedIn as the chosen page: escaped text with the link, an upl
   assert.match((await owner('POST', `/api/posts/${multi.data.id}/submit`, {})).data.error, /Connect the client’s X account first/);
 });
 
+test('several images go to LinkedIn as one multi-image post, uploaded in order', async () => {
+  const a = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'a.png' }), b = await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: 'b.png' });
+  calls.length = 0;
+  const r = await post('Meet the team', { image_url: a.data.url, more_images: [b.data.url] });
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 2, 'each image uploaded');
+  assert.deepEqual(calls.find(c => c.path === '/rest/posts')!.body.content, { multiImage: { images: [{ id: 'urn:li:image:C4E10AQF' }, { id: 'urn:li:image:C4E10AQF' }] } });
+});
+
 test('LinkedIn video: uploaded in the parts LinkedIn asks for, finalized with their ETags, then posted', async () => {
   const name = 'c'.repeat(32) + '.mp4', bytes = Buffer.from(Array.from({ length: 1001 }, (_, i) => i % 251));
   mkdirSync(join(mediaDir, 'video'), { recursive: true });

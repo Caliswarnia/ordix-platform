@@ -147,6 +147,18 @@ test('Threads posts: limits, text with the link as a card, a reply as the first 
   assert.deepEqual([m.views, m.likes, m.comments, m.shares, m.error], [900, 40, 6, 6, null]);
 });
 
+test('several images go to Threads as a carousel: one item per image, then the carousel with them', async () => {
+  calls.length = 0; statusSeq = [];
+  const r = await threads.post('long-1', '17841400000000001', { text: 'Our week', image: 'https://app.ordixit.com/media/a.png', images: ['https://app.ordixit.com/media/a.png', 'https://app.ordixit.com/media/b.png'] });
+  const made = calls.filter(c => c.method === 'POST' && c.url.endsWith('/17841400000000001/threads'));
+  assert.deepEqual(made.map(c => [c.body.get('media_type'), c.body.get('image_url'), c.body.get('is_carousel_item')]),
+    [['IMAGE', 'https://app.ordixit.com/media/a.png', 'true'], ['IMAGE', 'https://app.ordixit.com/media/b.png', 'true'], ['CAROUSEL', null, null]]);
+  const items = made.slice(0, 2).map(c => `c-${calls.indexOf(c) + 1}`);
+  assert.equal(made[2].body.get('children'), items.join(','));
+  assert.equal(made[2].body.get('text'), 'Our week');
+  assert.match(r.id, /^m-c-\d+$/);
+});
+
 test('a Threads sign-in in its last days is renewed for another 60 days; an expired one asks to reconnect', async () => {
   const c = query<{ id: string; ref: string }>(cfg, `SELECT json_build_object('id', id, 'ref', token_ref) FROM connections WHERE provider = 'threads' AND status = 'connected';`);
   const soon = new Date(Date.now() + 5 * 86400_000).toISOString(), old = new Date(Date.now() - 55 * 86400_000).toISOString();

@@ -33,8 +33,13 @@ export const GBP_LIMIT = 1500;
 const GBP_PER_DAY = 10;
 const TIKTOK_LABEL: Record<string, string> = { PUBLIC_TO_EVERYONE: 'Everyone', MUTUAL_FOLLOW_FRIENDS: 'Friends', FOLLOWER_OF_CREATOR: 'Followers', SELF_ONLY: 'Only me' };
 export const X_LIMIT = 280;
+/** Images in one post: up to 10 (Instagram's carousel limit), and up to 4 on X and Bluesky. */
+export const MAX_IMAGES = 10;
+const FOUR_IMAGES = 4;
+/** A post's images in order: the first (image_url) and the rest. */
+export const postImages = (p: { image_url?: string; more_images?: string[] | null }) => [p.image_url ?? '', ...(p.more_images ?? [])].filter(Boolean);
 export interface Post {
-  id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string;
+  id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string; more_images?: string[];
   first_comment: string; labels?: string[]; video_id?: string | null;
   tiktok_privacy?: string; tiktok_comments?: boolean; tiktok_duet?: boolean; tiktok_stitch?: boolean; tiktok_promo?: 'none' | 'own_brand' | 'paid_partnership';
   youtube_title?: string; youtube_privacy?: '' | 'public' | 'unlisted' | 'private'; youtube_kids?: boolean | null; youtube_synthetic?: boolean;
@@ -208,24 +213,29 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
                 ttm: ['own_brand', 'paid_partnership'].includes(s('tiktok_promo', 20)) ? s('tiktok_promo', 20) : 'none',
                 ytt: s('youtube_title', 100).replace(/[<>]/g, ''), ytp: ['public', 'unlisted', 'private'].includes(s('youtube_privacy', 20)) ? s('youtube_privacy', 20) : '',
                 ytk: b.youtube_kids === true ? 'true' : b.youtube_kids === false ? 'false' : '', yts: String(b.youtube_synthetic === true) };
+    const more = [...new Set((Array.isArray(b.more_images) ? b.more_images : []).map(x => String(x).trim()).filter(Boolean))].filter(u => u !== v.img);
+    if (more.length && !v.img) v.img = more.shift()!;
+    if (more.length > MAX_IMAGES - 1) throw new AuthError(400, `A post can have up to ${MAX_IMAGES} images`);
+    if (more.some(u => u.length > 500 || !/^https:\/\/\S+$/.test(u))) throw new AuthError(400, 'Links and images must start with https://');
+    const vm = JSON.stringify(more);
     if (v.vid) {
-      if (v.img) throw new AuthError(400, 'A post can have an image or a video, not both');
+      if (v.img) throw new AuthError(400, 'A post can have images or a video, not both');
       if (!/^[0-9a-f-]{36}$/i.test(v.vid) || !as<boolean>(m, `SELECT to_json(EXISTS (SELECT 1 FROM video_files WHERE id = :'v'::uuid AND client_id = :'c'::uuid AND status = 'ready'));`, { v: v.vid, c: clientId }))
         throw new AuthError(400, 'Choose a ready video from this client’s video library');
     }
     const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz, video_id = nullif(:'vid', '')::uuid,
-      labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb)),
+      labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb)), more_images = ARRAY(SELECT jsonb_array_elements_text(:'more'::jsonb)),
       tiktok_privacy = :'ttp', tiktok_comments = :'ttc'::boolean, tiktok_duet = :'ttd'::boolean, tiktok_stitch = :'tts'::boolean, tiktok_promo = :'ttm',
       youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean`;
     try {
       if (id) {
-        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, id, c: clientId });
+        const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, more: vm, id, c: clientId });
         if (!r) throw new AuthError(403, 'Only drafts can be edited, by someone with Social edit access');
         return r;
       }
       return as<Post>(m, `
         INSERT INTO social_posts (client_id) VALUES (:'c'::uuid) RETURNING id \\gset
-        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, c: clientId });
+        UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid RETURNING to_json(social_posts.*);`, { ...v, more: vm, c: clientId });
     } catch (e) {
       if (e instanceof AuthError) throw e;
       throw new AuthError(400, dbMessage(e, 'Check the post'));
@@ -247,11 +257,19 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (p.networks.includes('linkedin') && (vf.duration < 3 || vf.duration > 1800 || mb > 500)) throw new AuthError(400, 'LinkedIn takes videos from 3 seconds to 30 minutes, up to 500 MB');
     }
     if (p.networks.includes('instagram') && !p.image_url && !p.video_id) throw new AuthError(400, 'Instagram posts need an image or a video');
+    const imgs = postImages(p), many = imgs.length > 1;
+    if (many) {
+      if (p.video_id) throw new AuthError(400, 'A post can have images or a video, not both');
+      if (imgs.length > MAX_IMAGES) throw new AuthError(400, `A post can have up to ${MAX_IMAGES} images`);
+      if (p.networks.includes('google')) throw new AuthError(400, 'Google Business Profile posts take one image; untick it or keep one image');
+      if (p.networks.includes('pinterest')) throw new AuthError(400, 'Pins here take one image; untick Pinterest or keep one image');
+      for (const n of ['x', 'bluesky'] as const) if (p.networks.includes(n) && imgs.length > FOUR_IMAGES) throw new AuthError(400, `${n === 'x' ? 'X' : 'Bluesky'} takes up to ${FOUR_IMAGES} images a post`);
+    }
     if (p.networks.includes('x')) {
       if (!xAccount(p.client_id)) throw new AuthError(400, 'Connect the client’s X account first (Connected accounts)');
       const n = xLength(xText(p));
       if (n > X_LIMIT) throw new AuthError(400, `X posts can be up to ${X_LIMIT} characters (a link counts as 23); this one is ${n}`);
-      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For X, upload the image in ' + BRAND);
+      if (imgs.some(u => !localMedia(u))) throw new AuthError(400, `For X, upload the image${many ? 's' : ''} in ` + BRAND);
     }
     if (p.networks.includes('google')) {
       if (!gbpLocation(p.client_id)) throw new AuthError(400, 'Choose the client’s Business Profile location first (Connected accounts, Google)');
@@ -271,7 +289,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       if (p.video_id) throw new AuthError(400, 'Bluesky video isn’t supported here yet; untick Bluesky for video posts');
       const n = blueskyLength(xText(p));
       if (n > BLUESKY_LIMIT) throw new AuthError(400, `Bluesky posts can be up to ${BLUESKY_LIMIT} characters; this one is ${n}`);
-      if (p.image_url) { const img = localFile(p.image_url); if (!img) throw new AuthError(400, 'For Bluesky, upload the image in ' + BRAND); if (img.body.length > BLUESKY_IMAGE_BYTES) throw new AuthError(400, 'Bluesky takes images up to 1 MB'); }
+      for (const u of imgs) { const img = localFile(u); if (!img) throw new AuthError(400, `For Bluesky, upload the image${many ? 's' : ''} in ` + BRAND); if (img.body.length > BLUESKY_IMAGE_BYTES) throw new AuthError(400, 'Bluesky takes images up to 1 MB'); }
       if (p.first_comment?.trim() && blueskyLength(p.first_comment.trim()) > BLUESKY_LIMIT) throw new AuthError(400, `The first comment is a Bluesky reply too: up to ${BLUESKY_LIMIT} characters`);
     }
     if (p.networks.includes('threads')) {
@@ -300,7 +318,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     }
     if (p.networks.includes('linkedin')) {
       if (!linkedInPage(p.client_id)) throw new AuthError(400, 'Connect the client’s LinkedIn page first (Connected accounts)');
-      if (p.image_url && !localMedia(p.image_url)) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
+      if (imgs.some(u => !localMedia(u))) throw new AuthError(400, `For LinkedIn, upload the image${many ? 's' : ''} in ` + BRAND);
     }
   }
   /** A ready library video's public address (Meta fetches it from there) and length. */
@@ -350,8 +368,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
           try {
             const pn = forNet(n);
             results[n] = n === 'facebook'
-              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined, video })
-              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url || undefined, video });
+              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined, images: postImages(p), video })
+              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url || undefined, images: postImages(p), video });
             if (p.first_comment?.trim() && results[n]?.id) {
               try { results[n]!.firstCommentId = (await o.meta.commentOnPost(token, p.page_id, n as 'facebook' | 'instagram', results[n]!.id!, p.first_comment.trim())).id; }
               catch (e) { if (!known(e)) throw e; results[n]!.firstCommentError = (e as Error).message; }
@@ -371,11 +389,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const acct = xAccount(p.client_id);
         if (!acct) throw new AuthError(409, 'The client’s X account isn’t connected. Reconnect it in Connected accounts.');
         const token = await o.connections.accessToken(acct.conn);
-        const img = p.image_url ? localMedia(p.image_url) : null;
-        if (p.image_url && !img) throw new AuthError(400, 'For X, upload the image in ' + BRAND);
+        const imgs = postImages(p).map(localMedia);
+        if (imgs.some(b => !b)) throw new AuthError(400, 'For X, upload the images in ' + BRAND);
         const vf = p.video_id ? videoFile(p.video_id) : null;
         if (p.video_id && !vf) throw new AuthError(409, 'That video is no longer in the video library');
-        const mediaIds = vf ? [await x.uploadVideo(token, { bytes: Number(vf.bytes), type: vf.type, chunk: videoReader(vf.file) })] : img ? [await x.uploadImage(token, img)] : [];
+        const mediaIds: string[] = [];
+        if (vf) mediaIds.push(await x.uploadVideo(token, { bytes: Number(vf.bytes), type: vf.type, chunk: videoReader(vf.file) }));
+        else for (const b of imgs) mediaIds.push(await x.uploadImage(token, b!));
         results.x = await x.post(token, acct.username, { text: xText(forNet('x')), mediaIds });
       } catch (e) {
         results.x = { error: known(e) ? (e as Error).message : 'Publishing to X failed. Try again.' };
@@ -386,12 +406,14 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const page = linkedInPage(p.client_id);
         if (!page) throw new AuthError(409, 'The client’s LinkedIn page isn’t connected. Reconnect LinkedIn in Connected accounts.');
         const token = await o.connections.accessToken(page.conn);
-        const img = p.image_url ? localMedia(p.image_url) : null;
-        if (p.image_url && !img) throw new AuthError(400, 'For LinkedIn, upload the image in ' + BRAND);
+        const imgs = postImages(p).map(localMedia);
+        if (imgs.some(b => !b)) throw new AuthError(400, 'For LinkedIn, upload the images in ' + BRAND);
         const vf = p.video_id ? videoFile(p.video_id) : null;
         if (p.video_id && !vf) throw new AuthError(409, 'That video is no longer in the video library');
-        const image = vf ? await li.uploadVideo(token, page.org, { bytes: Number(vf.bytes), chunk: videoReader(vf.file) }) : img ? await li.uploadImage(token, page.org, img) : undefined;
-        results.linkedin = await li.post(token, page.org, { text: xText(forNet('linkedin')), image });
+        const ids: string[] = [];
+        if (vf) ids.push(await li.uploadVideo(token, page.org, { bytes: Number(vf.bytes), chunk: videoReader(vf.file) }));
+        else for (const b of imgs) ids.push(await li.uploadImage(token, page.org, b!));
+        results.linkedin = await li.post(token, page.org, { text: xText(forNet('linkedin')), image: ids[0], images: ids.length > 1 ? ids : undefined });
         if (p.first_comment?.trim() && results.linkedin.id) {
           try { results.linkedin.firstCommentId = (await li.comment(token, page.org, results.linkedin.id, p.first_comment.trim())).id; }
           catch (e) { if (!known(e)) throw e; results.linkedin.firstCommentError = (e as Error).message; }
@@ -434,10 +456,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       try {
         const acct = blueskyAccount(p.client_id);
         if (!acct) throw new AuthError(409, 'The client’s Bluesky account isn’t connected. Reconnect it in Connected accounts.');
-        const img = p.image_url ? localFile(p.image_url) : null;
-        if (p.image_url && !img) throw new AuthError(400, 'For Bluesky, upload the image in ' + BRAND);
+        const imgs = postImages(p).map(localFile);
+        if (imgs.some(f => !f)) throw new AuthError(400, 'For Bluesky, upload the images in ' + BRAND);
         const sess = await o.connections.blueskySession(acct.conn);
-        const r = await bs.post(sess, { text: xText(forNet('bluesky')), images: img ? [img] : [] });
+        const r = await bs.post(sess, { text: xText(forNet('bluesky')), images: imgs as { body: Buffer; type: string }[] });
         results.bluesky = { id: r.id, url: r.url };
         if (p.first_comment?.trim()) {
           try { results.bluesky.firstCommentId = (await bs.post(sess, { text: p.first_comment.trim(), replyTo: { uri: r.id, cid: r.cid } })).id; }
@@ -456,7 +478,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         const token = await o.connections.accessToken(acct.conn);
         const tp = forNet('threads');
         // The text carries the link (Threads shows the first link as a card), so no separate link attachment.
-        results.threads = await th.post(token, acct.user, { text: xText(tp), image: vf ? undefined : p.image_url || undefined, video: vf?.url });
+        results.threads = await th.post(token, acct.user, { text: xText(tp), image: vf ? undefined : p.image_url || undefined, images: vf ? undefined : postImages(p), video: vf?.url });
         if (p.first_comment?.trim() && results.threads.id) {
           try { results.threads.firstCommentId = (await th.post(token, acct.user, { text: p.first_comment.trim(), replyTo: results.threads.id })).id; }
           catch (e) { if (!known(e)) throw e; results.threads.firstCommentError = (e as Error).message; }
@@ -1040,7 +1062,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function duplicate(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
-    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '' });
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', more_images: post.more_images ?? [], page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '' });
   }
   /** Sets a post's labels; works on any post (published ones too), since labels never go to a network. */
   function setLabels(m: Member, id: string, labelsIn: unknown): Post {

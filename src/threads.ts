@@ -73,10 +73,16 @@ export function createThreads(fetchFn: typeof fetch = fetch, o: { wait?: (ms: nu
       return { accessToken: String(d.access_token), expiresIn: Number(d.expires_in ?? 5184000) };
     },
     /** Publishes one post (or a reply) and returns its id and address. */
-    async post(token: string, userId: string, p: { text: string; image?: string; video?: string; link?: string; replyTo?: string }): Promise<{ id: string; url?: string }> {
-      const body: Record<string, string> = { media_type: p.video ? 'VIDEO' : p.image ? 'IMAGE' : 'TEXT' };
+    async post(token: string, userId: string, p: { text: string; image?: string; images?: string[]; video?: string; link?: string; replyTo?: string }): Promise<{ id: string; url?: string }> {
+      const many = !p.video && p.images && p.images.length > 1;
+      const body: Record<string, string> = { media_type: p.video ? 'VIDEO' : many ? 'CAROUSEL' : p.image ? 'IMAGE' : 'TEXT' };
       if (p.text) body.text = p.text;
-      if (p.video) body.video_url = p.video; else if (p.image) body.image_url = p.image;
+      if (many) {                                       // a carousel: one item container per image, then the carousel
+        const ids: string[] = [];
+        for (const url of p.images!) { const it = { media_type: 'IMAGE', image_url: url, is_carousel_item: 'true' };
+          ids.push(String((await send(`${V}/${encodeURIComponent(userId)}/threads`, { ...form(it), headers: { ...form(it).headers, ...auth(token) } })).id)); }
+        body.children = ids.join(',');
+      } else if (p.video) body.video_url = p.video; else if (p.image) body.image_url = p.image;
       else if (p.link) body.link_attachment = p.link;
       if (p.replyTo) body.reply_to_id = p.replyTo;
       const c = await send(`${V}/${encodeURIComponent(userId)}/threads`, { ...form(body), headers: { ...form(body).headers, ...auth(token) } });
@@ -85,7 +91,7 @@ export function createThreads(fetchFn: typeof fetch = fetch, o: { wait?: (ms: nu
       for (let i = 0, tries = o.tries ?? (p.video ? 31 : 13); ; i++) {
         const s = await send(`${V}/${encodeURIComponent(container)}?fields=status,error_message`, { headers: auth(token) });
         if (s.status === 'FINISHED') break;
-        if (s.status === 'ERROR' || s.status === 'EXPIRED') throw new ThreadsError(400, `Threads couldn’t use the ${p.video ? 'video' : p.image ? 'image' : 'post'}${s.error_message ? ` (${String(s.error_message).slice(0, 200)})` : ''}`);
+        if (s.status === 'ERROR' || s.status === 'EXPIRED') throw new ThreadsError(400, `Threads couldn’t use the ${p.video ? 'video' : many ? 'images' : p.image ? 'image' : 'post'}${s.error_message ? ` (${String(s.error_message).slice(0, 200)})` : ''}`);
         if (s.status === 'PUBLISHED') break;
         if (i + 1 >= tries) throw new ThreadsError(504, 'Threads is still processing the media. Try posting again in a few minutes.');
         await wait(i === 0 ? 3000 : 10_000);

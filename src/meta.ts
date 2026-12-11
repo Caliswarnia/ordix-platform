@@ -113,27 +113,39 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     },
     /** Publishes to a Facebook Page as the Page (its token is fetched for this request and never stored).
      *  With an image it's a photo post (the link goes in the text); otherwise a text or link post. */
-    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string; video?: string }) {
+    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string; images?: string[]; video?: string }) {
       const pt = await pageToken(token, pageId);
       if (p.video) {                                    // a Page video: Meta fetches the file from our /video address
         const vd = await post(`${pageId}/videos`, pt, { file_url: p.video, description: [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n') });
         const vid = String(vd.id);
         return { id: vid, url: `https://www.facebook.com/${pageId}/videos/${vid}` };
       }
+      const caption = [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n');
+      if (p.images && p.images.length > 1) {          // several photos: each uploaded unpublished, then one post with them all
+        const att: Record<string, string> = {};
+        for (const [i, url] of p.images.entries()) att[`attached_media[${i}]`] = JSON.stringify({ media_fbid: String((await post(`${pageId}/photos`, pt, { url, published: 'false' })).id) });
+        const d = await post(`${pageId}/feed`, pt, { message: caption, ...att });
+        const id = String(d.id);
+        return { id, url: `https://www.facebook.com/${id}` };
+      }
       const d = p.image
-        ? await post(`${pageId}/photos`, pt, { url: p.image, caption: [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n') })
+        ? await post(`${pageId}/photos`, pt, { url: p.image, caption })
         : await post(`${pageId}/feed`, pt, { message: p.message, ...(p.link ? { link: p.link } : {}) });
       const id = String(d.post_id ?? d.id);
       return { id, url: `https://www.facebook.com/${id}` };
     },
     /** Publishes an image post to the Instagram professional account linked to the Page: a media container,
      *  then media_publish (retried briefly while Instagram is still fetching the image). */
-    async publishToInstagram(token: string, pageId: string, p: { caption: string; image?: string; video?: string }) {
+    async publishToInstagram(token: string, pageId: string, p: { caption: string; image?: string; images?: string[]; video?: string }) {
       const pt = await pageToken(token, pageId);
       const ig = (await get(pageId, pt, { fields: 'instagram_business_account' })).instagram_business_account?.id;
       if (!ig) throw new MetaError(409, 'This Page has no linked Instagram professional account. Link one in the Page’s settings, then reconnect Meta.');
+      const many = !p.video && p.images && p.images.length > 1;
+      const children: string[] = [];                   // a carousel: one item per image, then the carousel container
+      if (many) for (const url of p.images!) children.push(String((await post(`${ig}/media`, pt, { image_url: url, is_carousel_item: 'true' })).id));
       const container = String((await post(`${ig}/media`, pt, p.video
         ? { media_type: 'REELS', video_url: p.video, caption: p.caption, share_to_feed: 'true' }
+        : many ? { media_type: 'CAROUSEL', children: children.join(','), caption: p.caption }
         : { image_url: p.image ?? '', caption: p.caption })).id);
       if (p.video) {                                    // a Reel: wait (up to 5 minutes) for Instagram to process the video
         for (let i = 0; ; i++) {

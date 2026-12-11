@@ -163,6 +163,20 @@ test('posting to X: text with a link, and an image uploaded in Ordix; the 280-ch
   assert.ok(!calls.some(c => c.path === '/2/oauth2/token'), 'the fresh access token is reused');
 });
 
+test('X takes up to 4 images a post, each uploaded, all attached', async () => {
+  const ups = [];
+  for (let i = 0; i < 5; i++) ups.push((await owner('POST', `/api/clients/${echelon}/media`, { data: PNG, name: `p${i}.png` })).data.url);
+  const five = await owner('POST', `/api/clients/${echelon}/posts`, { networks: ['x'], message: 'Five', image_url: ups[0], more_images: ups.slice(1) });
+  assert.deepEqual(five.data.more_images, ups.slice(1));
+  assert.match((await owner('POST', `/api/posts/${five.data.id}/submit`, {})).data.error, /X takes up to 4 images/);
+  calls.length = 0;
+  await owner('POST', `/api/clients/${echelon}/posts`, { ...five.data, more_images: ups.slice(1, 3) });
+  const r = await owner('POST', `/api/posts/${five.data.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.equal(calls.filter(c => c.path === '/2/media/upload').length, 3);
+  assert.equal(calls.find(c => c.path === '/2/tweets')!.body.media.media_ids.length, 3);
+});
+
 test('video posts to X: the library video is uploaded in 4 MB pieces, processed, then attached', async () => {
   const name = 'b'.repeat(32) + '.mp4';
   mkdirSync(join(mediaDir, 'video'), { recursive: true });
@@ -205,7 +219,7 @@ test('X likes, replies, reposts and views are read back for published posts', as
   const conns = createConnections({ db: cfg, secrets, google: {} as any, meta: {} as any, x, xApp: APP, publicUrl: 'https://app.ordixit.com' });
   const social = createSocial({ db: cfg, connections: conns, meta: {} as any, x, mediaDir, publicUrl: 'https://app.ordixit.com' });
   calls.length = 0;
-  assert.equal(await social.refreshStats(), 4);
+  assert.equal(await social.refreshStats(), 5);
   assert.equal(calls.filter(c => c.method === 'GET' && c.path === '/2/tweets').length, 1, 'one read for all of the client’s posts');
   const p = (await owner('GET', `/api/clients/${echelon}/posts`)).data.posts.find((x: any) => x.results?.x?.id);
   assert.deepEqual(p.metrics.x, { likes: 7, comments: 2, shares: 4, views: 950, at: p.metrics.x.at });

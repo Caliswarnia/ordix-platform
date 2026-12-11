@@ -232,6 +232,34 @@ test('video posts: a library video goes to Facebook as a Page video and to Insta
   assert.equal((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.video_id, vid);
 });
 
+test('several images: a multi-photo Facebook post and an Instagram carousel; up to 10; one image for Business Profile; fixed once out', async () => {
+  const imgs = Array.from({ length: 11 }, (_, i) => `https://app.ordixit.com/media/${i}.jpg`);
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Too many', image_url: imgs[0], more_images: imgs.slice(1) })).data.error, /up to 10 images/);
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Bad', image_url: imgs[0], more_images: ['http://x.example/a.jpg'] })).data.error, /https/);
+  const only = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Moved up', more_images: [imgs[1], imgs[1]] })).data;
+  assert.deepEqual([only.image_url, only.more_images], [imgs[1], []], 'with no first image the next one takes its place; repeats are dropped');
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram', 'google'], message: 'A day at the warehouse',
+    link_url: 'https://echelonstaffingsolutions.com/jobs', image_url: imgs[0], more_images: imgs.slice(1, 3) })).data;
+  assert.deepEqual(d.more_images, imgs.slice(1, 3));
+  assert.match((await buyer('POST', `/api/posts/${d.id}/submit`, {})).data.error, /Business Profile posts take one image/);
+  await buyer('POST', `/api/clients/${echelon}/posts`, { ...d, networks: ['facebook', 'instagram'] });
+  const before1 = posts.length;
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.deepEqual(r.data.post.results.facebook, { id: '222_9002', url: 'https://www.facebook.com/222_9002' });
+  const sent = posts.slice(before1);
+  const photos = sent.filter(x => x.path === '222/photos').map(x => x.body);
+  assert.deepEqual(photos.map(b => [b.get('url'), b.get('published')]), imgs.slice(0, 3).map(u => [u, 'false']), 'each photo uploaded unpublished, in order');
+  const feed = sent.find(x => x.path === '222/feed')!.body;
+  assert.match(feed.get('message')!, /A day at the warehouse\n\nhttps:\/\/echelonstaffingsolutions\.com\/jobs/);
+  assert.deepEqual([0, 1, 2].map(i => JSON.parse(feed.get(`attached_media[${i}]`)!)), [{ media_fbid: 'photo-1' }, { media_fbid: 'photo-1' }, { media_fbid: 'photo-1' }]);
+  const ig = sent.filter(x => x.path === 'ig-777/media').map(x => x.body);
+  assert.deepEqual(ig.slice(0, 3).map(b => [b.get('image_url'), b.get('is_carousel_item')]), imgs.slice(0, 3).map(u => [u, 'true']));
+  assert.deepEqual([ig[3].get('media_type'), ig[3].get('children'), ig[3].get('caption')], ['CAROUSEL', 'container-1,container-1,container-1', 'A day at the warehouse\n\nhttps://echelonstaffingsolutions.com/jobs']);
+  assert.throws(() => psql(cfg, `UPDATE social_posts SET more_images = '{}' WHERE id = '${d.id}';`), /published post can.t be edited/);
+  assert.deepEqual((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.more_images, imgs.slice(1, 3), 'a duplicate keeps the images');
+});
+
 test('a network that fails doesn’t stop the other; the post shows as partly published', async () => {
   const d = (await owner('POST', `/api/clients/${echelon}/posts`, { page_id: '333', networks: ['facebook', 'instagram'], message: 'Careers fair Saturday',
     image_url: 'https://app.ordixit.com/media/b.jpg' })).data;
