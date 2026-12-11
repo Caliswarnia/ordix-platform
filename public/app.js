@@ -218,7 +218,7 @@
 
   function render() {
     var p = route.page;
-    if (p === 'overview') return shell(viewOverview());
+    if (p === 'overview') { shell(viewOverview()); return loadWeek(); }
     if (p === 'clients') { shell(viewClients()); return wireClients(); }
     if (p === 'client') { shell(viewClient()); return wireClient(); }
     if (p === 'team') return loadTeam();
@@ -312,7 +312,24 @@
       (clients.length ? '<div class="card"><div class="card-h"><h3>Clients</h3></div><div class="tw"><table><thead><tr><th>Client</th><th>Website</th><th>Site platform</th><th>Data</th></tr></thead><tbody>' +
         clients.map(function (c) { return '<tr class="row-link" data-open="' + esc(c.id) + '" tabindex="0"><td><b>' + esc(c.name) + '</b></td><td class="mono">' + esc(c.domain || '—') +
           '</td><td>' + esc(cmsLabel(c.cms)) + '</td><td>' + (c.connected ? '<span class="pill p-good">' + c.connected + ' connected</span>' : '<span class="pill p-warn">No accounts connected</span>') + '</td></tr>'; }).join('') + '</tbody></table></div></div>'
-        : emptyClients());
+        : emptyClients()) + '<div id="wk"></div>';
+  }
+  // The week across clients: who has nothing scheduled, posts waiting approval, failures, leads waiting.
+  function loadWeek() {
+    if (!clients.length) return;
+    api('GET', '/api/week').then(function (r) {
+      var box = $('wk'); if (!box || route.page !== 'overview' || r.status !== 200 || !r.data.length) return;
+      var rows = r.data, empty = rows.filter(function (x) { return x.social && !x.next7; }).length;
+      var cell = function (n, cls, word) { return n ? '<span class="pill ' + cls + '">' + num(n) + ' ' + word + '</span>' : '<span class="muted">—</span>'; };
+      box.innerHTML = '<div class="card"><div class="card-h"><h3>This week across clients</h3><span class="small muted">' + (empty ? empty + (empty === 1 ? ' client has' : ' clients have') + ' nothing scheduled in the next 7 days' : 'Every client has posts scheduled') + '</span></div>' +
+        '<div class="tw"><table><thead><tr><th>Client</th><th>Next post</th><th>Next 7 days</th><th>Waiting approval</th><th>Failed, last 7 days</th><th>Leads waiting over a day</th></tr></thead><tbody>' + rows.map(function (x) {
+          var tab = x.social && (!x.next7 || x.waiting || x.failed || !x.leadsWaiting) ? 'social' : 'media';
+          return '<tr class="row-link" data-open="' + esc(x.id) + '" data-open-tab="' + tab + '" tabindex="0"><td><b>' + esc(x.name) + '</b></td>' +
+            (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td>'
+              : '<td colspan="4" class="small muted">No social access</td>') +
+            '<td>' + (x.ads ? cell(x.leadsWaiting, 'p-warn', 'waiting') : '<span class="small muted">No ads access</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+    });
   }
   function emptyClients() {
     return '<div class="card"><div class="empty"><b>No clients yet</b><span>' + (can('team', 'edit') ? 'Add your first client to create their workspace.' : 'Your agency hasn’t added clients yet.') + '</span>' +
@@ -4394,7 +4411,7 @@
   // Open a client from any table row.
   document.addEventListener('click', function (e) {
     var row = e.target.closest('[data-open]');
-    if (row) { route.page = 'client'; route.client = row.dataset.open; route.tab = 'seo'; render(); window.scrollTo(0, 0); }
+    if (row) { route.page = 'client'; route.client = row.dataset.open; route.tab = row.dataset.openTab || 'seo'; render(); window.scrollTo(0, 0); }
   });
   document.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.dataset && e.target.dataset.open) e.target.click(); });
 

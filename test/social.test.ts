@@ -745,3 +745,22 @@ test('repeat leads: same email (any case) or same phone digits as an earlier lea
   const dup = (n: string) => leads.find((l: any) => l.name === n).duplicateOf?.name ?? null;
   assert.deepEqual(['Ana Ruiz', 'Ana R', 'Bo Lee', 'Bo', 'Cy', 'Di'].map(dup), [null, 'Ana Ruiz', null, 'Bo Lee', null, null], 'short phone numbers are not matched');
 });
+
+test('the week across clients: next post, next 7 days, waiting, failed, leads waiting; nothing scheduled sorts first; other agencies see none', async () => {
+  const c4 = (await owner('POST', '/api/clients', { name: 'Aardvark Staffing' })).data.id;
+  query(cfg, `INSERT INTO social_posts (agency_id, client_id, networks, message, status, scheduled_at, created_by)
+      SELECT agency_id, id, ARRAY['facebook'], m, s::text, now() + (h || ' hours')::interval, 'seed' FROM clients,
+        (VALUES ('Soon', 'scheduled', 20), ('Later', 'scheduled', 300), ('Check me', 'waiting_approval', 40)) x(m, s, h) WHERE id = '${c4}';
+    INSERT INTO ad_leads (agency_id, client_id, ext_id, name, submitted_at) SELECT agency_id, id, 'wk-1', 'Old lead', now() - interval '2 days' FROM clients WHERE id = '${c4}';
+    SELECT 'null'::json;`);
+  const r = await owner('GET', '/api/week');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const a = r.data.find((x: any) => x.id === c4);
+  assert.deepEqual([a.social, a.ads, a.next7, a.waiting, a.failed, a.leadsWaiting], [true, true, 2, 1, 0, 1]);
+  assert.ok(Date.parse(a.next) - Date.now() > 19 * 3600e3 && Date.parse(a.next) - Date.now() < 21 * 3600e3);
+  const firstBusy = r.data.findIndex((x: any) => x.next7 > 0), lastEmpty = r.data.map((x: any) => x.next7 === 0).lastIndexOf(true);
+  assert.ok(lastEmpty < firstBusy, 'clients with nothing scheduled come first');
+  const o = await other('GET', '/api/week');
+  assert.equal(o.status, 200);
+  assert.ok(!o.data.some((x: any) => x.id === c4 || x.id === echelon));
+});

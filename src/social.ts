@@ -1124,6 +1124,22 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     catch (e) { if (e instanceof TikTokError) throw new AuthError(e.status === 401 ? 409 : e.status, e.message); throw e; }
   }
 
-  return { overview, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  /** The dashboard's week across clients: for each client this member can reach, the next scheduled post, how many posts
+   *  are scheduled in the next 7 days, waiting for approval, or failed in the last 7 days (social view), and new leads
+   *  waiting over a day (ads view). Clients with nothing in the next 7 days sort first. */
+  function week(m: Member) {
+    return as<unknown[]>(m, `SELECT coalesce(json_agg(x ORDER BY (x->>'next7')::int > 0, x->>'name'), '[]') FROM (
+      SELECT json_build_object('id', c.id, 'name', c.name, 'social', s.ok, 'ads', a.ok,
+        'next', CASE WHEN s.ok THEN (SELECT min(scheduled_at) FROM social_posts p WHERE p.client_id = c.id AND p.status IN ('scheduled','waiting_approval') AND p.scheduled_at > now()) END,
+        'next7', CASE WHEN s.ok THEN (SELECT count(*) FROM social_posts p WHERE p.client_id = c.id AND p.status IN ('scheduled','waiting_approval') AND p.scheduled_at > now() AND p.scheduled_at <= now() + interval '7 days') ELSE 0 END,
+        'waiting', CASE WHEN s.ok THEN (SELECT count(*) FROM social_posts p WHERE p.client_id = c.id AND p.status = 'waiting_approval') ELSE 0 END,
+        'failed', CASE WHEN s.ok THEN (SELECT count(*) FROM social_posts p WHERE p.client_id = c.id AND p.status IN ('failed','partly_published') AND p.updated_at > now() - interval '7 days') ELSE 0 END,
+        'leadsWaiting', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status = 'new' AND l.erased_at IS NULL
+          AND l.submitted_at < now() - interval '1 day' AND l.submitted_at > now() - interval '30 days') ELSE 0 END)::jsonb AS x
+      FROM clients c, LATERAL (SELECT current_can('social', 'view') AS ok) s, LATERAL (SELECT current_can('ads', 'view') AS ok) a
+      WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
+  }
+
+  return { overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

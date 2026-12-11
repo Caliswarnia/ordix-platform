@@ -348,6 +348,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && path === '/api/api-keys') return o.publicApi.create(m, await body(req));
     if (method === 'POST' && parts[1] === 'api-keys' && UUID.test(parts[2] ?? '') && parts[3] === 'revoke' && parts.length === 4) return o.publicApi.revoke(m, parts[2]);
 
+    if (method === 'GET' && path === '/api/week') return o.social.week(m);
     if (method === 'GET' && path === '/api/clients') {
       return as(m, `SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name, 'domain', c.domain, 'cms', c.cms,
                       'connected', (SELECT count(*) FROM connections x WHERE x.client_id = c.id AND x.status = 'connected')) ORDER BY c.name), '[]')
