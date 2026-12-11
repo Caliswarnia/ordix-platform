@@ -4514,6 +4514,40 @@
     if (row) { route.page = 'client'; route.client = row.dataset.open; route.tab = row.dataset.openTab || 'seo'; render(); window.scrollTo(0, 0); }
   });
   document.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.dataset && e.target.dataset.open) e.target.click(); });
+  // "Connected accounts" and "Reconnect the account" in any message on a client's page become links to that client's
+  // Connected accounts tab (for people who can see it), wherever the message came from (app text or a server error).
+  var ACC_RE = /Connected accounts|Reconnect the account/g, accBusy = false;
+  function linkAccounts() {
+    if (accBusy || route.page !== 'client' || !can('accounts', 'view') || route.tab === 'accounts') return;
+    accBusy = true;
+    try {
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: function (n) {
+        if (!ACC_RE.test(n.nodeValue)) return NodeFilter.FILTER_REJECT; ACC_RE.lastIndex = 0;
+        return n.parentNode.closest('a, button, label, option, textarea, h1, h2, nav, [role="tab"], [data-go-accounts]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      } }), found = [], n;
+      while ((n = walker.nextNode())) found.push(n);
+      found.forEach(function (t) {
+        var frag = document.createDocumentFragment(), text = t.nodeValue, last = 0, m;
+        ACC_RE.lastIndex = 0;
+        while ((m = ACC_RE.exec(text))) {
+          frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+          var a = document.createElement('a'); a.href = '#'; a.setAttribute('data-go-accounts', ''); a.textContent = m[0]; frag.appendChild(a);
+          last = m.index + m[0].length;
+        }
+        frag.appendChild(document.createTextNode(text.slice(last)));
+        t.parentNode.replaceChild(frag, t);
+      });
+    } finally { accBusy = false; }
+  }
+  new MutationObserver(function () { linkAccounts(); }).observe(root, { childList: true, subtree: true });
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('[data-go-accounts]');
+    if (!a) return;
+    e.preventDefault();
+    var tab = root.querySelector('[data-tab="accounts"]');
+    if (tab) tab.click(); else { route.tab = 'accounts'; render(); }
+    window.scrollTo(0, 0);
+  });
 
   // Start
   api('GET', '/auth/me').then(function (r) { if (r.status !== 200) return showSignIn(); afterSignIn(r.data); });
