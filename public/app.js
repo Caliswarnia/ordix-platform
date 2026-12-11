@@ -1948,7 +1948,7 @@
         (isQuiet(l) ? '<div><span class="pill" title="Nothing changed on this lead since then; set a follow-up date or move it on">Quiet ' + quietDays(l) + ' days</span></div>' : '') +
         (d.edit ? '<div class="small"><label class="muted">Follow up <input type="date" class="inline small" data-mlu="' + l.id + '" value="' + esc(l.followUpOn || '') + '" min="' + today + '" aria-label="Follow-up date for ' + esc(l.name || 'this lead') + '"></label></div>'
           : l.followUpOn && !isDue(l) ? '<div class="small muted">Follow up ' + esc(new Date(l.followUpOn + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' })) + '</div>' : '') + '</td>' +
-        '<td>' + (d.edit ? '<div class="row">' + (l.email || l.phone ? '<button class="btn btn-s" data-mlm="' + l.id + '">Message</button>' : '') + '<button class="btn btn-s" data-mln="' + l.id + '">Note</button><button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div><div id="mlm-' + l.id + '" class="small mlm-panel" hidden></div>' : '') + '</td></tr>';
+        '<td>' + (d.edit ? '<div class="row">' + (l.email || l.phone ? '<button class="btn btn-s" data-mlm="' + l.id + '">Message</button>' : '') + '<button class="btn btn-s" data-mln="' + l.id + '">Note</button>' + (l.duplicateOf ? '<button class="btn btn-s" data-mlmg="' + l.id + '" title="Fold this form into ' + esc(l.duplicateOf.name || 'the earlier lead') + '’s earlier lead: notes and answers are kept there, this row is removed">Merge</button>' : '') + '<button class="btn btn-s" data-mle="' + l.id + '">Erase</button></div><div id="mlm-' + l.id + '" class="small mlm-panel" hidden></div>' : '') + '</td></tr>';
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
@@ -2072,6 +2072,12 @@
         api('POST', '/api/leads/' + l.id, { note: note }).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Note saved'); loadLeads(clientId); });
       });
     });
+    box.querySelectorAll('[data-mlmg]').forEach(function (b) { b.addEventListener('click', function () {
+      var l = (leadData.leads || []).find(function (x) { return x.id === b.dataset.mlmg; }); if (!l || !l.duplicateOf) return;
+      if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm merge'; b.classList.add('btn-p'); return; }
+      b.disabled = true;
+      api('POST', '/api/leads/' + l.id + '/merge', {}).then(function (x) { if (x.status !== 200) { b.disabled = false; return toast(x.data.error || 'That didn’t work'); } toast('Merged into the earlier lead'); loadLeads(clientId); });
+    }); });
     box.querySelectorAll('[data-mle]').forEach(function (b) {
       b.addEventListener('click', function () {
         if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Confirm erase'; b.classList.add('btn-p'); return; }

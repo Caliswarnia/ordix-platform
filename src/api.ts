@@ -852,6 +852,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'post-notes' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.postNotes.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts.length === 3) return await o.leads.update(m, parts[2], await body(req));
     if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts[3] === 'erase' && parts.length === 4) return o.leads.erase(m, parts[2]);
+    if (method === 'POST' && parts[1] === 'leads' && UUID.test(parts[2] ?? '') && parts[3] === 'merge' && parts.length === 4) return o.leads.merge(m, parts[2]);
     if (method === 'POST' && parts[1] === 'review-links' && UUID.test(parts[2] ?? '') && parts[3] === 'remove' && parts.length === 4) return o.review.remove(m, parts[2]);
     if (method === 'POST' && parts[1] === 'feeds' && UUID.test(parts[2] ?? '') && parts[3] === 'check' && parts.length === 4) return o.feeds.checkNow(m, parts[2]);
     if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {

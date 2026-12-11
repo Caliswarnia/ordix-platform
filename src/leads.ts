@@ -10,6 +10,7 @@
 //   POST /api/leads/:id {status?, note?, assignedTo?, followUpOn?}   mark, note, assign a lead ('' unassigns; emails the assignee) or set a follow-up date (YYYY-MM-DD, '' clears; 096)   ads: edit
 //   POST /api/clients/:id/leads/bulk {ids, status?, assignedTo?}   the same change on up to 200 leads; one email per assignee   ads: edit
 //   POST /api/clients/:id/leads/import {csv, source}   leads from a CSV (up to 2,000 rows; 099); re-importing skips ones already in   ads: edit
+//   POST /api/leads/:id/merge                     a repeat form into the person's earliest lead, then the repeat is erased  ads: edit
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
@@ -718,6 +719,34 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { ok: true };
   }
 
+  /** A repeat form (same email, or same last 10 phone digits, as an earlier lead of the client) folded into the earliest
+   *  one: its notes move over, a note records the new form and its answers, empty contact details, note, assignee and
+   *  follow-up date are filled from it, and the repeat is erased. The earlier lead's status stays as it is. */
+  function merge(m: Member, id: string) {
+    const l = lead(m, id);
+    if (l.erased) throw new AuthError(400, 'That lead was removed');
+    const into = q<string | null>(`SELECT to_json(e.id) FROM ad_leads l JOIN ad_leads e ON e.client_id = l.client_id AND e.erased_at IS NULL AND (e.submitted_at, e.id) < (l.submitted_at, l.id)
+        AND ((l.email <> '' AND lower(trim(e.email)) = lower(trim(l.email)))
+          OR (length(regexp_replace(l.phone, '[^0-9]', '', 'g')) >= 7 AND right(regexp_replace(e.phone, '[^0-9]', '', 'g'), 10) = right(regexp_replace(l.phone, '[^0-9]', '', 'g'), 10)))
+      WHERE l.id = :'l'::uuid ORDER BY e.submitted_at, e.id LIMIT 1;`, { l: id });
+    if (!into) throw new AuthError(400, 'No earlier lead with the same email or phone');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE ad_lead_notes SET lead_id = :'t'::uuid WHERE lead_id = :'l'::uuid;
+      INSERT INTO ad_lead_notes (lead_id, agency_id, client_id, body, written_by)
+        SELECT :'t'::uuid, d.agency_id, d.client_id, left('Applied again ' || to_char(d.submitted_at AT TIME ZONE 'UTC', 'Mon FMDD, YYYY') ||
+          CASE WHEN d.form_name <> '' THEN ' (' || d.form_name || ')' ELSE '' END ||
+          coalesce(': ' || (SELECT string_agg((a->>'name') || ': ' || (a->>'value'), '; ') FROM jsonb_array_elements(d.answers) a
+            WHERE lower(a->>'name') NOT IN ('full_name', 'name', 'first_name', 'last_name', 'email', 'work_email', 'phone_number', 'phone', 'work_phone_number')), ''), 4000), :'actor'
+        FROM ad_leads d WHERE d.id = :'l'::uuid;
+      UPDATE ad_leads t SET email = CASE WHEN t.email = '' THEN d.email ELSE t.email END, phone = CASE WHEN t.phone = '' THEN d.phone ELSE t.phone END,
+          note = CASE WHEN t.note = '' THEN d.note ELSE t.note END, assigned_to = coalesce(t.assigned_to, d.assigned_to), assigned_at = CASE WHEN t.assigned_to IS NULL THEN d.assigned_at ELSE t.assigned_at END,
+          follow_up_on = coalesce(t.follow_up_on, d.follow_up_on), updated_by = :'actor', updated_at = now()
+        FROM ad_leads d WHERE t.id = :'t'::uuid AND d.id = :'l'::uuid;
+      UPDATE ad_leads SET name = '', email = '', phone = '', answers = '[]', note = '', erased_at = now(), erased_by = :'actor' WHERE id = :'l'::uuid; COMMIT;`,
+      { actor: m.email, l: id, t: into });
+    return { ok: true, into };
+  }
+
   /** Per assignee, leads assigned in the last 30 days: how many, how many reached (contacted or later), qualified,
    *  still new, and the median time from the lead arriving to being marked contacted. Unassigned leads are one row too. */
   function teamStats(m: Member, clientId: string) {
@@ -791,6 +820,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, bulk, importCsv, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, teamStats, sourceStats, bulk, importCsv, merge, nudge, linkPage, getWebForm, saveWebForm, receiveWeb };
 }
 export type Leads = ReturnType<typeof createLeads>;

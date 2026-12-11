@@ -877,6 +877,33 @@ test('lead message templates: Ads edit adds and removes, Ads view lists, others 
   assert.equal((await buyer('POST', `/api/lead-templates/${id}/remove`, {})).data.items.length, 0);
 });
 
+test('merge a repeat lead: notes and answers move to the earliest lead, gaps filled, repeat erased; no match is refused', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Merge Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, name, email, phone, status, form_name, answers, note, follow_up_on, submitted_at)
+      SELECT agency_id, id, x.e, x.n, x.m, x.p, x.s, x.f, x.a::jsonb, x.note, x.fu::date, x.at::timestamptz FROM clients,
+      (VALUES ('mg1', 'Ana Ruiz', 'ana@example.com', '', 'qualified', 'Drivers', '[]', '', NULL, '2026-11-01T15:00:00Z'),
+              ('mg2', 'Ana R', 'ANA@example.com ', '602-555-0101', 'new', 'Pickers', '[{"name":"email","value":"ana@example.com"},{"name":"shift","value":"Nights"}]', 'Wants nights', '2026-12-20', '2026-12-05T15:00:00Z'),
+              ('mg3', 'Solo', 'solo@example.com', '', 'new', '', '[]', '', NULL, '2026-12-06T15:00:00Z')) x(e, n, m, p, s, f, a, note, fu, at) WHERE id = '${c}';
+    SELECT 'null'::json;`);
+  const list = async () => (await owner('GET', `/api/clients/${c}/leads`)).data.leads;
+  const byName = (ls: any[], n: string) => ls.find((l: any) => l.name === n);
+  let ls = await list();
+  const first = byName(ls, 'Ana Ruiz'), rep = byName(ls, 'Ana R'), solo = byName(ls, 'Solo');
+  await owner('POST', `/api/leads/${rep.id}`, { note: 'Called, voicemail' });
+  assert.equal((await other('POST', `/api/leads/${rep.id}/merge`, {})).status, 404);
+  assert.equal((await owner('POST', `/api/leads/${solo.id}/merge`, {})).status, 400);
+  const r = await buyer('POST', `/api/leads/${rep.id}/merge`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.into, first.id);
+  ls = await list();
+  const a = byName(ls, 'Ana Ruiz');
+  assert.deepEqual([a.status, a.email, a.phone, a.note, a.followUpOn], ['qualified', 'ana@example.com', '602-555-0101', 'Called, voicemail', '2026-12-20']);
+  assert.deepEqual(a.notes.map((n: any) => n.body).sort(), ['Applied again Dec 5, 2026 (Pickers): shift: Nights', 'Called, voicemail']);
+  assert.ok(!byName(ls, 'Ana R'), 'the repeat is erased');
+  assert.equal(ls.find((l: any) => l.id === rep.id).erased, true);
+  assert.equal((await owner('POST', `/api/leads/${rep.id}/merge`, {})).status, 400, 'already removed');
+});
+
 test('lead CSV import: columns by name, others as answers, re-import skipped, rows without contact skipped, no emails', async () => {
   const c = (await owner('POST', '/api/clients', { name: 'Import Staffing' })).data.id;
   const csv = '\uFEFFFirst Name,Last Name,Email Address,Phone,Date Applied,Job Title\r\nAna,Ruiz,ana@example.com,602-555-0101,2026-12-01,Forklift\r\n,,,,2026-12-02,Picker\r\n"Lee, Bo",,,(602) 555-0102,,"Night, weekend"\r\n';
