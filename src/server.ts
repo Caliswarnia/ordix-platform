@@ -29,6 +29,7 @@ import { createThreads, type Threads } from './threads.ts';
 import { createPinterest, type Pinterest } from './pinterest.ts';
 import { createBluesky, type Bluesky } from './bluesky.ts';
 import { createLinkedInAds, type LinkedInAds } from './linkedinads.ts';
+import { createPinterestAds, type PinterestAds } from './pinterestads.ts';
 import { createMediaBuying } from './mediabuying.ts';
 import { createMediaRules } from './mediarules.ts';
 import { createSocial } from './social.ts';
@@ -114,6 +115,7 @@ export interface AppOptions {
   linkedInApp?: { clientId: string; clientSecret: string };   // Ordix's own LinkedIn app (Community Management API)
   linkedIn?: LinkedIn;
   linkedInAds?: LinkedInAds;   // only when Ordix's LinkedIn app has Advertising API access (LINKEDIN_ADS=1)
+  pinterestAds?: PinterestAds;   // only when Ordix's Pinterest app has ads access (PINTEREST_ADS=1)
   x?: X;                                                  // X API (tests pass one built on a fake fetch)
   aiEngines?: Engines;                                    // answer-engine APIs (tests pass a fake)
   aiSchedule?: boolean;                                   // run the monthly AI search job (off in tests)
@@ -161,7 +163,7 @@ export function createAppServer(o: AppOptions): Server {
   const pinterestApi = o.pinterest ?? createPinterest();
   const blueskyApi = o.bluesky ?? createBluesky();
   const connections = createConnections({ db: o.db, secrets: o.secrets, google: googleApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, microsoftApp: o.microsoftApp, tiktokAds: tiktokAdsApi, tiktokApp: o.tiktokApp, tiktok: tiktokApi, tiktokSocialApp: o.tiktokSocialApp, youtube: youtubeApi, threads: threadsApi, threadsApp: o.threadsApp, pinterest: pinterestApi, pinterestApp: o.pinterestApp, bluesky: blueskyApi, meta: metaApi,
-    googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi, linkedInApp: o.linkedInApp, linkedIn: o.linkedIn, linkedInAds: o.linkedInAds,
+    googleApp: o.googleApp, metaApp: o.metaApp, xApp: o.xApp, x: xApi, linkedInApp: o.linkedInApp, linkedIn: o.linkedIn, linkedInAds: o.linkedInAds, pinterestAds: o.pinterestAds,
     publicUrl: o.publicUrl ?? 'http://127.0.0.1:8800' });
   const ai = createAiSearch({ db: o.db, secrets: o.secrets, engines: o.aiEngines });
   if (o.aiSchedule) {
@@ -171,7 +173,7 @@ export function createAppServer(o: AppOptions): Server {
   }
   const competitors = createCompetitors({ db: o.db, crawl: o.crawl, autoAnalyze: o.autoAnalyze });
   const ops = createOps({ db: o.db, secrets: o.secrets, fetchFn: o.opsFetch });
-  const paid = createPaidMedia({ db: o.db, connections, meta: metaApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, tiktokAds: tiktokAdsApi, linkedInAds: o.linkedInAds });
+  const paid = createPaidMedia({ db: o.db, connections, meta: metaApi, googleAds: googleAdsApi, microsoftAds: microsoftAdsApi, tiktokAds: tiktokAdsApi, linkedInAds: o.linkedInAds, pinterestAds: o.pinterestAds });
   const media = createMediaBuying({ db: o.db, secrets: o.secrets, connections, paid, fetchFn: o.assistantFetch });
   const rules = createMediaRules({ db: o.db, connections, paid, media });
   if (o.mediaRulesSchedule) {
@@ -438,7 +440,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const stripe = process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_PRICE_ID
     ? { secretKey: process.env.STRIPE_SECRET_KEY, webhookSecret: process.env.STRIPE_WEBHOOK_SECRET, priceId: process.env.STRIPE_PRICE_ID } : undefined;
   createAppServer({ db, secrets, stripe, billingSchedule: true, indexNowSchedule: process.env.INDEXNOW_SCHEDULE !== '0', autoAnalyze: true, portfolioSchedule: true, secureCookies: process.env.SECURE_COOKIES === '1', publicUrl: process.env.PUBLIC_URL, googleApp, metaApp, xApp, linkedInApp, microsoftApp, tiktokApp, tiktokSocialApp, threadsApp, pinterestApp, microsoftAds: createMicrosoftAds({ developerToken: process.env.MICROSOFT_ADS_DEVELOPER_TOKEN || undefined }), linkedIn: createLinkedIn(fetch, process.env.LINKEDIN_API_VERSION || undefined),
-    linkedInAds: process.env.LINKEDIN_ADS === '1' ? createLinkedInAds(fetch, process.env.LINKEDIN_API_VERSION || undefined) : undefined, aiSchedule: process.env.AI_SCHEDULE !== '0',
+    linkedInAds: process.env.LINKEDIN_ADS === '1' ? createLinkedInAds(fetch, process.env.LINKEDIN_API_VERSION || undefined) : undefined,
+    pinterestAds: process.env.PINTEREST_ADS === '1' ? createPinterestAds() : undefined, aiSchedule: process.env.AI_SCHEDULE !== '0',
     socialSchedule: process.env.SOCIAL_SCHEDULE !== '0', siteSchedule: process.env.SITE_SCHEDULE !== '0', rankSchedule: process.env.RANK_SCHEDULE !== '0', mediaRulesSchedule: process.env.MEDIA_RULES_SCHEDULE !== '0', localSchedule: process.env.LOCAL_SCHEDULE !== '0', alertsSchedule: process.env.ALERTS_SCHEDULE !== '0', reportsSchedule: process.env.REPORTS_SCHEDULE !== '0', mailer: createSesMailer(sesFromEnv(process.env)), mediaDir: process.env.MEDIA_DIR ?? '.media' })
     .listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`${BRAND} at http://127.0.0.1:${port}`));
 }

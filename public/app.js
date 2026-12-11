@@ -402,7 +402,7 @@
     if (!paid) { route.sub = 'organic'; return ''; }
     if (!organic) { route.sub = 'paid'; return ''; }
     if (route.sub !== 'paid') route.sub = 'organic';
-    var names = route.tab === 'seo' ? ['Organic search', 'Paid search (Google, Microsoft)'] : ['Organic social', 'Paid social (Meta, TikTok, LinkedIn)'];
+    var names = route.tab === 'seo' ? ['Organic search', 'Paid search (Google, Microsoft)'] : ['Organic social', 'Paid social (Meta, TikTok, LinkedIn, Pinterest)'];
     return '<div class="subtabs" role="tablist">' + [['organic', names[0]], ['paid', names[1]]].map(function (s) {
       return '<button class="subtab" role="tab" data-sub="' + s[0] + '" aria-selected="' + (route.sub === s[0]) + '">' + s[1] + '</button>'; }).join('') + '</div>';
   }
@@ -1216,7 +1216,7 @@
   }
 
   // Connected accounts tab
-  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', microsoft_ads_account: 'Microsoft Advertising account', tiktok_ad_account: 'TikTok ad account', tiktok_account: 'TikTok account', youtube_channel: 'YouTube channel', threads_account: 'Threads profile', bluesky_account: 'Bluesky account', pinterest_board: 'Board for Pins', linkedin_ad_account: 'LinkedIn ad account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
+  var KIND = { search_console_site: 'Search Console site', ga4_property: 'Analytics property', gbp_location: 'Business Profile location', google_ads_account: 'Google Ads account', microsoft_ads_account: 'Microsoft Advertising account', tiktok_ad_account: 'TikTok ad account', tiktok_account: 'TikTok account', youtube_channel: 'YouTube channel', threads_account: 'Threads profile', bluesky_account: 'Bluesky account', pinterest_ad_account: 'Pinterest ad account', pinterest_board: 'Board for Pins', linkedin_ad_account: 'LinkedIn ad account', meta_ad_account: 'Meta ad account', meta_page: 'Facebook page', linkedin_page: 'LinkedIn page to post as' };
   function connect(provider) {
     if (provider === 'bluesky') return blueskyForm();
     api('POST', '/api/clients/' + route.client + '/connections/' + provider, {}).then(function (r) {
@@ -1441,6 +1441,7 @@
         '<div class="card tile"><span class="k">Running daily budgets</span><span class="v">' + two(p.dailyBudgets) + '</span><span class="small muted">' + (g && g.dailyCap ? 'Daily cap ' + two(g.dailyCap) + ' ' + use(p.dailyCapUse) : 'No daily cap') + '</span></div>' +
         '<div class="card tile"><span class="k">Monthly run rate</span><span class="v">' + two(p.monthlyRunRate) + '</span><span class="small muted">' + (g && g.monthlyCap ? 'Monthly cap ' + two(g.monthlyCap) + ' ' + use(p.monthlyCapUse) : 'No monthly cap') + '</span></div>' +
         '<div class="card tile"><span class="k">Google Ads spend, last 30 days</span><span class="v">' + (p.googleSpend30 == null ? '—' : two(p.googleSpend30)) + '</span><span class="small muted">' + (p.googleSpend30 == null ? 'Connect a Google Ads account to see spend' : 'Actual spend from Google Ads') + '</span></div>' +
+        (p.pinterestSpend30 != null ? '<div class="card tile"><span class="k">Pinterest spend, last 30 days</span><span class="v">' + two(p.pinterestSpend30) + '</span><span class="small muted">Actual spend from Pinterest Ads</span></div>' : '') +
         (p.linkedinSpend30 != null ? '<div class="card tile"><span class="k">LinkedIn spend, last 30 days</span><span class="v">' + two(p.linkedinSpend30) + '</span><span class="small muted">Actual spend from LinkedIn Ads</span></div>' : '') +
         (p.tiktokSpend30 != null ? '<div class="card tile"><span class="k">TikTok spend, last 30 days</span><span class="v">' + two(p.tiktokSpend30) + '</span><span class="small muted">Actual spend from TikTok Ads</span></div>' : '') +
         (p.microsoftSpend30 != null ? '<div class="card tile"><span class="k">Microsoft Advertising spend, last 30 days</span><span class="v">' + two(p.microsoftSpend30) + '</span><span class="small muted">Actual spend from Microsoft Advertising</span></div>' : '') +
@@ -1502,6 +1503,7 @@
       if (d.microsoft) html += googleResults(Object.assign({ connected: true, currency: p.currency }, d.microsoft), msMine, true);
       if (d.tiktok) html += tiktokResults(Object.assign({ currency: p.currency }, d.tiktok));
       if (d.linkedin) html += tiktokResults(Object.assign({ currency: p.currency, title: 'LinkedIn Ads' }, d.linkedin));
+      if (d.pinterest) html += tiktokResults(Object.assign({ currency: p.currency, title: 'Pinterest Ads' }, d.pinterest));
 
       html += '<div id="mr"></div>';
 
@@ -1568,11 +1570,11 @@
       if (ruleForm && ruleForm.clientId !== clientId) ruleForm = null;
       var what = function (x) {
         return esc(d.metrics[x.metric]) + ': <b>' + two(x.threshold) + '</b> → ' + esc(RULE_ACT[x.action]) + (x.change_pct ? ' by ' + x.change_pct + '%' : '') +
-          ' <span class="small muted">(' + (x.channel === 'any' ? 'all campaigns' : x.channel === 'meta' ? 'Meta campaigns' : x.channel === 'microsoft' ? 'Microsoft campaigns' : x.channel === 'tiktok' ? 'TikTok campaigns' : x.channel === 'linkedin' ? 'LinkedIn campaigns' : 'Google campaigns') + ', at most once every ' + x.cooldown_days + ' days per campaign)</span>';
+          ' <span class="small muted">(' + (x.channel === 'any' ? 'all campaigns' : x.channel === 'meta' ? 'Meta campaigns' : x.channel === 'microsoft' ? 'Microsoft campaigns' : x.channel === 'tiktok' ? 'TikTok campaigns' : x.channel === 'linkedin' ? 'LinkedIn campaigns' : x.channel === 'pinterest' ? 'Pinterest campaigns' : 'Google campaigns') + ', at most once every ' + x.cooldown_days + ' days per campaign)</span>';
       };
       var html = '<div class="card"><div class="card-h"><h3>Rules</h3><div class="row">' +
         (d.edit && d.rules.length ? '<button class="btn btn-s" id="mr-run">Run now</button>' : '') + (d.edit ? '<button class="btn btn-s btn-p" id="mr-new">New rule</button>' : '') + '</div></div>' +
-        '<div class="card-b"><p class="muted small">Rules check running campaigns once a day against the last 30 days of Google Ads, Microsoft Advertising, TikTok and LinkedIn and 28 days of Meta numbers (conversions on Meta are leads). A rule that acts makes the change itself and is set by someone with Paid media approve access; a rule that proposes adds it to the media buyer’s proposals. Both stay inside the spend guardrails.</p></div>';
+        '<div class="card-b"><p class="muted small">Rules check running campaigns once a day against the last 30 days of Google Ads, Microsoft Advertising, TikTok, LinkedIn and Pinterest and 28 days of Meta numbers (conversions on Meta are leads). A rule that acts makes the change itself and is set by someone with Paid media approve access; a rule that proposes adds it to the media buyer’s proposals. Both stay inside the spend guardrails.</p></div>';
       if (ruleForm) html += ruleFormHtml(d);
       if (!d.rules.length && !ruleForm) html += '<div class="empty"><b>No rules yet</b><span>For example: pause a campaign that spent 300 with no conversions, or block Google search terms that spent 50 without converting.</span></div>';
       else if (d.rules.length) html += '<div class="tw"><table><thead><tr><th>Rule</th><th>When and what</th><th>Mode</th><th></th></tr></thead><tbody>' + d.rules.map(function (x) {
@@ -1618,7 +1620,7 @@
     var fld = function (id, label, html) { return '<div class="field"><label for="mrf-' + id + '">' + esc(label) + '</label>' + html + '</div>'; };
     return '<form id="mrf" class="card-b" novalidate><div class="form-grid">' +
       fld('name', 'Rule name', '<input id="mrf-name" maxlength="120" value="' + esc(f.name) + '">') +
-      fld('channel', 'Campaigns', sel('channel', [['any', 'All running campaigns'], ['meta', 'Meta campaigns'], ['google', 'Google campaigns'], ['microsoft', 'Microsoft campaigns'], ['tiktok', 'TikTok campaigns'], ['linkedin', 'LinkedIn campaigns']], f.channel)) +
+      fld('channel', 'Campaigns', sel('channel', [['any', 'All running campaigns'], ['meta', 'Meta campaigns'], ['google', 'Google campaigns'], ['microsoft', 'Microsoft campaigns'], ['tiktok', 'TikTok campaigns'], ['linkedin', 'LinkedIn campaigns'], ['pinterest', 'Pinterest campaigns']], f.channel)) +
       fld('metric', 'When', sel('metric', Object.keys(d.metrics).map(function (k) { return [k, d.metrics[k]]; }), f.metric)) +
       fld('threshold', 'Amount (account currency)', '<input id="mrf-threshold" type="number" min="0.01" step="0.01" value="' + esc(f.threshold) + '">') +
       fld('action', 'Then', sel('action', Object.keys(RULE_ACT).map(function (k) { return [k, RULE_ACT[k]]; }), f.action)) +
@@ -2083,11 +2085,11 @@
       if (!$('paid') || route.client !== clientId) return;
       var d = r.data || {};
       if (r.status !== 200) { $('paid').innerHTML = '<div class="card"><div class="empty"><b>' + esc(d.error) + '</b></div></div>'; return; }
-      if (wiz && wiz.clientId === clientId) return wiz.linkedin ? renderLinkedInForm(d) : wiz.tiktok ? renderTikTokForm(d) : wiz.google ? renderGoogleForm(d) : renderWizard(d);
+      if (wiz && wiz.clientId === clientId) return wiz.pinterest ? renderPinterestForm(d) : wiz.linkedin ? renderLinkedInForm(d) : wiz.tiktok ? renderTikTokForm(d) : wiz.google ? renderGoogleForm(d) : renderWizard(d);
       var html = '<div class="card"><div class="card-h"><h3>Campaigns</h3><div class="row">' +
         (d.owner ? '<label class="small muted" for="pm-mode">Live actions</label><select id="pm-mode" class="inline"><option value="immediate"' + (d.mode === 'immediate' ? ' selected' : '') + '>Run at once</option><option value="approve_first"' + (d.mode === 'approve_first' ? ' selected' : '') + '>Approve first</option></select>'
           : '<span class="small muted">' + (d.mode === 'approve_first' ? 'Launches and budget changes need approval' : 'Launches run at once') + '</span>') +
-        (d.edit ? '<button class="btn btn-s btn-p" id="pm-new-g">New Google Search campaign</button>' + (d.microsoftReady ? '<button class="btn btn-s btn-p" id="pm-new-ms">New Microsoft Search campaign</button>' : '') + '<button class="btn btn-s btn-p" id="pm-new-tt">New TikTok campaign</button>' + (d.linkedInReady ? '<button class="btn btn-s btn-p" id="pm-new-li">New LinkedIn campaign</button>' : '') + '<button class="btn btn-s btn-p" id="pm-new">New Meta campaign</button>' : '') + '</div></div>';
+        (d.edit ? '<button class="btn btn-s btn-p" id="pm-new-g">New Google Search campaign</button>' + (d.microsoftReady ? '<button class="btn btn-s btn-p" id="pm-new-ms">New Microsoft Search campaign</button>' : '') + '<button class="btn btn-s btn-p" id="pm-new-tt">New TikTok campaign</button>' + (d.linkedInReady ? '<button class="btn btn-s btn-p" id="pm-new-li">New LinkedIn campaign</button>' : '') + (d.pinterestReady ? '<button class="btn btn-s btn-p" id="pm-new-pi">New Pinterest campaign</button>' : '') + '<button class="btn btn-s btn-p" id="pm-new">New Meta campaign</button>' : '') + '</div></div>';
       if (!d.adAccount || !d.googleAccount) html += '<div class="card-b"><p class="muted small">' + (!d.googleAccount ? 'Choose this client’s Google Ads account in Connected accounts (reconnect Google if it isn’t listed) before launching Google campaigns. ' : '') +
         (!d.adAccount ? 'Choose this client’s Meta ad account in Connected accounts before launching Meta campaigns. ' : '') + 'You can still build drafts.</p></div>';
       if (!d.campaigns.length) html += '<div class="empty"><b>No campaigns yet</b><span>Build one step by step: goal, audience, budget, ad, then launch.</span></div>';
@@ -2100,6 +2102,8 @@
         if (d.edit && (c.channel === 'google' || c.channel === 'microsoft') && (c.status === 'active' || c.status === 'paused')) acts += '<button class="btn btn-s" data-pm-neg="' + c.id + '">Block searches</button>';
         if (d.approve && c.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-pm="approve" data-id="' + c.id + '">Approve</button><button class="btn btn-s" data-pm="reject" data-id="' + c.id + '">Reject</button>';
         var wait = c.pending ? ' (' + (c.pending.action === 'budget' ? 'budget to ' + c.pending.budget : c.pending.action) + ')' : '';
+        if (c.channel === 'pinterest') return '<tr><td><span class="pill">Pinterest</span> <b>' + esc(c.name) + '</b><div class="small muted">Pin ad, traffic · ' + esc(c.countries.join(', ')) + '</div>' + (c.error ? '<div class="small err">' + esc(c.error) + '</div>' : '') + '</td>' +
+          '<td><span class="pill ' + s[1] + '">' + esc(s[0] + wait) + '</span></td><td>' + esc(Number(c.daily_budget).toFixed(2)) + '</td><td><div class="row">' + acts + '</div></td></tr>';
         if (c.channel === 'linkedin') return '<tr><td><span class="pill">LinkedIn</span> <b>' + esc(c.name) + '</b><div class="small muted">Website visits · ' + esc(c.countries.join(', ')) + '</div>' + (c.error ? '<div class="small err">' + esc(c.error) + '</div>' : '') + '</td>' +
           '<td><span class="pill ' + s[1] + '">' + esc(s[0] + wait) + '</span></td><td>' + esc(Number(c.daily_budget).toFixed(2)) + '</td><td><div class="row">' + acts + '</div></td></tr>';
         if (c.channel === 'tiktok') return '<tr><td><span class="pill">TikTok</span> <b>' + esc(c.name) + '</b><div class="small muted">Video ad · ' + esc(c.countries.join(', ')) + ' · ages ' + c.age_min + (c.age_max >= 65 ? '+' : '–' + c.age_max) + '</div>' + (c.error ? '<div class="small err">' + esc(c.error) + '</div>' : '') + '</td>' +
@@ -2124,6 +2128,11 @@
           link_url: 'https://' + ((clients.find(function (x) { return x.id === clientId; }) || {}).domain || '') } };
         renderGoogleForm(d);
       }); });
+      if ($('pm-new-pi')) $('pm-new-pi').addEventListener('click', function () {
+        wiz = { clientId: clientId, pinterest: true, c: { channel: 'pinterest', name: '', countries: 'US', daily_budget: 20, page_id: d.pinterestBoards.length === 1 ? d.pinterestBoards[0].id : '', headline: '', primary_text: '', image_url: '',
+          link_url: 'https://' + ((clients.find(function (x) { return x.id === clientId; }) || {}).domain || '') } };
+        renderPinterestForm(d);
+      });
       if ($('pm-new-li')) $('pm-new-li').addEventListener('click', function () {
         wiz = { clientId: clientId, linkedin: true, c: { channel: 'linkedin', name: '', countries: 'US', daily_budget: 25, page_id: d.linkedInPages.length === 1 ? d.linkedInPages[0].id : '', headline: '', primary_text: '', image_url: '',
           link_url: 'https://' + ((clients.find(function (x) { return x.id === clientId; }) || {}).domain || '') } };
@@ -2141,6 +2150,11 @@
       }); });
       $('paid').querySelectorAll('[data-pm-edit]').forEach(function (b) { b.addEventListener('click', function () {
         var c = d.campaigns.find(function (x) { return x.id === b.dataset.pmEdit; });
+        if (c.channel === 'pinterest') {
+          wiz = { clientId: clientId, pinterest: true, c: { id: c.id, channel: 'pinterest', name: c.name, countries: c.countries.join(', '), daily_budget: c.daily_budget, page_id: c.page_id,
+            headline: c.headline, primary_text: c.primary_text, image_url: c.image_url, link_url: c.link_url } };
+          return renderPinterestForm(d);
+        }
         if (c.channel === 'linkedin') {
           wiz = { clientId: clientId, linkedin: true, c: { id: c.id, channel: 'linkedin', name: c.name, countries: c.countries.join(', '), daily_budget: c.daily_budget, page_id: c.page_id,
             headline: c.headline, primary_text: c.primary_text, image_url: c.image_url, link_url: c.link_url } };
@@ -2162,7 +2176,7 @@
       $('paid').querySelectorAll('[data-pm]').forEach(function (b) { b.addEventListener('click', function () {
         var act = b.dataset.pm;
         var camp = d.campaigns.find(function (x) { return x.id === b.dataset.id; }) || {};
-        if (act === 'launch' && !confirm('Launch this campaign on ' + ({ google: 'Google Ads', microsoft: 'Microsoft Advertising', tiktok: 'TikTok', linkedin: 'LinkedIn' }[camp.channel] || 'Meta') + '? It starts spending its daily budget.')) return;
+        if (act === 'launch' && !confirm('Launch this campaign on ' + ({ google: 'Google Ads', microsoft: 'Microsoft Advertising', tiktok: 'TikTok', linkedin: 'LinkedIn', pinterest: 'Pinterest' }[camp.channel] || 'Meta') + '? It starts spending its daily budget.')) return;
         b.disabled = true;
         api('POST', '/api/paid/' + b.dataset.id + '/' + act, {}).then(function (x) {
           toast(x.status !== 200 ? x.data.error : x.data.waiting ? 'Sent for approval' : { launch: 'Campaign is running', pause: 'Paused', resume: 'Running again', approve: 'Approved and done', reject: 'Rejected' }[act]);
@@ -2338,6 +2352,48 @@
         if (!x) return;
         api('POST', '/api/paid/' + x.id + '/launch', {}).then(function (r) {
           if (r.status !== 200) { $('t-err').textContent = r.data.error; return; }
+          toast(r.data.waiting ? 'Sent for approval' : 'Campaign is running'); wiz = null; loadPaid();
+        });
+      });
+    });
+  }
+
+  /** Pinterest campaign: a Pin (title, description, link, image) saved to the client's board and promoted for clicks. */
+  function renderPinterestForm(d) {
+    var c = wiz.c;
+    var f = function (id, label, html, hint) { return '<div class="field"><label for="pi-' + id + '">' + esc(label) + '</label>' + html + (hint != null ? '<span class="small muted" id="pi-' + id + '-hint">' + esc(hint) + '</span>' : '') + '</div>'; };
+    var inp = function (id, type, extra) { return '<input id="pi-' + id + '" type="' + (type || 'text') + '" value="' + esc(c[id]) + '"' + (extra || '') + '>'; };
+    $('paid').innerHTML = '<div class="card"><div class="card-h"><h3>' + (c.id ? 'Edit' : 'New') + ' Pinterest campaign</h3><button class="btn btn-s" id="pi-cancel">Close</button></div>' +
+      '<form id="pif" class="card-b" novalidate><div class="form-grid">' +
+      f('name', 'Campaign name', inp('name', 'text', ' maxlength="120"')) +
+      f('page_id', 'Board the Pin is saved to', '<select id="pi-page_id"><option value="">Choose a board</option>' + d.pinterestBoards.map(function (b) { return '<option value="' + esc(b.id) + '"' + (c.page_id === b.id ? ' selected' : '') + '>' + esc(b.label) + '</option>'; }).join('') + '</select>',
+        d.pinterestBoards.length ? null : 'Connect Pinterest in Connected accounts.') +
+      f('headline', 'Pin title (up to 100 characters)', inp('headline', 'text', ' maxlength="100"')) + f('link_url', 'Landing page', inp('link_url', 'url')) +
+      '<div class="full">' + f('primary_text', 'Pin description (up to 500 characters)', '<textarea id="pi-primary_text" rows="3" maxlength="500">' + esc(c.primary_text) + '</textarea>', '') + '</div>' +
+      '<div class="full">' + f('image_url', 'Image link (https; vertical 1000 × 1500 works best)', inp('image_url', 'url'), 'Pinterest fetches the image from this address.') + '</div>' +
+      f('countries', 'Countries', inp('countries'), 'Two-letter codes separated by commas, e.g. US, CA') +
+      f('daily_budget', 'Daily budget (account currency)', inp('daily_budget', 'number', ' min="1" step="1"')) +
+      '</div><p class="muted small">Traffic (Consideration) campaign: billed per click, with automatic bids. The Pin is saved to the board, then promoted. The campaign is built paused, then switched on. Pinterest ad account: ' + esc(d.pinterestAccount ? d.pinterestAccount.label : 'none chosen yet') + '.</p>' +
+      '<p class="err" id="pi-err"></p><div class="row"><button type="button" class="btn" id="pi-save">Save draft</button><button class="btn btn-p" type="submit">Launch</button></div></form></div>';
+    var hint = function () { $('pi-primary_text-hint').textContent = $('pi-primary_text').value.length + ' of 500 characters'; };
+    hint(); $('pi-primary_text').addEventListener('input', hint);
+    function save() {
+      Object.keys(c).forEach(function (k) { var el = $('pi-' + k); if (el) c[k] = el.value; });
+      return api('POST', '/api/clients/' + wiz.clientId + '/paid', Object.assign({}, c)).then(function (r) {
+        if (r.status !== 200) { $('pi-err').textContent = r.data.error; return null; }
+        c.id = r.data.id; return r.data;
+      });
+    }
+    $('pi-name').focus();
+    $('pi-cancel').addEventListener('click', function () { wiz = null; loadPaid(); });
+    $('pi-save').addEventListener('click', function () { save().then(function (x) { if (x) { toast('Draft saved'); wiz = null; loadPaid(); } }); });
+    $('pif').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!confirm('Launch this campaign on Pinterest? It starts spending its daily budget.')) return;
+      save().then(function (x) {
+        if (!x) return;
+        api('POST', '/api/paid/' + x.id + '/launch', {}).then(function (r) {
+          if (r.status !== 200) { $('pi-err').textContent = r.data.error; return; }
           toast(r.data.waiting ? 'Sent for approval' : 'Campaign is running'); wiz = null; loadPaid();
         });
       });

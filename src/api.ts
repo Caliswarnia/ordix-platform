@@ -39,6 +39,7 @@
 //   POST /api/proposals/:id/apply|dismiss apply through the paid media builder, or dismiss   ads: edit
 //   GET  /api/clients/:id/google-ads      Google Ads results and search terms, last 30 days   ads: view
 //   GET  /api/clients/:id/linkedin-ads    LinkedIn Ads results, last 30 days   ads: view
+//   GET  /api/clients/:id/pinterest-ads   Pinterest Ads results, last 30 days  ads: view
 //   GET  /api/clients/:id/tiktok-creator  the TikTok account's posting options (audiences, max length)   social: view
 //   GET  /api/clients/:id/tiktok-ads      TikTok Ads results, last 30 days   ads: view
 //   GET  /api/clients/:id/microsoft-ads   Microsoft Advertising results and search terms, last 30 days   ads: view
@@ -571,6 +572,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'tiktok-creator' && parts.length === 4) return o.social.tiktokCreator(m, clientId);
       if (method === 'GET' && parts[3] === 'tiktok-ads' && parts.length === 4) return o.connections.tiktokAdsReport(m, clientId);
       if (method === 'GET' && parts[3] === 'linkedin-ads' && parts.length === 4) return o.connections.linkedInAdsReport(m, clientId);
+      if (method === 'GET' && parts[3] === 'pinterest-ads' && parts.length === 4) return o.connections.pinterestAdsReport(m, clientId);
       if (method === 'POST' && parts[3] === 'guardrails' && parts.length === 4) return { guardrails: o.media.setGuardrails(m, clientId, await body(req)) };
       if (method === 'POST' && parts[3] === 'media-agent' && parts.length === 4) return o.media.runAgent(m, clientId);
       if (method === 'GET' && parts[3] === 'media-rules' && parts.length === 4) return o.rules.list(m, clientId);

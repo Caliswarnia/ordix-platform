@@ -10,6 +10,7 @@ import { xAuthUrl, pkcePair, createX, XError, type X } from './x.ts';
 import { linkedInAuthUrl, createLinkedIn, LinkedInError, type LinkedIn } from './linkedin.ts';
 import { microsoftAuthUrl, MicrosoftAdsError, type MicrosoftAds } from './microsoftads.ts';
 import { LinkedInAdsError, type LinkedInAds } from './linkedinads.ts';
+import { PinterestAdsError, PINTEREST_AD_SCOPES, type PinterestAds } from './pinterestads.ts';
 import { tiktokAuthUrl, TikTokAdsError, type TikTokAds } from './tiktokads.ts';
 import { tiktokLoginUrl, createTikTok, TikTokError, type TikTok } from './tiktok.ts';
 import { YouTubeError, type YouTube } from './youtube.ts';
@@ -29,7 +30,7 @@ const dbMessage = (e: unknown, fallback: string) => {
   const m = String((e as { stderr?: string }).stderr ?? '').match(/ERROR:\s+(.*)/);
   return m ? m[1].trim() : fallback;
 };
-const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError || e instanceof PinterestError;
+const providerError = (e: unknown) => e instanceof GoogleError || e instanceof GoogleAdsError || e instanceof MetaError || e instanceof XError || e instanceof LinkedInError || e instanceof MicrosoftAdsError || e instanceof TikTokAdsError || e instanceof LinkedInAdsError || e instanceof PinterestAdsError || e instanceof TikTokError || e instanceof YouTubeError || e instanceof ThreadsError || e instanceof BlueskyError || e instanceof PinterestError;
 
 export interface ConnectionsConfig {
   db: DbConfig;
@@ -55,6 +56,7 @@ export interface ConnectionsConfig {
   x?: X;
   linkedIn?: LinkedIn;
   linkedInAds?: LinkedInAds;   // LinkedIn Ads (064): only when Ordix's LinkedIn app has Advertising API access
+  pinterestAds?: PinterestAds;   // Pinterest Ads (075): only when Ordix's Pinterest app has ads access (PINTEREST_ADS=1)
   publicUrl: string;   // e.g. https://app.ordixit.com
   now?: () => Date;
 }
@@ -110,7 +112,7 @@ export function createConnections(o: ConnectionsConfig) {
     if (p === 'tiktok') return tiktokAuthUrl(app, state);
     if (p === 'tiktok_social') return tiktokLoginUrl(app, state);
     if (p === 'threads') return threadsAuthUrl(app, state);
-    if (p === 'pinterest') return pinterestAuthUrl(app, state);
+    if (p === 'pinterest') return pinterestAuthUrl(app, state, !!o.pinterestAds);
     return p === 'google' ? authUrl(app, state) : metaAuthUrl(app, state, o.meta.version);
   }
 
@@ -130,7 +132,7 @@ export function createConnections(o: ConnectionsConfig) {
     let xUser: { id: string; username: string; name: string } | null = null;
     let liPages: { id: string; label: string }[] = [];
     let ttAccounts: { id: string; label: string }[] = [];
-    let liAds: { id: string; label: string }[] = [];
+    let liAds: { id: string; label: string }[] = [], piAds: { id: string; label: string }[] = [];
     let ttUser: { id: string; name: string } | null = null;
     let thUser: { id: string; username: string } | null = null;
     let bsUser: { did: string; handle: string } | null = null;
@@ -170,6 +172,8 @@ export function createConnections(o: ConnectionsConfig) {
         const refreshExpiresAt = t.refreshToken && t.refreshExpiresIn ? new Date(now().getTime() + t.refreshExpiresIn * 1000).toISOString() : null;
         secret = JSON.stringify({ accessToken: t.accessToken, expiresAt, refreshToken: t.refreshToken, refreshExpiresAt });
         access = t.accessToken; ttl = t.expiresIn; scopes = ['boards:read', 'pins:read', 'pins:write', 'user_accounts:read'];
+        // Ad accounts only when ads are on; a person without any (or who didn't allow ads) still connects for posting.
+        if (o.pinterestAds) { piAds = await o.pinterestAds.accounts(t.accessToken).catch(() => []); if (piAds.length) scopes.push(...PINTEREST_AD_SCOPES); }
         email = `Pinterest: ${t.user.username}`.slice(0, 200);
       } else if (p === 'threads') {
         // Threads tokens last 60 days and are refreshed before they lapse (accessToken).
@@ -218,7 +222,7 @@ export function createConnections(o: ConnectionsConfig) {
       : p === 'tiktok_social' ? [{ id: ttUser!.id, label: ttUser!.name, kind: 'tiktok_account' }]
       : p === 'bluesky' ? [{ id: bsUser!.did, label: `@${bsUser!.handle}`, kind: 'bluesky_account' }]
       : p === 'threads' ? [{ id: thUser!.id, label: `@${thUser!.username}`, kind: 'threads_account' }]
-      : p === 'pinterest' ? piBoards.map(x => ({ ...x, kind: 'pinterest_board' }))
+      : p === 'pinterest' ? [...piBoards.map(x => ({ ...x, kind: 'pinterest_board' })), ...piAds.map(x => ({ ...x, kind: 'pinterest_ad_account' }))]
       : p === 'tiktok' ? ttAccounts.map(x => ({ ...x, kind: 'tiktok_ad_account' }))
       : p === 'microsoft' ? (await o.microsoftAds!.accounts(access).catch(() => [])).map(x => ({ ...x, kind: 'microsoft_ads_account' }))
       : p === 'google'
@@ -731,6 +735,22 @@ export function createConnections(o: ConnectionsConfig) {
     }
   }
 
+  /** Pinterest Ads results for the last 30 days (Media buying). */
+  async function pinterestAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return pinterestAdsData(clientId); }
+  async function pinterestAdsData(clientId: string): Promise<Record<string, any>> {
+    const acct = selected(clientId, ['pinterest_ad_account'])[0];
+    if (!acct || !o.pinterestAds) return { connected: false };
+    try {
+      return await cached(`piads|${clientId}|${acct.ext}`, async () => {
+        if (acct.status !== 'connected') throw new PinterestAdsError(409, 'Reconnect this Pinterest account', true);
+        return { connected: true, account: acct.label, ...(await o.pinterestAds!.report(await accessToken(acct.conn), acct.ext)) };
+      });
+    } catch (e) {
+      if (providerError(e) || e instanceof PinterestError) return { connected: true, account: acct.label, error: (e as Error).message, reconnect: !!(e as PinterestAdsError).reconnect };
+      throw e;
+    }
+  }
+
   /** LinkedIn Ads results for the last 30 days (Media buying). */
   async function linkedInAdsReport(m: Member, clientId: string) { allowed(m, clientId, 'ads'); return linkedInAdsData(clientId); }
   async function linkedInAdsData(clientId: string): Promise<Record<string, any>> {
@@ -827,6 +847,6 @@ export function createConnections(o: ConnectionsConfig) {
   }
   tidyDuplicates();
 
-  return { start, finish, connectBluesky, blueskySession, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
+  return { start, finish, connectBluesky, blueskySession, list, selectProperty, disconnect, seo, seoData, pageData, trafficSources, trafficData, searchInsights, ads, adsData, googleAdsReport, googleAdsData, microsoftAdsReport, microsoftAdsData, tiktokAdsReport, tiktokAdsData, linkedInAdsReport, linkedInAdsData, pinterestAdsReport, pinterestAdsData, social, saveAgencyApp, accessToken, selected, tidyDuplicates };
 }
 export type Connections = ReturnType<typeof createConnections>;

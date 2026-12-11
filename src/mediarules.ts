@@ -13,9 +13,9 @@ import type { PaidMedia, Campaign } from './paidmedia.ts';
 import type { MediaBuying } from './mediabuying.ts';
 
 type Member = SignedIn & { workspace: Workspace };
-export type Rule = { id: string; agency_id: string; client_id: string; name: string; channel: 'any' | 'meta' | 'google' | 'microsoft' | 'tiktok' | 'linkedin'; metric: string; threshold: number;
+export type Rule = { id: string; agency_id: string; client_id: string; name: string; channel: 'any' | 'meta' | 'google' | 'microsoft' | 'tiktok' | 'linkedin' | 'pinterest'; metric: string; threshold: number;
   action: 'pause' | 'lower_budget' | 'raise_budget' | 'block_terms' | 'flag'; change_pct: number | null; mode: 'act' | 'propose'; cooldown_days: number; enabled: boolean };
-type Data = { meta?: Record<string, any>; google?: Record<string, any>; microsoft?: Record<string, any>; tiktok?: Record<string, any>; linkedin?: Record<string, any> };
+type Data = { meta?: Record<string, any>; google?: Record<string, any>; microsoft?: Record<string, any>; tiktok?: Record<string, any>; linkedin?: Record<string, any>; pinterest?: Record<string, any> };
 type Stats = { spend: number; conversions: number; clicks: number; period: string };
 
 export const METRICS: Record<string, string> = {
@@ -60,8 +60,8 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
     const name = String(b.name ?? '').trim(), channel = String(b.channel ?? 'any'), metric = String(b.metric ?? ''), action = String(b.action ?? ''), mode = String(b.mode ?? 'propose');
     const threshold = Number(b.threshold), pct = b.change_pct === '' || b.change_pct == null ? null : Number(b.change_pct), cooldown = b.cooldown_days === '' || b.cooldown_days == null ? 7 : Number(b.cooldown_days);
     if (!name || name.length > 120) throw new AuthError(400, 'Give the rule a name (up to 120 characters)');
-    if (!['any', 'meta', 'google', 'microsoft', 'tiktok', 'linkedin'].includes(channel)) throw new AuthError(400, 'Choose which campaigns: all, Meta, Google, Microsoft, TikTok or LinkedIn');
-    if (metric === 'search_term_no_conversions' && ['meta', 'tiktok', 'linkedin'].includes(channel)) throw new AuthError(400, 'Search terms are for Google and Microsoft campaigns');
+    if (!['any', 'meta', 'google', 'microsoft', 'tiktok', 'linkedin', 'pinterest'].includes(channel)) throw new AuthError(400, 'Choose which campaigns: all, Meta, Google, Microsoft, TikTok, LinkedIn or Pinterest');
+    if (metric === 'search_term_no_conversions' && ['meta', 'tiktok', 'linkedin', 'pinterest'].includes(channel)) throw new AuthError(400, 'Search terms are for Google and Microsoft campaigns');
     if (!METRICS[metric]) throw new AuthError(400, 'Choose a condition');
     if (!ACTIONS.includes(action)) throw new AuthError(400, 'Choose what the rule does');
     if (mode !== 'act' && mode !== 'propose') throw new AuthError(400, 'Choose whether the rule acts or proposes');
@@ -154,6 +154,11 @@ export function createMediaRules(o: { db: DbConfig; connections: Connections; pa
   }
 
   async function numbers(c: Campaign, data: Data): Promise<Stats | null> {
+    if (c.channel === 'pinterest') {
+      const pd = data.pinterest ??= await o.connections.pinterestAdsData(c.client_id);
+      const row = pd.connected && !pd.error ? (pd.campaigns ?? []).find((r: any) => r.id === c.ext_campaign) : null;
+      return row ? { spend: row.cost, conversions: row.conversions, clicks: row.clicks, period: 'last 30 days' } : null;
+    }
     if (c.channel === 'linkedin') {
       const l = data.linkedin ??= await o.connections.linkedInAdsData(c.client_id);
       const row = l.connected && !l.error ? (l.campaigns ?? []).find((r: any) => r.id === c.ext_campaign) : null;

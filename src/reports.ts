@@ -19,7 +19,7 @@ const change = (cur: number | null | undefined, prev: number | null | undefined,
   const d = Math.round((Number(cur) - Number(prev)) * 10) / 10; if (!d) return 'no change';
   return `${(lowerBetter ? d < 0 : d > 0) ? '▲' : '▼'} ${d > 0 ? '+' : ''}${fmt(d, Number.isInteger(d) ? 0 : 1)}`;
 };
-const PAID_CHANNELS = [{ key: 'google', name: 'Google Ads' }, { key: 'microsoft', name: 'Microsoft Advertising' }, { key: 'tiktok', name: 'TikTok' }, { key: 'linkedin', name: 'LinkedIn' }] as const;
+const PAID_CHANNELS = [{ key: 'google', name: 'Google Ads' }, { key: 'microsoft', name: 'Microsoft Advertising' }, { key: 'tiktok', name: 'TikTok' }, { key: 'linkedin', name: 'LinkedIn' }, { key: 'pinterest', name: 'Pinterest' }] as const;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const longDate = (s: string) => new Date(`${s}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
@@ -130,7 +130,7 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
       // The other ad channels (30 days each), side by side with Meta in the report.
       const c = o.connections as any;
       out.paid = {};
-      for (const [ch, fn] of [['google', 'googleAdsData'], ['microsoft', 'microsoftAdsData'], ['tiktok', 'tiktokAdsData'], ['linkedin', 'linkedInAdsData']] as const)
+      for (const [ch, fn] of [['google', 'googleAdsData'], ['microsoft', 'microsoftAdsData'], ['tiktok', 'tiktokAdsData'], ['linkedin', 'linkedInAdsData'], ['pinterest', 'pinterestAdsData']] as const)
         if (typeof c[fn] === 'function') { try { out.paid[ch] = await c[fn](clientId); } catch (e) { out.paid[ch] = { connected: true, error: (e as Error).message }; } }
     }
     if (has('keywords')) out.keywords = q(`SELECT coalesce(json_agg(x), '[]') FROM (

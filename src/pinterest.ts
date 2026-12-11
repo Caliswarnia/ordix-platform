@@ -20,8 +20,9 @@ export const PINTEREST_TITLE_LIMIT = 100;
 export const PINTEREST_LIMIT = 500;
 const API = 'https://api.pinterest.com/v5';
 
-export function pinterestAuthUrl(app: { clientId: string; redirectUri: string }, state: string): string {
-  const q = new URLSearchParams({ client_id: app.clientId, redirect_uri: app.redirectUri, response_type: 'code', scope: PINTEREST_SCOPES.join(','), state });
+/** With `ads`, also asks for ads:read and ads:write (Pinterest Ads, 075; only when Ordix's app has ads access). */
+export function pinterestAuthUrl(app: { clientId: string; redirectUri: string }, state: string, ads = false): string {
+  const q = new URLSearchParams({ client_id: app.clientId, redirect_uri: app.redirectUri, response_type: 'code', scope: [...PINTEREST_SCOPES, ...(ads ? ['ads:read', 'ads:write'] : [])].join(','), state });
   return `https://www.pinterest.com/oauth/?${q}`;
 }
 /** A Pin's title: the given one, else the text's first line, cut to 100 characters. */
