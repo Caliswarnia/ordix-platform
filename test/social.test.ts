@@ -788,7 +788,9 @@ test('lead form answers: summary per question over 90 days; ads view needed', as
 test('daily reminder about waiting leads: from 14:00 UTC, once a day per client, to the Ads editors; contacted and fresh leads left out', async () => {
   const { createLeads } = await import('../src/leads.ts');
   const c6 = (await owner('POST', '/api/clients', { name: 'Nudge Staffing' })).data.id;
-  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at) SELECT agency_id, id, x.e, 'Apply', x.n, x.s, now() - (x.h || ' hours')::interval
+  // Old Ana's age is set from 15:00 UTC today (the clock below), so the "2 days" holds whatever time the suite runs.
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, status, submitted_at) SELECT agency_id, id, x.e, 'Apply', x.n, x.s,
+      CASE WHEN x.e = 'n1' THEN (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '15 hours') AT TIME ZONE 'UTC' - interval '50 hours' ELSE now() - (x.h || ' hours')::interval END
     FROM clients, (VALUES ('n1', 'Old Ana', 'new', 50), ('n2', 'Old Bo', 'contacted', 60), ('n3', 'Fresh Cy', 'new', 3)) x(e, n, s, h) WHERE id = '${c6}'; SELECT 'null'::json;`);
   const mails: any[] = []; let clock = new Date(); clock.setUTCHours(10, 0, 0, 0);
   const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example',
