@@ -11,6 +11,7 @@
 //   POST /api/leads/:id/erase                clear its personal data                         ads: edit
 //   GET  /api/clients/:id/lead-reply         the automatic reply (081)                       ads: view
 //   POST /api/clients/:id/lead-reply {enabled, replyTo, subject, body, test?}   save it; test emails it to you   ads: edit
+//   GET/POST /api/clients/:id/lead-rotation {enabled, members}   new leads assigned in turn to these teammates (092)   ads: view / edit
 //   GET  /api/clients/:id/leads/campaigns    cost per lead and per qualified lead, by Meta campaign   ads: view
 //   GET  /api/clients/:id/leads/timing?tz=   when the last 90 days' leads came in, by weekday and 4-hour block (viewer's zone)   ads: view
 //   GET/POST /api/clients/:id/lead-quality {enabled, datasetId}   send lead steps back to Meta (082)               ads: view / edit
@@ -223,6 +224,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
          ON CONFLICT (client_id, page_id) DO UPDATE SET checked_at = now(), since = coalesce(EXCLUDED.since, ad_lead_syncs.since), forms = EXCLUDED.forms, error = EXCLUDED.error;
          SELECT 'null'::json;`, { c: clientId, pg: p.pageId, s: newest ?? '', f: String(forms), e: error.slice(0, 300) });
     }
+    if (fresh.length) await rotate(clientId, fresh).catch(e => console.error('lead rotation', (e as Error).message));
     if (fresh.length) await tell(clientId, fresh).catch(e => console.error('lead email', (e as Error).message));
     if (fresh.length) await autoReply(clientId, fresh).catch(e => console.error('lead reply', (e as Error).message));
     return fresh;
@@ -387,6 +389,44 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     }
   }
 
+  /** Hands new leads out in turn to the client's rotation (oldest lead first), skipping anyone who lost Ads edit;
+   *  each assignee is emailed their lead. Returns how many were assigned. */
+  async function rotate(clientId: string, fresh: { id: string; at?: string }[]) {
+    const r = q<{ members: string[]; next: number } | null>(`SELECT json_build_object('members', members, 'next', next_index) FROM ad_lead_rotation WHERE client_id = :'c'::uuid AND enabled;`, { c: clientId });
+    if (!r) return 0;
+    const can = new Set(adsTeam(clientId).map(t => t.email)), people = r.members.filter(e => can.has(e));
+    if (!people.length) return 0;
+    const order = [...fresh].sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? '') || 0);
+    let i = r.next % people.length;
+    const pairs = order.map(l => { const to = people[i]; i = (i + 1) % people.length; return { id: l.id, to }; });
+    q(`BEGIN; SELECT set_config('app.actor', 'system:lead-rotation', true) \\g /dev/null
+      UPDATE ad_leads l SET assigned_to = p.to, assigned_at = now() FROM jsonb_to_recordset(:'p'::jsonb) AS p(id uuid, "to" text) WHERE l.id = p.id AND l.assigned_to IS NULL;
+      UPDATE ad_lead_rotation SET next_index = :'n'::int WHERE client_id = :'c'::uuid; SELECT 'null'::json; COMMIT;`, { p: JSON.stringify(pairs), n: String(i), c: clientId });
+    for (const x of pairs) await tellAssigned(clientId, x.id, x.to, 'The lead rotation').catch(e => console.error('lead assigned email', (e as Error).message));
+    return pairs.length;
+  }
+
+  function getRotation(m: Member, clientId: string) {
+    may(m, clientId, 'view');
+    const r = as<Record<string, unknown> | null>(m, `SELECT json_build_object('enabled', enabled, 'members', members, 'updatedBy', updated_by, 'updatedAt', updated_at) FROM ad_lead_rotation WHERE client_id = :'c'::uuid;`, { c: clientId });
+    return { rotation: r, team: adsTeam(clientId), edit: as<boolean>(m, `SELECT to_json(current_can('ads', 'edit'));`) };
+  }
+
+  function saveRotation(m: Member, clientId: string, b: Record<string, unknown>) {
+    may(m, clientId, 'edit');
+    const team = new Set(adsTeam(clientId).map(t => t.email));
+    const members = [...new Set((Array.isArray(b.members) ? b.members : []).map(x => String(x).trim().toLowerCase()))];
+    if (members.length > 20) throw new AuthError(400, 'Up to 20 people in a rotation');
+    if (members.some(e => !team.has(e))) throw new AuthError(400, 'Everyone in the rotation must be able to work this client’s leads');
+    const enabled = b.enabled === true;
+    if (enabled && !members.length) throw new AuthError(400, 'Choose at least one person');
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ad_lead_rotation (client_id, agency_id, enabled, members, updated_by) SELECT id, agency_id, :'on'::boolean, :'mem'::text[], :'actor' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled, members = EXCLUDED.members, next_index = 0, updated_by = EXCLUDED.updated_by, updated_at = now();
+      SELECT 'null'::json; COMMIT;`, { actor: m.email, c: clientId, on: String(enabled), mem: `{${members.map(e => `"${e.replace(/["\\]/g, '')}"`).join(',')}}` });
+    return getRotation(m, clientId);
+  }
+
   function getReply(m: Member, clientId: string) {
     may(m, clientId, 'view');
     const r = as<Record<string, unknown> | null>(m, `SELECT json_build_object('enabled', enabled, 'replyTo', reply_to, 'subject', subject, 'body', body, 'updatedBy', updated_by, 'updatedAt', updated_at)
@@ -427,14 +467,14 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
   }
 
   /** Emails the teammate a lead was assigned to, with a one-tap link made for them. */
-  async function tellAssigned(clientId: string, leadId: string, to: string, by: Member) {
+  async function tellAssigned(clientId: string, leadId: string, to: string, byName: string) {
     if (!o.mailer?.enabled) return;
     const d = q<{ client: string; agency: string; name: string; form: string; phone: string } | null>(`SELECT json_build_object('client', c.name, 'agency', a.name, 'name', l.name, 'form', l.form_name, 'phone', l.phone)
       FROM ad_leads l JOIN clients c ON c.id = l.client_id JOIN agencies a ON a.id = c.agency_id WHERE l.id = :'l'::uuid;`, { l: leadId });
     if (!d) return;
     const url = linkFor(leadId, clientId, to), who = d.name || 'A lead', subject = `${d.client}: ${who} was assigned to you`;
-    const text = `${by.fullName || by.email} assigned you a lead from ${d.client}'s lead forms:\n\n${who}${d.form ? ` (${d.form})` : ''}${d.phone ? `\n${d.phone}` : ''}\n\nCall and update it: ${url}\n(The link works for 7 days, only for you.)`;
-    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>${esc(by.fullName || by.email)} assigned you a lead from ${esc(d.client)}’s lead forms.</p>` +
+    const text = `${byName} assigned you a lead from ${d.client}'s lead forms:\n\n${who}${d.form ? ` (${d.form})` : ''}${d.phone ? `\n${d.phone}` : ''}\n\nCall and update it: ${url}\n(The link works for 7 days, only for you.)`;
+    const html = `<div style="font-family:system-ui,sans-serif;max-width:600px"><h2 style="margin:0 0 8px">${esc(subject)}</h2><p>${esc(byName)} assigned you a lead from ${esc(d.client)}’s lead forms.</p>` +
       `<p><b>${esc(who)}</b>${d.form ? ` (${esc(d.form)})` : ''}${d.phone ? `<br>${esc(d.phone)}` : ''}</p><p><a href="${esc(url)}">Call and update it</a></p><p style="color:#666">The link works for 7 days, only for you.</p></div>`;
     await o.mailer.send({ to, subject, text, html, fromName: d.agency });
   }
@@ -454,7 +494,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
         assigned_to = CASE WHEN :'ha' = '1' THEN nullif(:'a', '') ELSE assigned_to END, assigned_at = CASE WHEN :'ha' = '1' THEN now() ELSE assigned_at END,
         updated_by = :'actor', updated_at = now()
       WHERE id = :'l'::uuid; COMMIT;`, { actor: m.email, l: id, s: status ?? '', hn: note === null ? '0' : '1', n: note ?? '', ha: assign === null || assign === before ? '0' : '1', a: assign ?? '' });
-    if (assign && assign !== before && assign !== m.email.toLowerCase()) await tellAssigned(l.clientId, id, assign, m).catch(e => console.error('lead assigned email', (e as Error).message));
+    if (assign && assign !== before && assign !== m.email.toLowerCase()) await tellAssigned(l.clientId, id, assign, m.fullName || m.email).catch(e => console.error('lead assigned email', (e as Error).message));
     const quality = status && QUALITY_STEPS.includes(status) ? await sendQuality(l.clientId, id, status) : null;
     return { ok: true, quality };
   }
@@ -551,6 +591,6 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     return { name: `${d.client} leads`, csv: [head.map(cell).join(','), ...lines].join('\r\n') + '\r\n' };
   }
 
-  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getQuality, saveQuality, byCampaign, answers, timing, nudge, linkPage };
+  return { list, sync, syncClient, tick, update, erase, csv, getReply, saveReply, getRotation, saveRotation, rotate, getQuality, saveQuality, byCampaign, answers, timing, nudge, linkPage };
 }
 export type Leads = ReturnType<typeof createLeads>;

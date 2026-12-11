@@ -1774,6 +1774,29 @@
       });
     });
   }
+  var leadRotOpen = false;
+  function loadLeadRotation(clientId) {
+    api('GET', '/api/clients/' + clientId + '/lead-rotation').then(function (r) {
+      var box = $('ml-rot'); if (!box || route.client !== clientId || r.status !== 200) return;
+      var d = r.data, rot = d.rotation || { enabled: false, members: [] };
+      if (!d.edit && !d.rotation) return;
+      var names = rot.members.map(function (e) { var t = d.team.filter(function (x) { return x.email === e; })[0]; return t ? t.name : e; });
+      box.innerHTML = '<details class="field"' + (leadRotOpen ? ' open' : '') + '><summary><b>Assign new leads automatically</b> ' + (rot.enabled ? '<span class="pill p-good">On</span> <span class="small muted">in turn to ' + esc(names.join(', ')) + '</span>' : '<span class="pill">Off</span>') + '</summary>' +
+        '<p class="small muted">Each new lead goes to the next person in the rotation, who is emailed a link to call and update it. Anyone who loses access to this client’s leads is skipped.</p>' +
+        '<label class="row small"><input type="checkbox" id="mro-on"' + (rot.enabled ? ' checked' : '') + (d.edit ? '' : ' disabled') + '> Assign new leads in turn</label>' +
+        '<div class="rot-list">' + d.team.map(function (t, i) { return '<label class="row small"><input type="checkbox" data-mrm="' + esc(t.email) + '"' + (rot.members.indexOf(t.email) >= 0 ? ' checked' : '') + (d.edit ? '' : ' disabled') + '> ' + esc(t.name) + ' <span class="muted">' + esc(t.email) + '</span></label>'; }).join('') + '</div>' +
+        (d.edit ? '<p class="err" id="mro-err"></p><button class="btn btn-s btn-p" id="mro-save">Save</button>' : '') + '</details>';
+      box.querySelector('details').addEventListener('toggle', function () { leadRotOpen = this.open; });
+      if ($('mro-save')) $('mro-save').addEventListener('click', function () {
+        $('mro-err').textContent = '';
+        var members = [].slice.call(box.querySelectorAll('[data-mrm]')).filter(function (c) { return c.checked; }).map(function (c) { return c.dataset.mrm; });
+        api('POST', '/api/clients/' + clientId + '/lead-rotation', { enabled: $('mro-on').checked, members: members }).then(function (x) {
+          if (x.status !== 200) { $('mro-err').textContent = x.data.error; return; }
+          toast(x.data.rotation.enabled ? 'New leads will be assigned in turn' : 'Saved; new leads aren’t assigned automatically'); loadLeadRotation(clientId);
+        });
+      });
+    });
+  }
   var leadSearch = '', leadMine = false;
   function renderLeads(clientId) {
     var box = $('mlead'), d = leadData; if (!box || !d) return;
@@ -1822,10 +1845,11 @@
     }).join('') + '</tbody></table></div>';
     else if (total) html += '<p class="small muted">' + (qtext ? 'No leads match “' + esc(leadSearch.trim()) + '”' + (leadFilter ? ' with this status' : '') + '. Only the latest 300 leads are searched; the CSV has them all.' : 'No leads with this status.') + '</p>';
     else if (d.pages.length) html += '<p class="small muted">No leads yet.</p>';
-    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-quality"></div></div></div>';
+    box.innerHTML = html + '<div id="ml-camp"></div><div id="ml-time"></div><div id="ml-ans"></div><div id="ml-reply"></div><div id="ml-rot"></div><div id="ml-quality"></div></div></div>';
     if (total) { loadLeadCampaigns(clientId); loadLeadTiming(clientId); loadLeadAnswers(clientId); }
     loadLeadReply(clientId, d.edit);
     loadLeadQuality(clientId, d.edit);
+    loadLeadRotation(clientId);
     if ($('ml-sync')) $('ml-sync').addEventListener('click', function () {
       var b = this; b.disabled = true; b.textContent = 'Checking…';
       api('POST', '/api/clients/' + clientId + '/leads/sync', {}).then(function (x) {

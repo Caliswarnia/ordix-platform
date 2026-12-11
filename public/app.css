@@ -186,7 +186,7 @@ ul.checks { list-style: none; padding: 0; display: grid; gap: 8px; } ul.checks l
 .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 12px; padding: 6px 9px; border-radius: 6px; white-space: nowrap; transform: translate(-50%, -115%); }
 .up { color: var(--good); } .down { color: var(--bad); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-.field input[type=radio] { width: auto; min-height: 0; margin: 0; accent-color: var(--accent); }
+.field input[type=radio], .field input[type=checkbox] { width: 16px; height: 16px; flex: none; min-height: 0; margin: 0; accent-color: var(--accent); }
 label.row { gap: 8px; padding: 4px 0; cursor: pointer; }
 #panel { display: grid; gap: 20px; }
 /* Ask Ordix: header button and the assistant panel */
@@ -348,3 +348,5 @@ details.cluster table { margin-top: 8px; }
 .sv-item .small:not(b) { grid-column: 1; color: var(--muted); white-space: pre-wrap; }
 .sv-item button { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
 #sv-d { margin-top: 12px; }
+
+.rot-list { display: grid; gap: 4px; margin: 6px 0 10px; }

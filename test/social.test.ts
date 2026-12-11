@@ -927,3 +927,28 @@ test('lead assignment: to a teammate with Ads edit, who gets an email with their
   assert.equal(row.assignedTo, null);
   assert.equal((await other('POST', `/api/leads/${lid}`, { assignedTo: '' })).status, 404);
 });
+
+test('lead rotation: new leads are assigned in turn to the chosen teammates, each emailed; people without access are skipped', async () => {
+  const { createLeads } = await import('../src/leads.ts');
+  const path = `/api/clients/${echelon}/lead-rotation`;
+  assert.equal((await owner('POST', path, { enabled: true, members: [] })).status, 400);
+  assert.equal((await owner('POST', path, { enabled: true, members: ['kim@copperline.example'] })).status, 400);
+  const r = await owner('POST', path, { enabled: true, members: ['owner@ordix.example', 'MAX@ordix.example'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.rotation.members, ['owner@ordix.example', 'max@ordix.example']);
+  const mails: any[] = [];
+  const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example',
+    mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any });
+  const mk = (n: number) => query<{ id: string; at: string }[]>(cfg, `WITH i AS (INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at)
+    SELECT agency_id, id, 'rot-' || g || '-' || :'n', 'Apply', 'R ' || g, now() - (g || ' minutes')::interval FROM clients, generate_series(1, :'n'::int) g WHERE id = '${echelon}' RETURNING id, submitted_at)
+    SELECT json_agg(json_build_object('id', id, 'at', submitted_at)) FROM i;`.replace(/:'n'::int/g, String(n)).replace(/:'n'/g, `'${n}'`));
+  assert.equal(await leads.rotate(echelon, mk(3)), 3);
+  const who = () => query<string[]>(cfg, `SELECT json_agg(assigned_to ORDER BY submitted_at) FROM ad_leads WHERE ext_id LIKE 'rot-%';`);
+  assert.deepEqual(who(), ['owner@ordix.example', 'max@ordix.example', 'owner@ordix.example'], 'oldest first, in turn');
+  assert.equal(mails.length, 3); assert.match(mails[1].text, /The lead rotation assigned you a lead/);
+  assert.equal(await leads.rotate(echelon, mk(1)), 1);
+  assert.equal(query<string>(cfg, `SELECT to_json(assigned_to) FROM ad_leads WHERE ext_id = 'rot-1-1';`), 'max@ordix.example', 'continues where it left off');
+  await owner('POST', path, { enabled: false, members: ['owner@ordix.example'] });
+  assert.equal(await leads.rotate(echelon, mk(2)), 0, 'off');
+  assert.equal((await buyer('GET', path)).data.rotation.enabled, false);
+});
