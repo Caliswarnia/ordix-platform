@@ -802,6 +802,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
           const cm = await o.meta.comments(await o.connections.accessToken(conn), pageId, list.map(d => ({ network: d.network as 'facebook' | 'instagram', id: d.ext })));
           for (const d of list) keep(d, cm[d.ext] ?? []);
         } catch (e) { if (!(e instanceof MetaError || e instanceof AuthError)) throw e; }
+        await screenComments(clientId, false).catch(e => console.error('comment filter', (e as Error).message));
       } catch (e) { fail(list, e); }
     }
     for (const [clientId, list] of group(due.filter(d => d.network === 'x'), d => d.clientId)) {
@@ -877,12 +878,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'reply', current_can('social', 'approve') OR (current_can('social', 'edit') AND (SELECT live_actions FROM agencies WHERE id = current_agency_id()) = 'immediate'),
         'items', (SELECT coalesce(json_agg(x ORDER BY x."open" DESC, x.at DESC NULLS LAST), '[]') FROM (
           SELECT c.id, c.network, c.author, c.body, c.commented_at AS at, c.done_at AS "doneAt", c.done_by AS "doneBy", p.id AS "postId", left(p.message, 80) AS post,
-            p.results->c.network->>'url' AS "postUrl",
+            p.results->c.network->>'url' AS "postUrl", c.hidden_at AS "hiddenAt", c.hidden_by AS "hiddenBy",
             (SELECT coalesce(json_agg(json_build_object('body', r.body, 'by', r.sent_by, 'at', r.sent_at) ORDER BY r.sent_at), '[]') FROM social_replies r WHERE r.comment_id = c.id) AS replies,
             (c.done_at IS NULL AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = c.id)) AS "open"
           FROM social_comments c JOIN social_posts p ON p.id = c.post_id WHERE c.client_id = :'c'::uuid ORDER BY c.commented_at DESC NULLS LAST LIMIT 200) x));`, { c: clientId });
     if (!d.ok) throw new AuthError(403, 'Your role doesn’t include social for this client');
-    return { edit: d.edit, reply: d.reply, open: d.items.filter(i => i.open).length, items: d.items };
+    const filter = as<{ enabled: boolean; words: string[] } | null>(m, `SELECT json_build_object('enabled', enabled, 'words', words) FROM social_comment_filters WHERE client_id = :'c'::uuid;`, { c: clientId });
+    return { edit: d.edit, reply: d.reply, open: d.items.filter(i => i.open).length, items: d.items, filter: filter ?? { enabled: false, words: [] } };
   }
   function commentFor(m: Member, id: string) {
     const c = as<{ id: string; clientId: string; network: 'facebook' | 'instagram' | 'linkedin'; ext: string; postId: string; pageId: string; postExt: string } | null>(m, `
@@ -919,6 +921,68 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
        INSERT INTO social_replies (comment_id, agency_id, client_id, body, ext_id, sent_by) SELECT id, agency_id, client_id, :'b', nullif(:'x', ''), :'by' FROM social_comments WHERE id = :'i'::uuid;
        SELECT 'null'::json; COMMIT;`, { by: m.email, i: id, b: text, x: ext });
     return { ok: true };
+  }
+  function metaConn(clientId: string, pageId: string) {
+    return q<string | null>(`SELECT to_json(c.id) FROM connection_properties pr JOIN connections c ON c.id = pr.connection_id
+      WHERE pr.client_id = :'c'::uuid AND pr.kind = 'meta_page' AND pr.external_id = :'pg' AND c.status = 'connected' ORDER BY c.connected_at DESC LIMIT 1;`, { c: clientId, pg: pageId });
+  }
+  /** Hides a Facebook or Instagram comment from the public, or shows it again. Public, so the same access as replying.
+   *  Hiding also marks it handled. */
+  async function hideComment(m: Member, id: string, hide: boolean) {
+    const c = commentFor(m, id);
+    if (c.network === 'linkedin') throw new AuthError(400, 'LinkedIn doesn’t let pages hide comments');
+    if (!comments(m, c.clientId).reply) throw new AuthError(403, 'Hiding is public. Your agency asks for someone with Social approve access to do it.');
+    const conn = metaConn(c.clientId, c.pageId);
+    if (!conn) throw new AuthError(409, 'The Meta account for this Page isn’t connected. Reconnect it in Connected accounts.');
+    try { await o.meta.hideComment(await o.connections.accessToken(conn), c.pageId, c.network, c.ext, hide); }
+    catch (e) { if (e instanceof MetaError) throw new AuthError(e.status === 401 ? 409 : 502, e.message); throw e; }
+    setHidden(id, hide, m.email);
+    return { ok: true };
+  }
+  function setHidden(id: string, hide: boolean, by: string) {
+    q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+       UPDATE social_comments SET hidden_at = CASE WHEN :'h'::boolean THEN now() END, hidden_by = CASE WHEN :'h'::boolean THEN :'by' END,
+         done_at = CASE WHEN :'h'::boolean THEN coalesce(done_at, now()) ELSE done_at END, done_by = CASE WHEN :'h'::boolean THEN coalesce(done_by, :'by') ELSE done_by END
+       WHERE id = :'i'::uuid; SELECT 'null'::json; COMMIT;`, { by, h: String(hide), i: id });
+  }
+  /** Does a comment contain one of the blocked words or phrases (whole words, any case)? */
+  const blocked = (text: string, words: string[]) => {
+    const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' ')} `;
+    return words.some(w => { const k = w.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' ').trim(); return k && t.includes(` ${k} `); });
+  };
+  /** Hides the client's new Facebook and Instagram comments that contain a blocked word (and, when asked, open ones too).
+   *  Each comment is looked at once. Returns how many were hidden. */
+  async function screenComments(clientId: string, includeOpen: boolean) {
+    const f = q<{ words: string[] } | null>(`SELECT json_build_object('words', words) FROM social_comment_filters WHERE client_id = :'c'::uuid AND enabled AND cardinality(words) > 0;`, { c: clientId });
+    const list = q<{ id: string; network: 'facebook' | 'instagram'; ext: string; body: string; pageId: string }[]>(`WITH s AS (
+        UPDATE social_comments c SET screened = true FROM social_posts p WHERE p.id = c.post_id AND c.client_id = :'c'::uuid AND c.network IN ('facebook','instagram') AND c.hidden_at IS NULL
+          AND (NOT c.screened OR (:'o'::boolean AND c.done_at IS NULL AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = c.id)))
+        RETURNING c.id, c.network, c.ext_id, c.body, p.page_id)
+      SELECT coalesce(json_agg(json_build_object('id', id, 'network', network, 'ext', ext_id, 'body', body, 'pageId', page_id)), '[]') FROM s;`, { c: clientId, o: String(includeOpen) });
+    if (!f) return 0;
+    let n = 0;
+    for (const c of list.filter(x => blocked(x.body, f.words))) {
+      const conn = metaConn(clientId, c.pageId); if (!conn) continue;
+      try { await o.meta.hideComment(await o.connections.accessToken(conn), c.pageId, c.network, c.ext, true); setHidden(c.id, true, 'system:comment-filter'); n++; }
+      catch (e) { if (!(e instanceof MetaError || e instanceof AuthError)) throw e; }
+    }
+    return n;
+  }
+  /** Saves the client's blocked words (social edit). Turning it on also checks the comments still waiting for an answer. */
+  async function saveCommentFilter(m: Member, clientId: string, b: Record<string, unknown>) {
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit'));`, { c: clientId });
+    if (!ok) throw new AuthError(403, 'Your role can’t change this client’s comment settings');
+    const words = [...new Set((Array.isArray(b.words) ? b.words : String(b.words ?? '').split(/[,\n]/)).map(w => String(w).trim().toLowerCase()).filter(Boolean))];
+    if (words.length > 200) throw new AuthError(400, 'Up to 200 blocked words');
+    if (words.some(w => w.length > 60)) throw new AuthError(400, 'Keep each blocked word or phrase to 60 characters');
+    const enabled = b.enabled === true;
+    if (enabled && !words.length) throw new AuthError(400, 'Add at least one word to hide');
+    q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+      INSERT INTO social_comment_filters (client_id, agency_id, enabled, words, updated_by) SELECT id, agency_id, :'on'::boolean, ARRAY(SELECT jsonb_array_elements_text(:'w'::jsonb)), :'by' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET enabled = EXCLUDED.enabled, words = EXCLUDED.words, updated_by = EXCLUDED.updated_by, updated_at = now();
+      SELECT 'null'::json; COMMIT;`, { by: m.email, c: clientId, on: String(enabled), w: JSON.stringify(words) });
+    const hidden = enabled ? await screenComments(clientId, true) : 0;
+    return { ok: true, hidden, filter: { enabled, words } };
   }
   /** Marks a comment handled without replying (social edit), or opens it again. */
   function markDone(m: Member, id: string, done: boolean) {
@@ -1153,6 +1217,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }
 
-  return { overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

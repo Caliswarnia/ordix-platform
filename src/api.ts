@@ -537,6 +537,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'social-comments' && parts.length === 4) return o.social.comments(m, clientId);
+      if (method === 'POST' && parts[3] === 'comment-filter' && parts.length === 4) return await o.social.saveCommentFilter(m, clientId, await body(req));
       if (parts[3] === 'saved-replies' && parts.length === 4) {
         if (method === 'GET') return savedReplies.list(m, clientId);
         if (method === 'POST') return savedReplies.add(m, clientId, await body(req));
@@ -845,6 +846,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
     if (method === 'POST' && parts[1] === 'social-comments' && UUID.test(parts[2] ?? '') && parts.length === 4) {
       if (parts[3] === 'reply') return o.social.replyComment(m, parts[2], (await body(req)).text);
       if (parts[3] === 'done' || parts[3] === 'reopen') return o.social.markDone(m, parts[2], parts[3] === 'done');
+      if (parts[3] === 'hide' || parts[3] === 'unhide') return await o.social.hideComment(m, parts[2], parts[3] === 'hide');
     }
     if (method === 'POST' && parts[1] === 'keywords' && UUID.test(parts[2] ?? '') && parts.length === 4 && (parts[3] === 'pause' || parts[3] === 'resume')) {
       o.keywords.setActive(m, parts[2], parts[3] === 'resume'); return { ok: true };

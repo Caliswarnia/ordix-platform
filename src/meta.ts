@@ -232,6 +232,11 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
       const d = await post(`${postId}/comments`, pt, { message });
       return { id: String(d.id ?? '') };
     },
+    /** Hides a comment from the public (or shows it again): Facebook is_hidden, Instagram hide. */
+    async hideComment(token: string, pageId: string, network: 'facebook' | 'instagram', commentId: string, hide: boolean) {
+      const pt = await pageToken(token, pageId);
+      await post(commentId, pt, network === 'facebook' ? { is_hidden: String(hide) } : { hide: String(hide) });
+    },
     /** Replies to a comment as the Page (Facebook) or the Instagram account. */
     async replyToComment(token: string, pageId: string, network: 'facebook' | 'instagram', commentId: string, message: string) {
       const pt = await pageToken(token, pageId);

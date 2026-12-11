@@ -3237,7 +3237,7 @@
   var labelFilter = '';
   var scAll = false;
   // Saved replies (089): reusable answers per client; {name} becomes the commenter's first name.
-  var savedOpen = false;
+  var savedOpen = false, filterOpen = false;
   function loadComments(clientId) {
     Promise.all([api('GET', '/api/clients/' + clientId + '/social-comments'), api('GET', '/api/clients/' + clientId + '/saved-replies')]).then(function (rs) {
       var r = rs[0], sv = rs[1].status === 200 ? rs[1].data : { items: [], edit: false };
@@ -3251,6 +3251,12 @@
         sv.items.map(function (x) { return '<div class="sv-item"><b class="small">' + esc(x.label) + '</b><div class="small">' + esc(x.body) + '</div>' + (sv.edit ? '<button class="btn btn-s" data-svr="' + x.id + '">Remove</button>' : '') + '</div>'; }).join('') +
         (sv.edit ? '<form id="sv-f" class="form-grid"><div class="field"><label for="sv-l">Name</label><input id="sv-l" maxlength="60" placeholder="How to apply"></div>' +
           '<div class="field full"><label for="sv-b">Reply</label><textarea id="sv-b" maxlength="1250" rows="3" placeholder="Hi {name}, you can apply at …"></textarea></div><div class="full"><button class="btn btn-s btn-p" type="submit">Save reply</button></div></form>' : '') + '</details>';
+      var fl = d.filter || { enabled: false, words: [] };
+      var blockHtml = '<details id="bw-d"' + (filterOpen ? ' open' : '') + '><summary class="small"><b>Hide comments with blocked words</b> ' + (fl.enabled ? '<span class="pill p-good">On</span> <span class="muted">' + fl.words.length + ' word' + (fl.words.length === 1 ? '' : 's') + '</span>' : '<span class="pill">Off</span>') + '</summary>' +
+        '<p class="small muted">New Facebook and Instagram comments containing any of these words or phrases are hidden automatically (the commenter and their friends still see them). Whole words only, any case. Turning it on also checks the comments waiting for an answer.</p>' +
+        '<label class="row small"><input type="checkbox" id="bw-on"' + (fl.enabled ? ' checked' : '') + (d.edit ? '' : ' disabled') + '> Hide comments with these words</label>' +
+        '<div class="field"><label for="bw-w" class="small">Blocked words, separated by commas</label><textarea id="bw-w" rows="2" maxlength="6000" placeholder="crypto, giveaway winner, dm me"' + (d.edit ? '' : ' disabled') + '>' + esc(fl.words.join(', ')) + '</textarea></div>' +
+        (d.edit ? '<button class="btn btn-s btn-p" id="bw-save">Save</button>' : '') + '</details>';
       if (!d.items.length && !sv.items.length && !sv.edit) { box.innerHTML = ''; return; }
       if (!d.items.length) { box.innerHTML = ''; return; }
       box.innerHTML = '<div class="card"><div class="card-h"><h3>Comments' + (d.open ? ' <span class="pill p-warn">' + d.open + ' to answer</span>' : '') + '</h3><button class="btn btn-s" id="sc-all">' + (scAll ? 'Show open only' : 'Show all') + '</button></div><div class="card-b">' +
@@ -3258,12 +3264,25 @@
           return '<div class="sc-item"><div class="small muted">' + esc(netName(c.network)) + ' \u00b7 ' + esc(c.author || 'Someone') + (c.at ? ' \u00b7 ' + esc(when(c.at)) : '') + ' \u00b7 on ' +
             (c.postUrl ? '<a href="' + esc(c.postUrl) + '" target="_blank" rel="noopener">' + esc(c.post || 'a post') + '</a>' : esc(c.post || 'a post')) + '</div><div>' + esc(c.body) + '</div>' +
             c.replies.map(function (x) { return '<div class="small"><b>Reply</b> by ' + esc(x.by) + ' \u00b7 ' + esc(when(x.at)) + ': ' + esc(x.body) + '</div>'; }).join('') +
-            (c.doneAt ? '<div class="small muted">Marked handled by ' + esc(c.doneBy) + (d.edit ? ' <button class="btn btn-s" data-scd="reopen" data-id="' + c.id + '">Reopen</button>' : '') + '</div>' : '') +
+            (c.hiddenAt ? '<div class="small"><span class="pill">Hidden</span> <span class="muted">by ' + esc(c.hiddenBy === 'system:comment-filter' ? 'blocked words' : c.hiddenBy) + '</span>' + (d.reply ? ' <button class="btn btn-s" data-sch="unhide" data-id="' + c.id + '">Show again</button>' : '') + '</div>' : '') +
+            (!c.hiddenAt && c.doneAt ? '<div class="small muted">Marked handled by ' + esc(c.doneBy) + (d.edit ? ' <button class="btn btn-s" data-scd="reopen" data-id="' + c.id + '">Reopen</button>' : '') + '</div>' : '') +
             (c.open && (d.reply || d.edit) ? '<div class="row">' + (d.reply ? '<input class="grow" id="scr-' + c.id + '" maxlength="1250" aria-label="Reply" placeholder="Reply as the page">' + pick(c) + '<button class="btn btn-s btn-p" data-scr="' + c.id + '">Reply</button>' : '<span class="small muted">Replies need someone with Social approve access.</span>') +
-              (d.edit ? '<button class="btn btn-s" data-scd="done" data-id="' + c.id + '">Mark handled</button>' : '') + '</div>' : '') + '</div>';
-        }).join('') : '<p class="muted small">No comments waiting for an answer.</p>') + manage + '</div></div>';
+              (d.edit ? '<button class="btn btn-s" data-scd="done" data-id="' + c.id + '">Mark handled</button>' : '') +
+              (d.reply && c.network !== 'linkedin' ? '<button class="btn btn-s" data-sch="hide" data-id="' + c.id + '" title="Hidden from the public; the commenter and their friends still see it">Hide</button>' : '') + '</div>' : '') + '</div>';
+        }).join('') : '<p class="muted small">No comments waiting for an answer.</p>') + manage + blockHtml + '</div></div>';
       $('sc-all').addEventListener('click', function () { scAll = !scAll; loadComments(clientId); });
       $('sv-d').addEventListener('toggle', function () { savedOpen = this.open; });
+      $('bw-d').addEventListener('toggle', function () { filterOpen = this.open; });
+      if ($('bw-save')) $('bw-save').addEventListener('click', function () {
+        api('POST', '/api/clients/' + clientId + '/comment-filter', { enabled: $('bw-on').checked, words: $('bw-w').value }).then(function (x) {
+          if (x.status !== 200) return toast(x.data.error);
+          toast(x.data.filter.enabled ? 'Saved' + (x.data.hidden ? '; ' + x.data.hidden + ' comment' + (x.data.hidden === 1 ? '' : 's') + ' hidden' : '') : 'Saved; nothing is hidden automatically'); filterOpen = true; loadComments(clientId);
+        });
+      });
+      box.querySelectorAll('[data-sch]').forEach(function (b) { b.addEventListener('click', function () {
+        b.disabled = true;
+        api('POST', '/api/social-comments/' + b.dataset.id + '/' + b.dataset.sch, {}).then(function (x) { b.disabled = false; if (x.status !== 200) return toast(x.data.error || 'That didn\u2019t work'); toast(b.dataset.sch === 'hide' ? 'Hidden' : 'Shown again'); loadComments(clientId); });
+      }); });
       box.querySelectorAll('[data-svp]').forEach(function (sel) { sel.addEventListener('change', function () {
         var x = sv.items[Number(sel.value)], c = d.items.find(function (y) { return y.id === sel.dataset.svp; }), inp = $('scr-' + sel.dataset.svp);
         if (x && inp) { inp.value = fill(x.body, c && c.author); inp.focus(); }

@@ -40,6 +40,7 @@ const fakeMeta: FetchFn = async (url, init) => {
     if (p === '222/videos') return tok === 'page-token-222' ? json(200, { id: 'vid-1' }) : json(400, { error: { code: 190 } });
     if (/^c-fb-\d\/comments$/.test(p) || p === 'c-ig-1/replies') return tok?.startsWith('page-token-') ? json(200, { id: `reply-${posts.length}` }) : json(400, { error: { code: 190 } });
     if (/^\d+_\d+\/comments$/.test(p)) return tok?.startsWith('page-token-') ? json(200, { id: `fc-${p.split('/')[0]}` }) : json(400, { error: { code: 190 } });
+    if (/^c-(fb|ig|bad)-\d+$/.test(p)) return tok?.startsWith('page-token-') ? json(200, { success: true }) : json(400, { error: { code: 190 } });
     if (p === 'ig-media-1/comments') return json(400, { error: { code: 100, message: 'Comments are turned off for this post' } });
     if (p === 'ig-777/media_publish') {
       if (igNotReadyOnce) { igNotReadyOnce = false; return json(400, { error: { code: 9007, message: 'Media ID is not available' } }); }
@@ -990,4 +991,35 @@ test('lead team stats: per assignee over 30 days, unassigned last; CSV has an As
   assert.equal(r.data.rows[0].name, 'Max Buyer');
   const csv = await owner('GET', `/api/clients/${c9}/leads/csv`);
   assert.match(csv.data, /"Note","Assigned to","Form"/);
+});
+
+test('hiding comments: from the inbox (Facebook is_hidden, Instagram hide), and automatically for blocked words', async () => {
+  const d = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
+  const fb = d.items.find((c: any) => c.network === 'facebook'), ig = d.items.find((c: any) => c.network === 'instagram');
+  const n0 = posts.length;
+  assert.equal((await other('POST', `/api/social-comments/${fb.id}/hide`, {})).status, 404);
+  assert.equal((await owner('POST', `/api/social-comments/${fb.id}/hide`, {})).status, 200);
+  assert.equal((await owner('POST', `/api/social-comments/${ig.id}/hide`, {})).status, 200);
+  assert.deepEqual(posts.slice(n0).map(x => [x.path, x.body.get('is_hidden'), x.body.get('hide')]), [['c-fb-1', 'true', null], ['c-ig-1', null, 'true']]);
+  let row = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data.items.find((c: any) => c.id === fb.id);
+  assert.equal(row.hiddenBy, 'owner@ordix.example'); assert.ok(row.doneAt);
+  assert.equal((await owner('POST', `/api/social-comments/${fb.id}/unhide`, {})).status, 200);
+  assert.equal(posts.at(-1)!.body.get('is_hidden'), 'false');
+  row = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data.items.find((c: any) => c.id === fb.id);
+  assert.equal(row.hiddenAt, null);
+  // Blocked words: a new spam comment is hidden; a word inside another word isn't a match.
+  query(cfg, `INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at, screened)
+    SELECT c.post_id, 'facebook', c.agency_id, c.client_id, x.e, 'Spammer', x.b, now(), false FROM social_comments c,
+      (VALUES ('c-bad-1', 'Get FREE crypto now!!'), ('c-bad-2', 'My cryptography class loved this')) x(e, b) WHERE c.id = '${fb.id}'; SELECT 'null'::json;`);
+  assert.equal((await buyer('POST', `/api/clients/${echelon}/comment-filter`, { enabled: true, words: [] })).status, 400);
+  assert.equal((await other('POST', `/api/clients/${echelon}/comment-filter`, { enabled: true, words: ['crypto'] })).status, 403);
+  const n1 = posts.length;
+  const r = await buyer('POST', `/api/clients/${echelon}/comment-filter`, { enabled: true, words: 'Crypto, onlyfans' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.hidden, 1);
+  assert.deepEqual(posts.slice(n1).map(x => x.path), ['c-bad-1']);
+  const items = (await owner('GET', `/api/clients/${echelon}/social-comments`)).data;
+  assert.equal(items.items.find((c: any) => c.body.startsWith('Get FREE')).hiddenBy, 'system:comment-filter');
+  assert.equal(items.items.find((c: any) => c.body.startsWith('My crypto')).hiddenAt, null);
+  assert.deepEqual(items.filter, { enabled: true, words: ['crypto', 'onlyfans'] });
 });
