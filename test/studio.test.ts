@@ -306,3 +306,20 @@ test('reply ideas for a comment: three options from the client’s AI, with the 
   assert.match(sent.input, /Post:\nWe are hiring forklift drivers/); assert.match(sent.input, /Comment by Sam:\nWhat does it pay\?/);
   assert.equal(query<number>(cfg, `SELECT count(*) FROM social_replies;`), replies, 'nothing is sent');
 });
+
+test('message ideas for a lead: three options from the client’s AI, from the form and answers; contact details stay out', async () => {
+  const id = query<string>(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, name, email, phone, form_name, answers, submitted_at)
+    SELECT agency_id, id, 'mi-1', 'Maria Lopez', 'maria@example.com', '602-555-0101', 'Forklift Driver', '[{"name":"email","value":"maria@example.com"},{"name":"phone_number","value":"602-555-0101"},{"name":"shift","value":"Nights"},{"name":"years_experience","value":"3"}]'::jsonb, now()
+    FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  assert.equal((await viewer('POST', `/api/leads/${id}/message-ideas`, {})).status, 403, 'ads edit is needed');
+  assert.equal((await other('POST', `/api/leads/${id}/message-ideas`, {})).status, 404);
+  const r = await owner('POST', `/api/leads/${id}/message-ideas`, { channel: 'text' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.options.length, 3);
+  const sent = calls.at(-1)!.body;
+  assert.match(sent.instructions, /text message, each under 300 characters/);
+  assert.match(sent.input, /Form: Forklift Driver/); assert.match(sent.input, /first name: Maria/); assert.match(sent.input, /shift: Nights/); assert.match(sent.input, /years experience: 3/);
+  assert.doesNotMatch(sent.input, /maria@example\.com|555-0101|Lopez/, 'no contact details or last name');
+  assert.match(calls.at(-1)!.body.instructions, /\[your name\]/);
+  assert.match((await owner('POST', `/api/leads/${id}/message-ideas`, { channel: 'email' })).status === 200 ? calls.at(-1)!.body.instructions : '', /short email body/);
+});

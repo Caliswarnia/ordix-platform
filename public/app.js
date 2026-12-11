@@ -1993,6 +1993,7 @@
         return t.replace(/\{first_name\}/g, first).replace(/\{name\}/g, l.name || 'there').replace(/\{form\}/g, l.formName || '').replace(/\{client\}/g, cname); };
       panel.innerHTML = (tpls.length ? '<select class="inline small" data-mlmt aria-label="Template"><option value="">Template…</option>' + tpls.map(function (t, i) { return '<option value="' + i + '">' + esc(t.label) + '</option>'; }).join('') + '</select>'
           : '<p class="muted">Save message templates below to start from one.</p>') +
+        ' <button class="btn btn-s" data-mlmai title="Three messages written by this client’s AI from the lead’s answers; you choose and edit">Write with AI</button><div class="mlm-ideas"></div>' +
         '<textarea rows="4" maxlength="1250" data-mlmb aria-label="Message to ' + esc(l.name || 'this lead') + '"></textarea><div class="row">' +
         '<button class="btn btn-s" data-mlmc>Copy</button>' + (l.email ? '<a class="btn btn-s" data-mlme href="#">Email</a>' : '') + (l.phone ? '<a class="btn btn-s" data-mlms href="#">Text</a>' : '') +
         '<button class="btn btn-s btn-p" data-mlmd hidden>' + (l.status === 'new' ? 'Mark contacted' : 'Add to notes') + '</button></div>' +
@@ -2003,6 +2004,15 @@
         if (em) em.href = 'mailto:' + String(l.email).replace(/[^A-Za-z0-9.!#$%&'*+\/=^_`{|}~@-]/g, '') + '?subject=' + encodeURIComponent(cname || 'Your application') + '&body=' + encodeURIComponent(t);
         if (sm) sm.href = 'sms:' + String(l.phone).replace(/[^0-9+]/g, '') + '?&body=' + encodeURIComponent(t); };
       if (sel) sel.addEventListener('change', function () { if (sel.value !== '') { ta.value = fill(tpls[Number(sel.value)].body); links(); } });
+      panel.querySelector('[data-mlmai]').addEventListener('click', function () {
+        var b2 = this, box2 = panel.querySelector('.mlm-ideas'); b2.disabled = true; b2.textContent = 'Writing…';
+        api('POST', '/api/leads/' + l.id + '/message-ideas', { channel: l.email ? 'email' : 'text' }).then(function (x) {
+          b2.disabled = false; b2.textContent = 'Write with AI';
+          if (x.status !== 200) return toast(x.data.error || 'That didn’t work');
+          box2.innerHTML = '<span class="muted">Pick one to edit:</span>' + x.data.options.map(function (t, i) { return '<button class="btn btn-s sc-idea" data-i="' + i + '">' + esc(t) + '</button>'; }).join('');
+          box2.querySelectorAll('.sc-idea').forEach(function (o) { o.addEventListener('click', function () { ta.value = fill(x.data.options[+o.dataset.i]); if (sel) sel.value = ''; links(); ta.focus(); }); });
+        });
+      });
       // After copying, emailing or texting: one click marks a new lead Contacted and notes what was sent and how.
       var how = '', done = panel.querySelector('[data-mlmd]');
       var sent = function (w) { how = w; done.hidden = false; };

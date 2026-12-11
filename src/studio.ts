@@ -278,6 +278,33 @@ Don't put the link in the text (it's added separately). Hashtags: at most three,
   }
   const who_write = (who: ReturnType<typeof aiFor>, system: string, prompt: string) => ai.write(who.provider, who.key, who.model, system, prompt);
 
+  /** Three first messages to a lead (email or text), from the client's writing AI, using the form name, the lead's
+   *  answers (contact details left out: only the first name goes) and the latest note. Nothing is stored or sent. */
+  async function leadMessageIdeas(m: Member, leadId: string, b: { channel?: unknown }) {
+    const l = as<{ clientId: string; name: string; form: string; status: string; answers: { name: string; value: string }[]; note: string; erased: boolean } | null>(m, `
+      SELECT json_build_object('clientId', client_id, 'name', name, 'form', form_name, 'status', status, 'answers', answers, 'note', note, 'erased', erased_at IS NOT NULL)
+      FROM ad_leads WHERE id = :'l'::uuid;`, { l: leadId });
+    if (!l) throw new AuthError(404, 'Lead not found');
+    need(m, l.clientId, 'ads', 'edit');
+    if (l.erased) throw new AuthError(409, 'This lead was erased');
+    const text = b.channel === 'text';
+    const who = aiFor(l.clientId);
+    limit(l.clientId);
+    const skip = /^(full_?name|name|first_?name|last_?name|e-?mail|work_email|email_address|phone|phone_number|work_phone_number|mobile|cell|street_address|post_code|zip_code|date_of_birth)$/i;
+    const answers = (Array.isArray(l.answers) ? l.answers : []).filter(a => a && !skip.test(String(a.name)) && String(a.value ?? '').trim())
+      .slice(0, 20).map(a => `${String(a.name).replace(/_/g, ' ').slice(0, 80)}: ${String(a.value).slice(0, 300)}`).join('\n');
+    const first = (l.name || '').trim().split(/\s+/)[0] || '';
+    const r = await who_write(who, `You write the first message from a small business to someone who just filled in one of its forms (often a job application).
+Write three different options for ${text ? 'a text message, each under 300 characters, no subject line' : 'a short email body (no subject line), three to six sentences'}: warm, specific to what they told the business, and ending with one clear next step (a call, a time to talk, or what to send).
+Never invent facts (pay, schedules, addresses, phone numbers, dates); use a [placeholder] instead. Don't sign with a made-up name: end with [your name]. Reply with only JSON in this shape: {"options":["...","...","..."]}.`,
+      `${facts(m, l.clientId)}\n\nForm: ${l.form || 'a lead form'}\nTheir first name: ${first || '(not given)'}${answers ? `\nWhat they answered:\n${answers}` : ''}${l.note ? `\nTeam note: ${l.note.slice(0, 500)}` : ''}`);
+    const json = r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1);
+    let options: string[] = [];
+    try { options = (JSON.parse(json).options ?? []).map((t: unknown) => String(t ?? '').trim().slice(0, 1250)).filter(Boolean).slice(0, 3); } catch { /* handled below */ }
+    if (!options.length) throw new AuthError(502, `${AI_NAMES[who.provider]} didn’t answer in the expected form. Try again.`);
+    return { options, provider: who.provider, own: who.own };
+  }
+
   /** Three short reply options for a comment on one of the client's posts, from the client's writing AI; nothing is
    *  stored or sent (sending stays with the person, under the usual reply rules). */
   async function replyIdeas(m: Member, commentId: string) {
@@ -437,7 +464,7 @@ Reply with only JSON in this shape: {"options":["...","...","..."]}. Keep links 
       WHERE s.slug = :'s' AND s.status = 'published' AND c.archived_at IS NULL AND a.status = 'active';`, { s: slug });
   }
 
-  return { overview, connect, disconnect, generate, assist, replyIdeas, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
+  return { overview, connect, disconnect, generate, assist, replyIdeas, leadMessageIdeas, describeImages, save, publish, toSocial, makeImage, preview, page, aiFor };
 }
 export type Studio = ReturnType<typeof createStudio>;
 

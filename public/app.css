@@ -362,3 +362,5 @@ details.cluster table { margin-top: 8px; }
 .mlm-panel textarea { width: 100%; margin: 6px 0; }
 .sc-ideas { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; }
 .sc-ideas .sc-idea { text-align: left; white-space: normal; max-width: 100%; }
+.mlm-ideas { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; }
+.mlm-ideas .sc-idea { text-align: left; white-space: pre-wrap; max-width: 100%; }
