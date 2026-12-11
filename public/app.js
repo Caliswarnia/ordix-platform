@@ -1971,17 +1971,29 @@
       panel.innerHTML = (tpls.length ? '<select class="inline small" data-mlmt aria-label="Template"><option value="">Template…</option>' + tpls.map(function (t, i) { return '<option value="' + i + '">' + esc(t.label) + '</option>'; }).join('') + '</select>'
           : '<p class="muted">Save message templates below to start from one.</p>') +
         '<textarea rows="4" maxlength="1250" data-mlmb aria-label="Message to ' + esc(l.name || 'this lead') + '"></textarea><div class="row">' +
-        '<button class="btn btn-s" data-mlmc>Copy</button>' + (l.email ? '<a class="btn btn-s" data-mlme href="#">Email</a>' : '') + (l.phone ? '<a class="btn btn-s" data-mlms href="#">Text</a>' : '') + '</div>' +
-        '<span class="muted">Opens your own email or messages app; ' + BRAND + ' doesn’t send it. Mark the lead Contacted after.</span>';
+        '<button class="btn btn-s" data-mlmc>Copy</button>' + (l.email ? '<a class="btn btn-s" data-mlme href="#">Email</a>' : '') + (l.phone ? '<a class="btn btn-s" data-mlms href="#">Text</a>' : '') +
+        '<button class="btn btn-s btn-p" data-mlmd hidden>' + (l.status === 'new' ? 'Mark contacted' : 'Add to notes') + '</button></div>' +
+        '<span class="muted">Opens your own email or messages app; ' + BRAND + ' doesn’t send it.</span>';
       panel.hidden = false;
       var ta = panel.querySelector('[data-mlmb]'), sel = panel.querySelector('[data-mlmt]');
       var links = function () { var t = ta.value, em = panel.querySelector('[data-mlme]'), sm = panel.querySelector('[data-mlms]');
         if (em) em.href = 'mailto:' + String(l.email).replace(/[^A-Za-z0-9.!#$%&'*+\/=^_`{|}~@-]/g, '') + '?subject=' + encodeURIComponent(cname || 'Your application') + '&body=' + encodeURIComponent(t);
         if (sm) sm.href = 'sms:' + String(l.phone).replace(/[^0-9+]/g, '') + '?&body=' + encodeURIComponent(t); };
       if (sel) sel.addEventListener('change', function () { if (sel.value !== '') { ta.value = fill(tpls[Number(sel.value)].body); links(); } });
+      // After copying, emailing or texting: one click marks a new lead Contacted and notes what was sent and how.
+      var how = '', done = panel.querySelector('[data-mlmd]');
+      var sent = function (w) { how = w; done.hidden = false; };
+      if (panel.querySelector('[data-mlme]')) panel.querySelector('[data-mlme]').addEventListener('click', function () { sent('email'); });
+      if (panel.querySelector('[data-mlms]')) panel.querySelector('[data-mlms]').addEventListener('click', function () { sent('text'); });
+      done.addEventListener('click', function () {
+        var tpl = sel && sel.value !== '' ? tpls[Number(sel.value)].label : '', body = { note: 'Messaged by ' + (how || 'message') + (tpl ? ': ' + tpl : '') };
+        if (l.status === 'new') body.status = 'contacted';
+        done.disabled = true;
+        api('POST', '/api/leads/' + l.id, body).then(function (x) { if (x.status !== 200) { done.disabled = false; return toast(x.data.error); } toast(body.status ? 'Marked contacted' : 'Added to notes'); loadLeads(clientId); });
+      });
       ta.addEventListener('input', links); links();
       panel.querySelector('[data-mlmc]').addEventListener('click', function () { var t = ta.value;
-        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Copied'); }, function () { ta.select(); toast('Select it and copy'); }); });
+        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Copied'); }, function () { ta.select(); toast('Select it and copy'); }); sent(how || 'message'); });
     }); });
     if ($('mlb-bar')) {
       var ticked = function () { return [].slice.call(box.querySelectorAll('[data-mlk]:checked')).map(function (c) { return c.dataset.mlk; }); };
