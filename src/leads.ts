@@ -1,7 +1,7 @@
 // Lead ads leads (079): people who fill in a client's Facebook or Instagram lead form are read from each of the
 // client's connected Pages (Meta Lead Ads, leads_retrieval) about every 15 minutes and on "Get new leads". New leads
 // are emailed (name and form only, never the answers) to the team with Ads edit access for the client. The team
-// marks each lead new, contacted, qualified or not a fit, adds a note, downloads them as CSV, or erases one (its
+// marks each lead new, contacted, qualified or not a fit, adds a note (each one kept with who and when, 097), downloads them as CSV, or erases one (its
 // answers, name, email and phone are cleared; the row stays so it isn't read in again).
 //
 //   GET  /api/clients/:id/leads              leads (newest 300), counts, Pages read          ads: view
@@ -183,6 +183,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
       'leads', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'answers', answers, 'formName', form_name,
           'campaign', campaign, 'ad', ad, 'platform', platform, 'submittedAt', submitted_at, 'status', status, 'note', note, 'updatedBy', updated_by,
           'erased', erased_at IS NOT NULL, 'repliedAt', replied_at, 'replyError', reply_error, 'qualitySent', quality_sent, 'qualityError', quality_error, 'contactedAt', contacted_at, 'assignedTo', assigned_to, 'source', source, 'followUpOn', follow_up_on,
+          'notes', (SELECT coalesce(json_agg(json_build_object('body', n.body, 'by', n.written_by, 'at', n.written_at) ORDER BY n.written_at DESC), '[]') FROM (SELECT * FROM ad_lead_notes n WHERE n.lead_id = l.id ORDER BY n.written_at DESC LIMIT 10) n),
           'duplicateOf', CASE WHEN erased_at IS NULL THEN (SELECT json_build_object('id', e.id, 'name', e.name, 'submittedAt', e.submitted_at) FROM ad_leads e
             WHERE e.client_id = l.client_id AND e.erased_at IS NULL AND (e.submitted_at, e.id) < (l.submitted_at, l.id)
               AND ((l.email <> '' AND lower(trim(e.email)) = lower(trim(l.email)))
@@ -581,6 +582,8 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
     }
     const before = assign === null ? null : as<string | null>(m, `SELECT to_json(assigned_to) FROM ad_leads WHERE id = :'l'::uuid;`, { l: id });
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO ad_lead_notes (lead_id, agency_id, client_id, body, written_by) SELECT id, agency_id, client_id, :'n', :'actor' FROM ad_leads
+        WHERE id = :'l'::uuid AND :'hn' = '1' AND :'n' <> '' AND note IS DISTINCT FROM :'n';
       UPDATE ad_leads SET status = coalesce(nullif(:'s', ''), status), note = CASE WHEN :'hn' = '1' THEN :'n' ELSE note END,
         assigned_to = CASE WHEN :'ha' = '1' THEN nullif(:'a', '') ELSE assigned_to END, assigned_at = CASE WHEN :'ha' = '1' THEN now() ELSE assigned_at END,
         follow_up_on = CASE WHEN :'hf' = '1' THEN nullif(:'f', '')::date ELSE follow_up_on END,
@@ -666,6 +669,7 @@ export function createLeads(o: { db: DbConfig; connections: Connections; meta: M
   function erase(m: Member, id: string) {
     lead(m, id);
     q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      DELETE FROM ad_lead_notes WHERE lead_id = :'l'::uuid;
       UPDATE ad_leads SET name = '', email = '', phone = '', answers = '[]', note = '', erased_at = now(), erased_by = :'actor' WHERE id = :'l'::uuid AND erased_at IS NULL; COMMIT;`,
       { actor: m.email, l: id });
     return { ok: true };

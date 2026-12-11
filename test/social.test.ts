@@ -839,6 +839,21 @@ test('lead follow-ups: a date on a lead, listed in the daily reminder when due o
   assert.equal((await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'Today Tia').followUpOn, null, 'cleared');
 });
 
+test('lead note history: each new note kept with who and when, repeats not doubled, erased with the lead', async () => {
+  const c = (await owner('POST', '/api/clients', { name: 'Notes Staffing' })).data.id;
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'nh1', 'Apply', 'Nora', now() FROM clients WHERE id = '${c}'; SELECT 'null'::json;`);
+  const id = (await owner('GET', `/api/clients/${c}/leads`)).data.leads[0].id;
+  assert.equal((await owner('POST', `/api/leads/${id}`, { note: 'Left a voicemail' })).status, 200);
+  assert.equal((await buyer('POST', `/api/leads/${id}`, { note: 'Interview booked Tuesday' })).status, 200);
+  assert.equal((await buyer('POST', `/api/leads/${id}`, { note: 'Interview booked Tuesday', status: 'qualified' })).status, 200);
+  const l = (await buyer('GET', `/api/clients/${c}/leads`)).data.leads[0];
+  assert.equal(l.note, 'Interview booked Tuesday');
+  assert.deepEqual(l.notes.map((n: any) => [n.body, n.by]), [['Interview booked Tuesday', 'max@ordix.example'], ['Left a voicemail', 'owner@ordix.example']]);
+  assert.equal((await owner('POST', `/api/leads/${id}/erase`, {})).status, 200);
+  assert.deepEqual((await owner('GET', `/api/clients/${c}/leads`)).data.leads[0].notes, []);
+  assert.equal(query(cfg, `SELECT to_json(count(*)) FROM ad_lead_notes WHERE lead_id = '${id}';`), 0);
+});
+
 test('one-tap lead links in emails: per recipient, update the lead without signing in, 7 days, only while the recipient has Ads edit', async () => {
   const { createLeads } = await import('../src/leads.ts');
   const c7 = (await owner('POST', '/api/clients', { name: 'Link Staffing' })).data.id;

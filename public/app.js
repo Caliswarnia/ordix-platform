@@ -1900,7 +1900,9 @@
       return '<tr><td><b>' + esc(l.name || 'No name given') + '</b>' + (l.email ? '<div class="small"><a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a></div>' : '') +
         (l.phone ? '<div class="small"><a href="tel:' + esc(l.phone) + '">' + esc(l.phone) + '</a></div>' : '') +
         (l.answers.length ? '<details class="small"><summary>Answers</summary>' + l.answers.map(function (a) { return '<div><span class="muted">' + esc(a.name.replace(/_/g, ' ')) + ':</span> ' + esc(a.value) + '</div>'; }).join('') + '</details>' : '') +
-        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + '</div>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') +
+        (l.note ? '<div class="small muted">Note: ' + esc(l.note) + (l.notes && l.notes[0] && l.notes[0].body === l.note ? ' <span class="muted">· ' + esc(who(l.notes[0].by)) + ', ' + esc(when(l.notes[0].at)) + '</span>' : '') + '</div>' : '') +
+        (l.notes && l.notes.length > 1 ? '<details class="small"><summary>Earlier notes (' + (l.notes.length - 1) + ')</summary>' + l.notes.slice(1).map(function (n) {
+          return '<div class="muted">' + esc(when(n.at)) + ' · ' + esc(who(n.by)) + ': ' + esc(n.body) + '</div>'; }).join('') + '</details>' : '') + (l.repliedAt ? '<div><span class="pill p-good">Auto-reply sent</span></div>' : l.replyError ? '<div class="small err">' + esc(l.replyError) + '</div>' : '') +
         (l.qualitySent && l.qualitySent.length ? '<div class="small muted">Sent to Meta: ' + esc(l.qualitySent.join(', ')) + '</div>' : '') + (l.qualityError ? '<div class="small err">Meta: ' + esc(l.qualityError) + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(l.formName) + (l.campaign ? '<div class="muted">' + esc(l.campaign) + (l.ad ? ', ' + esc(l.ad) : '') + '</div>' : '') + (l.source === 'web' ? '<div class="muted">Website' + (l.platform ? ' (' + esc(l.platform) + ')' : '') + '</div>' : l.platform ? '<div class="muted">' + (l.platform === 'ig' ? 'Instagram' : 'Facebook') + '</div>' : '') + '</td>' +
         '<td class="small">' + esc(when(l.submittedAt)) + (l.duplicateOf ? ' <span class="pill" title="Same email or phone as ' + esc(l.duplicateOf.name || 'an earlier lead') + ', ' + esc(when(l.duplicateOf.submittedAt)) + '">Repeat of ' + esc((l.duplicateOf.name || 'earlier lead').split(' ')[0]) + '’s earlier form</span>' : '') + (l.status === 'new' && Date.parse(l.submittedAt) < Date.now() - 864e5 ? ' <span class="pill p-warn">Waiting</span>' : '') + (l.contactedAt ? '<div class="muted">Reached after ' + dur((Date.parse(l.contactedAt) - Date.parse(l.submittedAt)) / 60000) + '</div>' : '') + '</td><td>' + (d.edit ? '<select data-mls="' + l.id + '" aria-label="Status for ' + esc(l.name || 'lead') + '">' + Object.keys(LEAD_STATUS).map(function (k) {
@@ -1960,7 +1962,7 @@
     box.querySelectorAll('[data-mln]').forEach(function (b) {
       b.addEventListener('click', function () {
         var l = d.leads.filter(function (x) { return x.id === b.dataset.mln; })[0];
-        var note = prompt('Note for ' + (l.name || 'this lead'), l.note || ''); if (note === null) return;
+        var note = prompt('Note for ' + (l.name || 'this lead') + ' (earlier notes are kept)', l.note || ''); if (note === null) return;
         api('POST', '/api/leads/' + l.id, { note: note }).then(function (x) { if (x.status !== 200) return toast(x.data.error); toast('Note saved'); loadLeads(clientId); });
       });
     });
