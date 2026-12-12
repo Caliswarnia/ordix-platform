@@ -198,6 +198,13 @@ test('calendar feed: a private .ics link of upcoming and recent posts, read as t
   assert.match(ics, /SUMMARY:Calendar Staffing: Old news/);
   assert.doesNotMatch(ics, /Way later|SUMMARY:Calendar Staffing: Draft/);
   assert.ok(ics.split('\r\n').every(l => l.length <= 75), 'lines folded');
+  query(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, email, status, assigned_to, follow_up_on, submitted_at) SELECT agency_id, id, x.e, 'Forklift', x.n, 'lead@example.com', x.s, x.a,
+      (now() AT TIME ZONE 'UTC')::date + x.d, now() FROM clients, (VALUES ('cf1', 'Maria Lopez', 'contacted', NULL, 2), ('cf2', 'Sam Lee', 'qualified', 'owner@ordix.example', 0),
+        ('cf3', 'Theirs Person', 'contacted', 'kim@copperline.example', 1), ('cf4', 'Won Person', 'won', NULL, 1), ('cf5', 'Far Person', 'new', NULL, 90)) x(e, n, s, a, d) WHERE id = '${c}'; SELECT 'null'::json;`);
+  const ics2 = await (await fetch(base + path)).text();
+  assert.match(ics2, /SUMMARY:Follow up: Maria \(Calendar Staffing\)/); assert.match(ics2, /SUMMARY:Follow up: Sam \(Calendar Staffing\)/);
+  assert.match(ics2, /DTSTART;VALUE=DATE:\d{8}\r\nDTEND;VALUE=DATE:\d{8}/); assert.match(ics2, /Contacted lead from Forklift/);
+  assert.doesNotMatch(ics2, /Theirs|Won Person|Far Person|Lopez|lead@example\.com/, 'others’ leads, closed or far ones, last names and contact details stay out');
   assert.ok((await owner('GET', '/api/calendar-feed')).data.feed.lastUsedAt, 'last read is noted');
   const theirs = (await other('POST', '/api/calendar-feed', {})).data;
   assert.doesNotMatch(await (await fetch(base + new URL(theirs.url).pathname)).text(), /Calendar Staffing/, 'another agency sees none of it');

@@ -357,8 +357,8 @@
     api('GET', '/api/calendar-feed').then(function (r) {
       var box = $('wk-cal'); if (!box || r.status !== 200) return;
       var f = r.data.feed;
-      box.innerHTML = '<details class="small"' + (calFeedUrl ? ' open' : '') + '><summary>See posts in your calendar (Google, Outlook, Apple)</summary>' +
-        '<p class="muted">A private link with posts scheduled for the next 60 days and published in the last 14, for every client you can see. Add it in your calendar app as a calendar “from URL” (Google: Other calendars, +, From URL). Calendar apps refresh it every few hours. Anyone with the link sees these posts, so keep it to yourself.</p>' +
+      box.innerHTML = '<details class="small"' + (calFeedUrl ? ' open' : '') + '><summary>See posts and lead follow-ups in your calendar (Google, Outlook, Apple)</summary>' +
+        '<p class="muted">A private link with posts scheduled for the next 60 days and published in the last 14, for every client you can see, plus follow-up dates for leads assigned to you or to no one (first names only). Add it in your calendar app as a calendar “from URL” (Google: Other calendars, +, From URL). Calendar apps refresh it every few hours. Anyone with the link sees these posts, so keep it to yourself.</p>' +
         (calFeedUrl ? '<div class="row"><input id="cal-url" readonly value="' + esc(calFeedUrl) + '" aria-label="Calendar link"><button class="btn btn-s" id="cal-copy">Copy</button></div><p class="muted">Copy it now; it isn’t shown again. Making a new link stops this one.</p>' : '') +
         '<div class="row">' + (f ? '<span class="muted">Link made ' + esc(when(f.createdAt)) + (f.lastUsedAt ? ', last read ' + esc(when(f.lastUsedAt)) : ', not read yet') + '.</span>' : '') +
         '<button class="btn btn-s" id="cal-new">' + (f ? 'Make a new link' : 'Make my calendar link') + '</button>' + (f ? '<button class="btn btn-s" id="cal-stop">Stop the link</button>' : '') + '</div></details>';

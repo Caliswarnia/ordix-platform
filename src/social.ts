@@ -1312,6 +1312,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND current_can('social', 'view') AND (
         (p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now() - interval '1 day' AND p.scheduled_at < now() + interval '60 days')
         OR (p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '14 days'));`) ?? [];
+    // Lead follow-ups (Ads view): due from 7 days ago to 60 days ahead, for leads still open that are assigned to this
+    // person or to nobody. First name and client only; no contact details leave the app this way.
+    const follow = asMember<{ id: string; client: string; name: string; status: string; form: string; on: string }[]>(o.db, f.mid, `calendar:${f.email}`, `
+      SELECT coalesce(json_agg(json_build_object('id', l.id, 'client', c.name, 'name', split_part(btrim(l.name), ' ', 1), 'status', l.status, 'form', l.form_name, 'on', l.follow_up_on) ORDER BY l.follow_up_on), '[]')
+      FROM ad_leads l JOIN clients c ON c.id = l.client_id
+      WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND current_can('ads', 'view') AND l.erased_at IS NULL AND l.status NOT IN ('won', 'not_fit')
+        AND (l.assigned_to IS NULL OR l.assigned_to = :'me') AND l.follow_up_on BETWEEN (now() AT TIME ZONE 'UTC')::date - 7 AND (now() AT TIME ZONE 'UTC')::date + 60;`, { me: f.email }) ?? [];
     const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
     const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const fold = (line: string) => { const out: string[] = []; let rest = line; while (rest.length > 73) { out.push(rest.slice(0, 73)); rest = ' ' + rest.slice(73); } out.push(rest); return out.join('\r\n'); };
@@ -1323,6 +1330,13 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       lines.push('BEGIN:VEVENT', `UID:${p.id}@social-posts`, `DTSTAMP:${now}`, `DTSTART:${stamp(at)}`, `DTEND:${stamp(new Date(at.getTime() + 15 * 60e3))}`,
         `SUMMARY:${esc(`${p.status === 'waiting_approval' ? '[Needs approval] ' : ''}${p.client}: ${text.slice(0, 60) || '(image or video)'}${text.length > 60 ? '…' : ''}`)}`,
         `DESCRIPTION:${esc(`${word[p.status] ?? p.status} on ${p.networks.join(', ')}\n\n${p.message.slice(0, 1000)}`)}`, `URL:${o.publicUrl.replace(/\/$/, '')}/`, 'END:VEVENT');
+    }
+    const step: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified' };
+    for (const l of follow) {
+      const day = l.on.replace(/-/g, ''), next = new Date(Date.parse(l.on + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10).replace(/-/g, '');
+      lines.push('BEGIN:VEVENT', `UID:${l.id}-${day}@lead-follow-ups`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${next}`, 'TRANSP:TRANSPARENT',
+        `SUMMARY:${esc(`Follow up: ${l.name || 'a lead'} (${l.client})`)}`, `DESCRIPTION:${esc(`${step[l.status] ?? l.status} lead${l.form ? ` from ${l.form}` : ''}. Open Media buying to see the lead.`)}`,
+        `URL:${o.publicUrl.replace(/\/$/, '')}/`, 'END:VEVENT');
     }
     lines.push('END:VCALENDAR');
     return lines.map(fold).join('\r\n') + '\r\n';
