@@ -3374,6 +3374,24 @@
     var other = function (list) { return list.filter(function (p) { return !targets.some(function (t) { return has(p, t.label); }); }).length; };
     return { rows: rows, past: past.length, next: next.length, otherPast: other(past), otherNext: other(next) };
   }
+  // In the post editor: the content mix labels furthest below target over the last 30 days plus the next 30, one tap to add.
+  function mixHint(d) {
+    var box = $('pc-mix'); if (!box) return;
+    var t = d.mix || [];
+    if (!t.length) { box.innerHTML = ''; return; }
+    var now = Date.now(), cur = composer && composer.p && composer.p.id;
+    var list = (d.allPosts || d.posts).filter(function (p) { return p.id !== cur; });
+    var m = mixStats(list, t, now), total = m.past + m.next;
+    var behind = m.rows.map(function (r) { var share = total ? Math.round((r.past.n + r.next.n) / total * 100) : 0; return { label: r.label, target: r.target, share: share }; })
+      .filter(function (r) { return r.share < r.target - 5; }).sort(function (a, b) { return (a.share - a.target) - (b.share - b.target); }).slice(0, 3);
+    var have = $('pc-lab').value.split(',').map(function (x) { return x.trim().toLowerCase(); });
+    behind = behind.filter(function (r) { return have.indexOf(r.label.toLowerCase()) < 0; });
+    if (!behind.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<span class="small muted">Behind on the content mix:</span>' + behind.map(function (r) { return '<button type="button" class="btn btn-s" data-mixadd="' + esc(r.label) + '" title="' + r.share + '% of posts in the last and next 30 days; target ' + r.target + '%">+ ' + esc(r.label) + ' <span class="muted">' + r.share + '% of ' + r.target + '%</span></button>'; }).join('');
+    box.querySelectorAll('[data-mixadd]').forEach(function (b) { b.addEventListener('click', function () {
+      var v = $('pc-lab').value.trim(); $('pc-lab').value = (v ? v.replace(/,\s*$/, '') + ', ' : '') + b.dataset.mixadd; mixHint(d);
+    }); });
+  }
   var mixEdit = false;
   function mixCard(d) {
     var t = d.mix || [];
@@ -4094,7 +4112,7 @@
       '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><p class="err small" id="pc-avoid" role="status"></p><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
       '<details class="field" id="pc-nt"' + (p.network_texts && Object.keys(p.network_texts).length ? ' open' : '') + '><summary class="small"><b>Different text per network (optional)</b></summary><p class="small muted">Leave a box empty to use the text above there. Handy for a short version on X or a longer one on LinkedIn.</p><div id="pc-nt-box"></div><button type="button" class="btn btn-s" id="pc-nt-ai">Adapt for each network with AI</button></details>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
-      '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
+      '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span><div id="pc-mix" class="row snips"></div></div>' +
       '<div class="field"><label for="pc-rep">Repeat (optional)</label><div class="row"><select id="pc-rep">' + [[0, 'Don’t repeat'], [1, 'Every week'], [2, 'Every 2 weeks'], [4, 'Every 4 weeks'], [8, 'Every 8 weeks'], [12, 'Every 12 weeks']].map(function (o) {
         return '<option value="' + o[0] + '"' + (Number(p.repeat_weeks || 0) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
         '<input id="pc-rep-n" type="number" min="1" max="52" value="' + esc(p.repeat_left || 3) + '" aria-label="How many more times"><span class="small muted">more times</span></div>' +
@@ -4170,7 +4188,8 @@
       var hit = avoidedIn([$('pc-msg').value, $('pc-fc') ? $('pc-fc').value : ''].concat(['x', 'bluesky', 'threads', 'linkedin', 'facebook', 'instagram', 'google', 'pinterest', 'tiktok', 'youtube'].map(function (n) { var el = $('pc-nt-' + n); return el ? el.value : ''; })).join('\n'), d.avoid);
       $('pc-avoid').textContent = hit.length ? 'Words to avoid for this client: ' + hit.map(function (w) { return '“' + w + '”'; }).join(', ') + '. Change them before posting.' : '';
       previewPost(d); };
-    thumb(); label();
+    thumb(); label(); mixHint(d);
+    $('pc-lab').addEventListener('change', function () { mixHint(d); });
     ['pc-fb', 'pc-ig', 'pc-li', 'pc-gb'].forEach(function (id) { $(id).addEventListener('change', label); });
     // TikTok asks apps to show who is posting and that account's current options, with nothing chosen in advance.
     var ttBox = function () {
