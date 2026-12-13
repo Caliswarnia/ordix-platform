@@ -3712,8 +3712,29 @@
           '<td><b>' + esc(x.name) + '</b><div class="small muted">' + esc(x.idea) + '</div></td><td>' + (d.edit ? '<button class="btn btn-s" data-pday="' + i + '">Draft a post</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></div><p class="small muted card-b">US holidays and observances. A draft opens set for 10 AM that day, with the idea as a starting point to rewrite.</p></details>';
   }
+  // A published post's score: likes + 2× comments + 3× shares across networks (null before numbers are read back).
+  function postScore(p) { var k = Object.keys(p.metrics || {}); if (!k.length) return null; return k.reduce(function (a, n) { var x = p.metrics[n]; return a + (x.likes || 0) + 2 * (x.comments || 0) + 3 * (x.shares || 0); }, 0); }
+  // "Doing well": at least twice the client's average score over posts published in the last 90 days (5+ with numbers).
+  function wellBar(posts) {
+    var s = posts.filter(function (p) { return p.status === 'published' && p.published_at && Date.parse(p.published_at) > Date.now() - 90 * 864e5; }).map(postScore).filter(function (x) { return x !== null; });
+    if (s.length < 5) return null;
+    var avg = s.reduce(function (a, b) { return a + b; }, 0) / s.length;
+    return avg > 0 ? { bar: 2 * avg, avg: avg } : null;
+  }
+  // Promote a published Facebook post as a Meta ad: opens the Meta campaign builder in Paid social with the post's text,
+  // link, image and Page filled in, as an engagement campaign draft. Nothing is spent until it's launched there.
+  function promotePost(p, clientId) {
+    var cl = clients.find(function (x) { return x.id === clientId; }) || {}, https = function (u) { return /^https:\/\/\S+$/.test(u || '') ? u : ''; };
+    var flat = (p.message || '').replace(/\s+/g, ' ').trim(), first = flat.length > 50 ? flat.slice(0, 50).replace(/\s+\S*$/, '') + '…' : flat;
+    var job = /\b(hiring|hire|jobs?|apply|applicants?|positions?|careers?|openings?|now staffing|recruit\w*)\b/i.test(p.message || '');
+    wiz = { clientId: clientId, step: 0, c: { name: 'Promote: ' + (first || 'post from ' + new Date(p.published_at).toLocaleDateString()), objective: 'engagement', special_category: job ? 'employment' : 'none', countries: 'US', cities: '', age_min: 18, age_max: 65, daily_budget: 10,
+      start_date: '', end_date: '', page_id: p.page_id || '', headline: '', primary_text: (p.message || '').slice(0, 2000), link_url: https(p.link_url) || 'https://' + (cl.domain || ''), image_url: https(p.image_url), call_to_action: 'LEARN_MORE' } };
+    route.sub = 'paid'; render(); window.scrollTo(0, 0);
+    toast('The Meta campaign builder is filled in from the post' + (job ? ', marked as a job ad (Meta requires it)' : '') + '. Check the audience and budget, then save or launch.');
+  }
   function postList(title, list, d, bulk) {
     if (!list.length) return '';
+    var well = wellBar(d.allPosts || d.posts), promo = can('ads', 'edit');
     bulk = bulk && (d.edit || d.approve) && list.length > 1;
     return '<div class="card"><div class="card-h"><h3>' + esc(title) + '</h3>' + (bulk ? '<div class="row" id="pb-bar" role="group" aria-label="Selected posts"><span class="small muted" id="pb-n">Tick posts to act on several at once</span>' +
         (d.approve ? '<button class="btn btn-s btn-p" data-pb="approve" hidden>Approve</button>' : '') + (d.edit ? '<button class="btn btn-s" data-pb="submit" hidden>Schedule / send for approval</button><button class="btn btn-s" data-pb="queue" hidden>Add to queue</button>' +
@@ -3724,6 +3745,9 @@
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-post="' + p.id + '">Edit</button><button class="btn btn-s btn-p" data-ps="submit" data-id="' + p.id + '">' + (p.scheduled_at && Date.parse(p.scheduled_at) > Date.now() ? 'Schedule' : 'Post now') + '</button>';
         if (d.edit) acts += '<button class="btn btn-s" data-ps="duplicate" data-id="' + p.id + '">Duplicate</button>' + (clients.length > 1 ? '<button class="btn btn-s" data-pcopy="' + p.id + '" title="Copy this post to other clients as drafts">Copy to clients</button>' : '') + '<button class="btn btn-s" data-pl="' + p.id + '">Labels</button>';
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
+        var sc = p.status === 'published' ? postScore(p) : null;
+        if (well && sc !== null && sc >= well.bar) acts = '<span class="pill p-good" title="Score ' + sc + ' vs this client’s average of ' + Math.round(well.avg * 10) / 10 + ' (likes + 2× comments + 3× shares, last 90 days)">Doing well</span>' + acts;
+        if (promo && p.status === 'published' && (p.networks || []).indexOf('facebook') >= 0) acts += '<button class="btn btn-s" data-promote="' + p.id + '" title="Turn this post into a Meta ad draft in Paid social">Promote as an ad</button>';
         if (d.edit && p.repeat_weeks) acts += '<button class="btn btn-s" data-ps="stop-repeat" data-id="' + p.id + '">Stop repeating</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
@@ -3861,6 +3885,9 @@
     if ($('bk-go')) $('bk-go').addEventListener('click', function () { this.disabled = true; this.textContent = 'Scheduling\u2026'; send(true); });
   }
   function wirePosts(d, clientId) {
+    root.querySelectorAll('[data-promote]').forEach(function (b) { b.addEventListener('click', function () {
+      var p = (d.allPosts || d.posts).find(function (x) { return x.id === b.dataset.promote; }); if (p) promotePost(p, clientId);
+    }); });
     if ($('ps-bulk')) $('ps-bulk').addEventListener('click', function () { bulkOpen = clientId; renderBulk(d, clientId); });
     var nav = function (n) { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + n, 1); loadPosts(); };
     if ($('cal-prev')) $('cal-prev').addEventListener('click', function () { nav(-1); });
