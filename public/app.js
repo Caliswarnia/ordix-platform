@@ -3137,6 +3137,7 @@
       if (labelRows.length) html += '<div class="card"><div class="card-h"><h3>Labels, last 30 days</h3></div><div class="tw"><table><thead><tr><th>Label</th><th>Posts</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Per post</th></tr></thead><tbody>' +
         labelRows.map(function (l) { var e = byLabel[l]; return '<tr><td><span class="pill">' + esc(l) + '</span></td><td>' + e.posts + '</td><td>' + num(e.likes) + '</td><td>' + num(e.comments) + '</td><td>' + num(e.shares) + '</td><td>' + (Math.round((e.likes + 2 * e.comments + 3 * e.shares) / e.posts * 10) / 10) + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted card-b">Per post: likes + 2× comments + 3× shares, averaged.</p></div>';
+      d.allPosts = everyPost; html += '<div id="pmix">' + mixCard(d) + '</div>';
       html += rhythmCard(d);
       html += networkCard(d);
       html += hashtagCard(d);
@@ -3152,6 +3153,7 @@
       loadComments(clientId);
       loadQueue(clientId, d.edit);
       postWordsCard(clientId, d);
+      wireMix(clientId, d);
       loadFeeds(clientId, d);
       loadReviewLinks(clientId);
       loadBio(clientId);
@@ -3354,6 +3356,49 @@
   function avoidedIn(text, words) {
     var norm = function (x) { return x.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' '); }, t = ' ' + norm(text) + ' ';
     return (words || []).filter(function (w) { var k = norm(w).trim(); return k && t.indexOf(' ' + k + ' ') >= 0; });
+  }
+  // Content mix: the share of posts with each target label, published in the last 30 days and planned for the next
+  // 30 (scheduled, waiting for approval, or drafts with a time). A post with two target labels counts for both.
+  function mixStats(posts, targets, now) {
+    var day = 864e5, past = [], next = [];
+    posts.forEach(function (p) {
+      if (p.status === 'published' && p.published_at && Date.parse(p.published_at) > now - 30 * day) past.push(p);
+      else if (['scheduled', 'waiting_approval', 'draft'].indexOf(p.status) >= 0 && p.scheduled_at && Date.parse(p.scheduled_at) > now && Date.parse(p.scheduled_at) <= now + 30 * day) next.push(p);
+    });
+    var has = function (p, l) { return (p.labels || []).some(function (x) { return x.toLowerCase() === l.toLowerCase(); }); };
+    var share = function (list, l) { var n = list.filter(function (p) { return has(p, l); }).length; return { n: n, pct: list.length ? Math.round(n / list.length * 100) : null }; };
+    var rows = targets.map(function (t) {
+      var a = share(past, t.label), b = share(next, t.label), gap = a.pct === null ? null : a.pct - t.pct;
+      return { label: t.label, target: t.pct, past: a, next: b, state: gap === null ? 'none' : Math.abs(gap) <= 10 ? 'on' : gap < 0 ? 'under' : 'over' };
+    });
+    var other = function (list) { return list.filter(function (p) { return !targets.some(function (t) { return has(p, t.label); }); }).length; };
+    return { rows: rows, past: past.length, next: next.length, otherPast: other(past), otherNext: other(next) };
+  }
+  var mixEdit = false;
+  function mixCard(d) {
+    var t = d.mix || [];
+    if (!t.length && !d.edit) return '';
+    var h = '<div class="card"><div class="card-h"><h3>Content mix</h3>' + (d.edit && !mixEdit ? '<button class="btn btn-s" id="mix-edit">' + (t.length ? 'Change targets' : 'Set targets') + '</button>' : '') + '</div><div class="card-b">';
+    if (mixEdit) return h + '<p class="small muted">The share of posts each label should get, like <b>Hiring 40, Team 30, Tips 20</b>. Up to 10 labels, adding up to 100% or less. Posts are matched by their labels.</p>' +
+      '<div class="field"><label for="mix-t" class="small">Targets</label><input id="mix-t" maxlength="600" value="' + esc(t.map(function (x) { return x.label + ' ' + x.pct; }).join(', ')) + '" placeholder="Hiring 40, Team 30, Tips 20"></div>' +
+      '<p class="err" id="mix-err"></p><div class="row"><button class="btn btn-s" id="mix-cancel">Cancel</button><button class="btn btn-s btn-p" id="mix-save">Save targets</button></div></div></div>';
+    if (!t.length) return h + '<p class="small muted">Set how much of this client’s posting each label should get (for example Hiring 40%, Team 30%), then see the last 30 days and what’s planned against it.</p></div></div>';
+    var m = mixStats(d.allPosts || d.posts, t, Date.now()), pc = function (x) { return x.pct === null ? '<span class="muted">–</span>' : x.pct + '% <span class="muted">(' + x.n + ')</span>'; };
+    var pill = { on: '<span class="pill p-good">On target</span>', under: '<span class="pill p-warn">Below</span>', over: '<span class="pill">Above</span>', none: '<span class="muted small">No posts yet</span>' };
+    return h.replace('<div class="card-b">', '') + '<div class="tw"><table><thead><tr><th>Label</th><th>Target</th><th>Last 30 days</th><th>Next 30 days</th><th></th></tr></thead><tbody>' +
+      m.rows.map(function (r) { return '<tr><td><span class="pill">' + esc(r.label) + '</span></td><td>' + r.target + '%</td><td>' + pc(r.past) + '</td><td>' + pc(r.next) + '</td><td>' + pill[r.state] + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="small muted card-b">' + m.past + ' post' + (m.past === 1 ? '' : 's') + ' published in the last 30 days' + (m.otherPast ? ' (' + m.otherPast + ' with none of these labels)' : '') + '; ' + m.next + ' planned for the next 30' + (m.otherNext ? ' (' + m.otherNext + ' with none of these labels)' : '') + '. A post with two of the labels counts for both; on target means within 10 points.</p></div>';
+  }
+  function wireMix(clientId, d) {
+    var redraw = function () { $('pmix').innerHTML = mixCard(d); wireMix(clientId, d); };
+    if ($('mix-edit')) $('mix-edit').addEventListener('click', function () { mixEdit = true; redraw(); });
+    if ($('mix-cancel')) $('mix-cancel').addEventListener('click', function () { mixEdit = false; redraw(); });
+    if ($('mix-save')) $('mix-save').addEventListener('click', function () {
+      api('POST', '/api/clients/' + clientId + '/content-mix', { targets: $('mix-t').value }).then(function (x) {
+        if (x.status !== 200) { $('mix-err').textContent = x.data.error || 'That didn’t work'; return; }
+        d.mix = x.data.targets; mixEdit = false; redraw(); toast(x.data.targets.length ? 'Targets saved' : 'Targets cleared');
+      });
+    });
   }
   var postWordsOpen = false;
   function postWordsCard(clientId, d) {

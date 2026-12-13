@@ -58,6 +58,25 @@ export function avoidedIn(text: string, words: string[]): string[] {
   return words.filter(w => { const k = norm(w).trim(); return k && t.includes(` ${k} `); });
 }
 
+/** Content mix targets from [{label, pct}] or text like "Hiring 40, Team 30%": up to 10 labels (cleaned like post
+ *  labels, repeats in any case refused), whole percents 1-100 adding up to at most 100. */
+export function parseMix(v: unknown): { label: string; pct: number }[] {
+  const items = Array.isArray(v) ? v.map(x => ({ label: String((x as any)?.label ?? ''), pct: Number((x as any)?.pct) }))
+    : String(v ?? '').split(/[,;\n]/).map(s => s.trim()).filter(Boolean).map(s => { const m = /^(.*?)[\s:=]+(\d{1,3})\s*%?$/.exec(s); return m ? { label: m[1], pct: Number(m[2]) } : { label: s, pct: NaN }; });
+  const out: { label: string; pct: number }[] = [];
+  for (const it of items) {
+    const [label] = cleanLabels([it.label]);
+    if (!label) throw new AuthError(400, 'Give each target a label');
+    if (!Number.isInteger(it.pct) || it.pct < 1 || it.pct > 100) throw new AuthError(400, `Give “${label}” a whole percent from 1 to 100, like ${label} 30`);
+    if (out.some(o => o.label.toLowerCase() === label.toLowerCase())) throw new AuthError(400, `“${label}” is listed twice`);
+    out.push({ label, pct: it.pct });
+  }
+  if (out.length > 10) throw new AuthError(400, 'Up to 10 labels');
+  const sum = out.reduce((a, o) => a + o.pct, 0);
+  if (sum > 100) throw new AuthError(400, `The targets add up to ${sum}%; keep them to 100% or less`);
+  return out;
+}
+
 export function cleanLabels(v: unknown): string[] {
   const list = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : []).map(x => String(x).trim().replace(/\s+/g, ' ')).filter(Boolean);
   const out = new Map<string, string>();
@@ -207,7 +226,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
     const lp = linkedInPage(clientId), gl = gbpLocation(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, threadsAccount: threadsAccount(clientId)?.label ?? null, threadsLimit: THREADS_LIMIT, blueskyAccount: blueskyAccount(clientId)?.label ?? null, blueskyLimit: BLUESKY_LIMIT, pinterestBoard: pinterestBoard(clientId)?.label ?? null, pinterestLimit: PINTEREST_LIMIT, pinterestConnected: !!q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM connection_properties p JOIN connections c ON c.id = p.connection_id WHERE p.client_id = :'c'::uuid AND p.kind = 'pinterest_board' AND c.status = 'connected'));`, { c: clientId }), linkTracking: linkTracking(clientId), avoid: avoidWords(clientId) };
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, threadsAccount: threadsAccount(clientId)?.label ?? null, threadsLimit: THREADS_LIMIT, blueskyAccount: blueskyAccount(clientId)?.label ?? null, blueskyLimit: BLUESKY_LIMIT, pinterestBoard: pinterestBoard(clientId)?.label ?? null, pinterestLimit: PINTEREST_LIMIT, pinterestConnected: !!q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM connection_properties p JOIN connections c ON c.id = p.connection_id WHERE p.client_id = :'c'::uuid AND p.kind = 'pinterest_board' AND c.status = 'connected'));`, { c: clientId }), linkTracking: linkTracking(clientId), avoid: avoidWords(clientId), mix: mixTargets(clientId) };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
@@ -1021,6 +1040,19 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   const blocked = (text: string, words: string[]) => avoidedIn(text, words).length > 0;
   /** The client's words to avoid in posts ([] when none). */
   const avoidWords = (clientId: string) => q<string[]>(`SELECT coalesce((SELECT to_json(words) FROM social_post_words WHERE client_id = :'c'::uuid), '[]');`, { c: clientId });
+  /** The client's content mix targets ([] when none). */
+  const mixTargets = (clientId: string) => q<{ label: string; pct: number }[]>(`SELECT coalesce((SELECT targets FROM social_label_targets WHERE client_id = :'c'::uuid), '[]');`, { c: clientId });
+  /** Saves the client's content mix targets (social edit); an empty list clears them. */
+  function saveMix(m: Member, clientId: string, b: Record<string, unknown>) {
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit'));`, { c: clientId });
+    if (!ok) throw new AuthError(403, 'Your role can’t change this client’s post settings');
+    const targets = parseMix(b.targets);
+    q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+      INSERT INTO social_label_targets (client_id, agency_id, targets, updated_by) SELECT id, agency_id, :'t'::jsonb, :'by' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET targets = EXCLUDED.targets, updated_by = EXCLUDED.updated_by, updated_at = now();
+      SELECT 'null'::json; COMMIT;`, { by: m.email, c: clientId, t: JSON.stringify(targets) });
+    return { ok: true, targets };
+  }
   /** Saves the client's words to avoid in posts (social edit); an empty list turns the check off. */
   function savePostWords(m: Member, clientId: string, b: Record<string, unknown>) {
     const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit'));`, { c: clientId });
@@ -1391,6 +1423,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }
 
-  return { calendarFeed, makeCalendarFeed, stopCalendarFeed, calendarIcs, copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, savePostWords, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { calendarFeed, makeCalendarFeed, stopCalendarFeed, calendarIcs, copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, savePostWords, saveMix, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;

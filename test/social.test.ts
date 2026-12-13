@@ -253,6 +253,24 @@ test('words to avoid in posts: saved per client, listed with the posts, and a po
   assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_post_words';`), 2, 'both saves audited');
 });
 
+test('content mix targets: parsed from text, checked, saved per client and returned with the posts', async () => {
+  const { parseMix } = await import('../src/social.ts');
+  assert.deepEqual(parseMix('Hiring 40, Team: 30%, Tips=20'), [{ label: 'Hiring', pct: 40 }, { label: 'Team', pct: 30 }, { label: 'Tips', pct: 20 }]);
+  assert.deepEqual(parseMix(''), []);
+  assert.throws(() => parseMix('Hiring 60, Team 50'), /add up to 110%/);
+  assert.throws(() => parseMix('Hiring 40, hiring 10'), /listed twice/);
+  assert.throws(() => parseMix('Hiring'), /whole percent/);
+  const c = (await owner('POST', '/api/clients', { name: 'Mix Staffing' })).data.id;
+  assert.equal((await other('POST', `/api/clients/${c}/content-mix`, { targets: 'Hiring 40' })).status, 403);
+  assert.equal((await owner('POST', `/api/clients/${c}/content-mix`, { targets: 'Hiring 0' })).status, 400);
+  const r = await owner('POST', `/api/clients/${c}/content-mix`, { targets: [{ label: 'Hiring', pct: 50 }, { label: 'Open house', pct: 25 }] });
+  assert.deepEqual([r.status, r.data.targets.length], [200, 2]);
+  assert.deepEqual((await owner('GET', `/api/clients/${c}/posts`)).data.mix, [{ label: 'Hiring', pct: 50 }, { label: 'Open house', pct: 25 }]);
+  assert.deepEqual((await owner('POST', `/api/clients/${c}/content-mix`, { targets: '' })).data.targets, []);
+  assert.deepEqual((await owner('GET', `/api/clients/${c}/posts`)).data.mix, []);
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_label_targets';`), 2, 'both saves audited');
+});
+
 test('link tracking: post links get UTM tags per network when the client turns it on; tagged links are left alone', async () => {
   assert.equal(tagLink('https://a.example/jobs?x=1#top', 'facebook', 'spring'), 'https://a.example/jobs?x=1&utm_source=facebook&utm_medium=social&utm_campaign=spring#top');
   assert.equal(tagLink('https://a.example/?utm_source=mail', 'x', 'social'), 'https://a.example/?utm_source=mail');
