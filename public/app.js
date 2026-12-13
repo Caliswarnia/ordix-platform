@@ -3146,11 +3146,12 @@
       html += gapsCard(d);
       html += postDaysCard(d);
       html += repostCard(d);
-      html += '<div id="pq"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d, true) + postList('Recently published', recent, d);
+      html += '<div id="pq"></div><div id="pw"></div><div id="prl"></div><div id="pbio"></div><div id="plt"></div><div id="pf"></div><div id="sc"></div>' + postList('Drafts, scheduled and needing attention', waiting, d, true) + postList('Recently published', recent, d);
       $('posts').innerHTML = html;
       wirePosts(d, clientId);
       loadComments(clientId);
       loadQueue(clientId, d.edit);
+      postWordsCard(clientId, d);
       loadFeeds(clientId, d);
       loadReviewLinks(clientId);
       loadBio(clientId);
@@ -3349,6 +3350,29 @@
   }
   // Posting queue: weekly posting times per client; "Add to queue" takes the next free one.
   var queueEdit = false;
+  // Words to avoid in posts: whole words or phrases, any case (same rule as the server's avoidedIn).
+  function avoidedIn(text, words) {
+    var norm = function (x) { return x.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' '); }, t = ' ' + norm(text) + ' ';
+    return (words || []).filter(function (w) { var k = norm(w).trim(); return k && t.indexOf(' ' + k + ' ') >= 0; });
+  }
+  var postWordsOpen = false;
+  function postWordsCard(clientId, d) {
+    var box = $('pw'); if (!box) return;
+    var w = d.avoid || [];
+    if (!w.length && !d.edit) { box.innerHTML = ''; return; }
+    box.innerHTML = '<details id="pw-d" class="card pw-card"' + (postWordsOpen ? ' open' : '') + '><summary class="card-h"><h3>Words to avoid in posts</h3>' + (w.length ? '<span class="pill">' + w.length + ' word' + (w.length === 1 ? '' : 's') + '</span>' : '<span class="small muted">None set</span>') + '</summary><div class="card-b">' +
+      '<p class="small muted">Words or phrases this client’s posts must not use: a competitor’s name, a claim you can’t make, a word the client asked you to drop. The post editor flags them as you type, and a post that uses one can’t be posted, scheduled or sent for approval. Whole words only, any case.</p>' +
+      '<div class="field"><label for="pw-w" class="small">Words to avoid, separated by commas</label><textarea id="pw-w" rows="2" maxlength="6000" placeholder="guaranteed, cheapest, Acme Staffing"' + (d.edit ? '' : ' disabled') + '>' + esc(w.join(', ')) + '</textarea></div>' +
+      (d.edit ? '<button class="btn btn-s btn-p" id="pw-save">Save</button>' : '') + '</div></details>';
+    $('pw-d').addEventListener('toggle', function () { postWordsOpen = this.open; });
+    if ($('pw-save')) $('pw-save').addEventListener('click', function () {
+      api('POST', '/api/clients/' + clientId + '/post-words', { words: $('pw-w').value }).then(function (x) {
+        if (x.status !== 200) return toast(x.data.error || 'That didn’t work');
+        d.avoid = x.data.words; postWordsOpen = true; postWordsCard(clientId, d);
+        toast(x.data.words.length ? 'Saved; posts are checked for ' + x.data.words.length + ' word' + (x.data.words.length === 1 ? '' : 's') : 'Saved; posts aren’t checked for words');
+      });
+    });
+  }
   function loadQueue(clientId, canEdit) {
     api('GET', '/api/clients/' + clientId + '/posting-queue').then(function (r) {
       var box = $('pq'); if (!box || route.client !== clientId || r.status !== 200) return;
@@ -4022,7 +4046,7 @@
         '<label class="small" for="pc-yt-priv">Who can see it</label><select id="pc-yt-priv"><option value="">Choose…</option>' + [['public', 'Everyone (public)'], ['unlisted', 'Anyone with the link (unlisted)'], ['private', 'Only the channel (private)']].map(function (o) { return '<option value="' + o[0] + '"' + (p.youtube_privacy === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
         '<p class="small" style="margin-bottom:0">Is it made for kids? (YouTube requires an answer)</p><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-n"' + (p.youtube_kids === false ? ' checked' : '') + '> No, it’s not made for kids</label><label class="row small"><input type="radio" name="pc-yt-kids" id="pc-yt-kids-y"' + (p.youtube_kids === true ? ' checked' : '') + '> Yes, it’s made for kids</label>' +
         '<label class="row small"><input type="checkbox" id="pc-yt-ai"' + (p.youtube_synthetic ? ' checked' : '') + '> It has realistic altered or AI-made content (YouTube labels it)</label></fieldset></div>' +
-      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
+      '<div class="field"><label for="pc-msg">Text</label><textarea id="pc-msg" rows="5" maxlength="2200">' + esc(p.message) + '</textarea><span class="small muted" id="pc-count"></span><p class="err small" id="pc-avoid" role="status"></p><div class="row snips" id="pc-snips"></div><div id="pc-ai" class="pc-ai"><div class="row"><button type="button" class="btn btn-s" id="pc-ai-write"><span class="ask-spark" aria-hidden="true">\u2726</span> Write with AI</button><span class="small muted">Rewrite:</span><button type="button" class="btn btn-s" data-aimode="shorter">Shorter</button><button type="button" class="btn btn-s" data-aimode="friendlier">Friendlier</button><button type="button" class="btn btn-s" data-aimode="professional">More professional</button><button type="button" class="btn btn-s" data-aimode="fix">Fix spelling</button><button type="button" class="btn btn-s" data-aimode="hashtags">Hashtags</button></div><div id="pc-ai-out"></div></div></div>' +
       '<details class="field" id="pc-nt"' + (p.network_texts && Object.keys(p.network_texts).length ? ' open' : '') + '><summary class="small"><b>Different text per network (optional)</b></summary><p class="small muted">Leave a box empty to use the text above there. Handy for a short version on X or a longer one on LinkedIn.</p><div id="pc-nt-box"></div><button type="button" class="btn btn-s" id="pc-nt-ai">Adapt for each network with AI</button></details>' +
       '<div class="field"><label for="pc-fc">First comment (optional)</label><textarea id="pc-fc" rows="2" maxlength="2200" placeholder="Hashtags, a link or a call to action">' + esc(p.first_comment) + '</textarea><span class="small muted">Posted as the first comment right after the post goes out on Facebook, Instagram and LinkedIn.</span></div>' +
       '<div class="field"><label for="pc-lab">Labels (optional)</label><input id="pc-lab" placeholder="e.g. Hiring, Open house" value="' + esc(Array.isArray(p.labels) ? p.labels.join(', ') : p.labels || '') + '"><span class="small muted">Up to 5, separated by commas. For filtering and numbers per label; they aren’t posted.</span></div>' +
@@ -4098,6 +4122,8 @@
         var lk2 = $('pc-link').value.trim(), m2 = netText('threads'), n2 = thLen((lk2 && m2.indexOf(lk2) < 0 ? m2 + '\n\n' + lk2 : m2).trim());
         $('pc-count').textContent += ' · Threads: ' + n2 + ' / ' + d.threadsLimit + (n2 > d.threadsLimit ? ' (too long for Threads)' : '');
       }
+      var hit = avoidedIn([$('pc-msg').value, $('pc-fc') ? $('pc-fc').value : ''].concat(['x', 'bluesky', 'threads', 'linkedin', 'facebook', 'instagram', 'google', 'pinterest', 'tiktok', 'youtube'].map(function (n) { var el = $('pc-nt-' + n); return el ? el.value : ''; })).join('\n'), d.avoid);
+      $('pc-avoid').textContent = hit.length ? 'Words to avoid for this client: ' + hit.map(function (w) { return '“' + w + '”'; }).join(', ') + '. Change them before posting.' : '';
       previewPost(d); };
     thumb(); label();
     ['pc-fb', 'pc-ig', 'pc-li', 'pc-gb'].forEach(function (id) { $(id).addEventListener('change', label); });

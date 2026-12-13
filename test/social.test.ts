@@ -232,6 +232,27 @@ test('copy a post to other clients: drafts with the same content, no Page or vid
   assert.equal((await other('GET', `/api/clients/${theirs}/posts`)).data.posts.length, 0, 'nothing reached the other agency');
 });
 
+test('words to avoid in posts: saved per client, listed with the posts, and a post that uses one can’t be scheduled', async () => {
+  const { avoidedIn } = await import('../src/social.ts');
+  assert.deepEqual(avoidedIn('Best PAY in town, guaranteed!', ['guaranteed', 'best pay', 'pay rate', 'town hall']), ['guaranteed', 'best pay']);
+  assert.deepEqual(avoidedIn('Unguaranteed results', ['guaranteed']), [], 'whole words only');
+  const c = (await owner('POST', '/api/clients', { name: 'Word Staffing' })).data.id;
+  assert.equal((await other('POST', `/api/clients/${c}/post-words`, { words: 'x' })).status, 403);
+  assert.equal((await owner('POST', `/api/clients/${c}/post-words`, { words: 'a'.repeat(61) })).status, 400);
+  const r = await owner('POST', `/api/clients/${c}/post-words`, { words: 'Guaranteed, Acme Staffing, guaranteed,' });
+  assert.deepEqual([r.status, r.data.words], [200, ['guaranteed', 'acme staffing']]);
+  assert.deepEqual((await owner('GET', `/api/clients/${c}/posts`)).data.avoid, ['guaranteed', 'acme staffing']);
+  const at = new Date(Date.now() + 3 * 86400_000).toISOString();
+  const d = (await owner('POST', `/api/clients/${c}/posts`, { page_id: '999', networks: ['facebook'], message: 'Better than Acme Staffing!', scheduled_at: at })).data;
+  const bad = await owner('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(bad.status, 400); assert.match(bad.data.error, /“acme staffing”, on this client’s words to avoid/);
+  const d2 = (await owner('POST', `/api/clients/${c}/posts`, { page_id: '999', networks: ['facebook'], message: 'Now hiring', first_comment: 'Pay guaranteed', scheduled_at: at })).data;
+  assert.match((await owner('POST', `/api/posts/${d2.id}/submit`, {})).data.error, /“guaranteed”/, 'the first comment is checked too');
+  assert.deepEqual((await owner('POST', `/api/clients/${c}/post-words`, { words: '' })).data.words, []);
+  assert.equal((await owner('POST', `/api/posts/${d.id}/submit`, {})).status, 200, 'an empty list checks nothing');
+  assert.equal(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'social_post_words';`), 2, 'both saves audited');
+});
+
 test('link tracking: post links get UTM tags per network when the client turns it on; tagged links are left alone', async () => {
   assert.equal(tagLink('https://a.example/jobs?x=1#top', 'facebook', 'spring'), 'https://a.example/jobs?x=1&utm_source=facebook&utm_medium=social&utm_campaign=spring#top');
   assert.equal(tagLink('https://a.example/?utm_source=mail', 'x', 'social'), 'https://a.example/?utm_source=mail');
@@ -887,7 +908,7 @@ test('lead follow-ups: a date on a lead, listed in the daily reminder when due o
   query(cfg, `UPDATE ad_leads SET follow_up_on = (now() AT TIME ZONE 'UTC')::date - 5 WHERE id = '${ids['Late Lou']}'; SELECT 'null'::json;`);
   const l = (await owner('GET', `/api/clients/${c}/leads`)).data.leads.find((x: any) => x.name === 'Today Tia');
   assert.equal(l.followUpOn, today);
-  const mails: any[] = []; const clock = new Date(); clock.setUTCHours(15, 0, 0, 0);
+  const mails: any[] = []; const clock = new Date(today + 'T15:00:00Z');
   const leads = createLeads({ db: cfg, connections: { accessToken: async () => 't' }, meta: {} as any, publicUrl: 'https://app.example',
     mailer: { enabled: true, async send(m: any) { mails.push(m); } } as any, now: () => clock });
   await leads.nudge();

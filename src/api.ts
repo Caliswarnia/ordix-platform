@@ -547,6 +547,7 @@ export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSea
       if (method === 'GET' && parts[3] === 'paid' && parts.length === 4) return o.paid.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'posts' && parts.length === 4) return o.social.overview(m, clientId);
       if (method === 'GET' && parts[3] === 'social-comments' && parts.length === 4) return o.social.comments(m, clientId);
+      if (method === 'POST' && parts[3] === 'post-words' && parts.length === 4) return o.social.savePostWords(m, clientId, await body(req));
       if (method === 'POST' && parts[3] === 'comment-filter' && parts.length === 4) return await o.social.saveCommentFilter(m, clientId, await body(req));
       if (parts[3] === 'saved-replies' && parts.length === 4) {
         if (method === 'GET') return savedReplies.list(m, clientId);

@@ -368,3 +368,5 @@ details.cluster table { margin-top: 8px; }
 .lead-goal { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
 .lg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
 .lg-row meter { width: 140px; }
+.pw-card > summary { cursor: pointer; list-style: none; }
+.pw-card > summary::-webkit-details-marker { display: none; }

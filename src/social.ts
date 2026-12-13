@@ -51,6 +51,13 @@ export interface Post {
 }
 /** Up to 5 labels (a list, or text split on commas), each up to 30 letters, numbers, spaces, &, ', ., - or _; repeats
  * (any case) are dropped. */
+/** The words or phrases from the list that the text uses (whole words, any case), in list order. */
+export function avoidedIn(text: string, words: string[]): string[] {
+  const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' ');
+  const t = ` ${norm(text)} `;
+  return words.filter(w => { const k = norm(w).trim(); return k && t.includes(` ${k} `); });
+}
+
 export function cleanLabels(v: unknown): string[] {
   const list = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : []).map(x => String(x).trim().replace(/\s+/g, ' ')).filter(Boolean);
   const out = new Map<string, string>();
@@ -200,7 +207,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE p.client_id = :'c'::uuid AND p.kind = 'meta_page' AND c.status <> 'disconnected';`, { c: clientId });
     const xa = xAccount(clientId);
     const lp = linkedInPage(clientId), gl = gbpLocation(clientId);
-    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, threadsAccount: threadsAccount(clientId)?.label ?? null, threadsLimit: THREADS_LIMIT, blueskyAccount: blueskyAccount(clientId)?.label ?? null, blueskyLimit: BLUESKY_LIMIT, pinterestBoard: pinterestBoard(clientId)?.label ?? null, pinterestLimit: PINTEREST_LIMIT, pinterestConnected: !!q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM connection_properties p JOIN connections c ON c.id = p.connection_id WHERE p.client_id = :'c'::uuid AND p.kind = 'pinterest_board' AND c.status = 'connected'));`, { c: clientId }), linkTracking: linkTracking(clientId) };
+    return { ...d, pages, xAccount: xa ? `@${xa.username}` : null, xLimit: X_LIMIT, linkedInPage: lp ? lp.label : null, gbpLocation: gl ? gl.label : null, gbpLimit: GBP_LIMIT, tiktokAccount: tiktokAccount(clientId)?.name ?? null, tiktokLimit: TIKTOK_TITLE_LIMIT, youtubeChannel: youtubeChannel(clientId)?.label ?? null, threadsAccount: threadsAccount(clientId)?.label ?? null, threadsLimit: THREADS_LIMIT, blueskyAccount: blueskyAccount(clientId)?.label ?? null, blueskyLimit: BLUESKY_LIMIT, pinterestBoard: pinterestBoard(clientId)?.label ?? null, pinterestLimit: PINTEREST_LIMIT, pinterestConnected: !!q<boolean>(`SELECT to_json(EXISTS (SELECT 1 FROM connection_properties p JOIN connections c ON c.id = p.connection_id WHERE p.client_id = :'c'::uuid AND p.kind = 'pinterest_board' AND c.status = 'connected'));`, { c: clientId }), linkTracking: linkTracking(clientId), avoid: avoidWords(clientId) };
   }
 
   function saveDraft(m: Member, clientId: string, id: string | null, b: Record<string, unknown>): Post {
@@ -261,6 +268,11 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   const asNet = (p: Post, n: Network): Post => (p.network_texts?.[n] ? { ...p, message: p.network_texts[n]! } : p);
   function ready(p: Post) {
     const pn = (n: Network) => asNet(p, n);
+    const avoid = avoidWords(p.client_id);
+    if (avoid.length) {
+      const hit = avoidedIn([p.message, p.first_comment ?? '', ...p.networks.map(n => p.network_texts?.[n] ?? '')].join('\n'), avoid);
+      if (hit.length) throw new AuthError(400, `This post uses ${hit.map(w => `“${w}”`).join(', ')}, on this client’s words to avoid. Change the text, or the list (Social tab, Words to avoid in posts).`);
+    }
     const meta = p.networks.some(n => n === 'facebook' || n === 'instagram');
     if (meta && !p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
     if (!p.message && !Object.values(p.network_texts ?? {}).some(Boolean) && !p.image_url && !p.video_id) throw new AuthError(400, 'Write something or add an image or video');
@@ -1006,10 +1018,22 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
        WHERE id = :'i'::uuid; SELECT 'null'::json; COMMIT;`, { by, h: String(hide), i: id });
   }
   /** Does a comment contain one of the blocked words or phrases (whole words, any case)? */
-  const blocked = (text: string, words: string[]) => {
-    const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' ')} `;
-    return words.some(w => { const k = w.toLowerCase().replace(/[^\p{L}\p{N}@#$]+/gu, ' ').trim(); return k && t.includes(` ${k} `); });
-  };
+  const blocked = (text: string, words: string[]) => avoidedIn(text, words).length > 0;
+  /** The client's words to avoid in posts ([] when none). */
+  const avoidWords = (clientId: string) => q<string[]>(`SELECT coalesce((SELECT to_json(words) FROM social_post_words WHERE client_id = :'c'::uuid), '[]');`, { c: clientId });
+  /** Saves the client's words to avoid in posts (social edit); an empty list turns the check off. */
+  function savePostWords(m: Member, clientId: string, b: Record<string, unknown>) {
+    const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit'));`, { c: clientId });
+    if (!ok) throw new AuthError(403, 'Your role can’t change this client’s post settings');
+    const words = [...new Set((Array.isArray(b.words) ? b.words : String(b.words ?? '').split(/[,\n]/)).map(w => String(w).trim().toLowerCase()).filter(Boolean))];
+    if (words.length > 100) throw new AuthError(400, 'Up to 100 words to avoid');
+    if (words.some(w => w.length > 60)) throw new AuthError(400, 'Keep each word or phrase to 60 characters');
+    q(`BEGIN; SELECT set_config('app.actor', :'by', true) \\g /dev/null
+      INSERT INTO social_post_words (client_id, agency_id, words, updated_by) SELECT id, agency_id, ARRAY(SELECT jsonb_array_elements_text(:'w'::jsonb)), :'by' FROM clients WHERE id = :'c'::uuid
+      ON CONFLICT (client_id) DO UPDATE SET words = EXCLUDED.words, updated_by = EXCLUDED.updated_by, updated_at = now();
+      SELECT 'null'::json; COMMIT;`, { by: m.email, c: clientId, w: JSON.stringify(words) });
+    return { ok: true, words };
+  }
   /** Hides the client's new Facebook and Instagram comments that contain a blocked word (and, when asked, open ones too).
    *  Each comment is looked at once. Returns how many were hidden. */
   async function screenComments(clientId: string, includeOpen: boolean) {
@@ -1367,6 +1391,6 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       WHERE c.archived_at IS NULL AND can_reach_client(c.id) AND (s.ok OR a.ok)) y;`);
   }
 
-  return { calendarFeed, makeCalendarFeed, stopCalendarFeed, calendarIcs, copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
+  return { calendarFeed, makeCalendarFeed, stopCalendarFeed, calendarIcs, copyTo, commentNudge, hideComment, screenComments, saveCommentFilter, savePostWords, overview, week, saveDraft, stopRepeat, tiktokCreator, checkTikTok, submit, decide, decideFromLink, videoUrl: (id: string) => videoFile(id)?.url ?? null, unschedule, runDue, upload, media, library, notify, bulk, refreshStats, comments, replyComment, markDone, queue, setQueue, addToQueue, snippets, saveSnippet, removeSnippet, duplicate, setLinkTracking, setLabels };
 }
 export type Social = ReturnType<typeof createSocial>;
