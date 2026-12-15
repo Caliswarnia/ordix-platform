@@ -3747,7 +3747,7 @@
         if (d.edit && ['draft', 'failed', 'rejected'].indexOf(p.status) >= 0) acts += '<button class="btn btn-s" data-ps="queue" data-id="' + p.id + '">Add to queue</button>';
         var sc = p.status === 'published' ? postScore(p) : null;
         if (well && sc !== null && sc >= well.bar) acts = '<span class="pill p-good" title="Score ' + sc + ' vs this client’s average of ' + Math.round(well.avg * 10) / 10 + ' (likes + 2× comments + 3× shares, last 90 days)">Doing well</span>' + acts;
-        if (promo && p.status === 'published' && (p.networks || []).indexOf('facebook') >= 0) acts += '<button class="btn btn-s" data-promote="' + p.id + '" title="Turn this post into a Meta ad draft in Paid social">Promote as an ad</button>';
+        if (promo && p.status === 'published' && !p.story && (p.networks || []).indexOf('facebook') >= 0) acts += '<button class="btn btn-s" data-promote="' + p.id + '" title="Turn this post into a Meta ad draft in Paid social">Promote as an ad</button>';
         if (d.edit && p.repeat_weeks) acts += '<button class="btn btn-s" data-ps="stop-repeat" data-id="' + p.id + '">Stop repeating</button>';
         if (d.edit && (p.status === 'scheduled' || p.status === 'waiting_approval')) acts += '<button class="btn btn-s" data-ps="unschedule" data-id="' + p.id + '">Back to draft</button>';
         if (d.approve && p.status === 'waiting_approval') acts += '<button class="btn btn-s btn-p" data-ps="approve" data-id="' + p.id + '">Approve</button><button class="btn btn-s" data-ps="reject" data-id="' + p.id + '">Reject</button>';
@@ -3761,7 +3761,7 @@
           return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(netName(n)) + '</a>' + (x.firstCommentError ? ' <span class="err small">first comment: ' + esc(x.firstCommentError) + '</span>' : '') : x.error ? '<span class="err small">' + esc(netName(n)) + ': ' + esc(x.error) + '</span>' : x.pending ? '<span class="small muted">' + esc(netName(n)) + ': processing</span>' : ''; }).join(' ');
         var labs = (p.labels || []).map(function (l) { return '<span class="pill">' + esc(l) + '</span>'; }).join(' ') +
           (p.repeat_weeks ? ' <span class="pill">Repeats every ' + (p.repeat_weeks === 1 ? 'week' : p.repeat_weeks + ' weeks') + ', ' + p.repeat_left + ' more</span>' : '') + (p.repeat_of ? ' <span class="pill">Repeat</span>' : '') + (p.notes ? ' <span class="pill">' + p.notes + (p.notes === 1 ? ' note' : ' notes') + '</span>' : '');
-        return '<tr>' + (bulk ? '<td><input type="checkbox" data-pick="' + p.id + '" aria-label="Select post: ' + esc((p.message || 'image post').slice(0, 40)) + '"></td>' : '') + '<td><div class="post-txt">' + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
+        return '<tr>' + (bulk ? '<td><input type="checkbox" data-pick="' + p.id + '" aria-label="Select post: ' + esc((p.message || 'image post').slice(0, 40)) + '"></td>' : '') + '<td><div class="post-txt">' + (p.story ? '<span class="pill">Story</span> ' : '') + (p.video_id ? '<span class="pill">Video</span> ' : '') + esc(p.message || (p.video_id ? '' : '(image only)')) + '</div>' + (p.review_note && p.status === 'draft' ? '<div class="small notice"><b>Client asked for changes:</b> ' + esc(p.review_note) + '</div>' : '') + (labs ? '<div class="small">' + labs + '</div>' : '') + (res ? '<div class="small">' + res + '</div>' : '') + (mt ? '<div class="small">' + mt + '</div>' : '') + '</td><td>' + esc(p.networks.map(netName).join(', ')) + '</td>' +
           '<td class="small">' + esc(p.scheduled_at || p.published_at ? when(postWhen(p)) : 'When sent') + '</td><td><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span></td><td><div class="row">' + acts + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
@@ -4130,6 +4130,8 @@
       '<label class="row small"><input type="checkbox" id="pc-gb"' + (has('google') ? ' checked' : '') + (d.gbpLocation ? '' : ' disabled') + '> Google Business Profile' + (d.gbpLocation ? ' ' + esc(d.gbpLocation) + ' (up to ' + num(d.gbpLimit) + ' characters; the link becomes a Learn more button)' : ' (choose the location in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-tt"' + (has('tiktok') ? ' checked' : '') + (d.tiktokAccount ? '' : ' disabled') + '> TikTok' + (d.tiktokAccount ? ' ' + esc(d.tiktokAccount) + ' (videos only)' : ' (connect it in Connected accounts)') + '</label>' +
       '<label class="row small"><input type="checkbox" id="pc-yt"' + (has('youtube') ? ' checked' : '') + (d.youtubeChannel ? '' : ' disabled') + '> YouTube' + (d.youtubeChannel ? ' ' + esc(d.youtubeChannel) + ' (videos only)' : ' (reconnect Google and choose the channel in Connected accounts)') + '</label></fieldset>' +
+      '<div class="field"><label class="row small"><input type="checkbox" id="pc-story"' + (p.story ? ' checked' : '') + '> Post as a Story on Facebook and Instagram</label>' +
+        '<p class="small muted" id="pc-story-note"' + (p.story ? '' : ' hidden') + '>A Story is one image or one video up to 60 seconds, shown for 24 hours. Stories have no caption: the text, link and first comment aren’t posted, so put any words in the image. Other networks are turned off.</p></div>' +
       '<div id="pc-tt-box" class="field"></div>' +
       '<div id="pc-yt-box" class="field"' + (has('youtube') ? '' : ' hidden') + '><fieldset class="nets"><legend class="small"><b>YouTube</b></legend>' +
         '<label class="small" for="pc-yt-title">Title</label><input id="pc-yt-title" maxlength="100" placeholder="Leave empty to use the first line of the text" value="' + esc(p.youtube_title || '') + '">' +
@@ -4248,6 +4250,16 @@
         sync();
       });
     };
+    // Stories go to Facebook and Instagram only: the other networks are unticked and turned off while it's on.
+    var STORY_OFF = ['pc-x', 'pc-li', 'pc-gb', 'pc-tt', 'pc-yt', 'pc-th', 'pc-bs', 'pc-pi'];
+    STORY_OFF.forEach(function (id) { $(id).dataset.off = $(id).disabled ? '1' : ''; });
+    var storySync = function (fire) {
+      var on = $('pc-story').checked; $('pc-story-note').hidden = !on;
+      STORY_OFF.forEach(function (id) { var el = $(id); if (on && el.checked) { el.checked = false; if (fire) el.dispatchEvent(new Event('change')); } el.disabled = on || el.dataset.off === '1'; });
+      if (on && !$('pc-fb').checked && !$('pc-ig').checked) { $('pc-ig').checked = true; if (fire) $('pc-ig').dispatchEvent(new Event('change')); }
+    };
+    storySync(false);
+    $('pc-story').addEventListener('change', function () { storySync(true); label(); });
     $('pc-th').addEventListener('change', label);
     $('pc-bs').addEventListener('change', label);
     $('pc-pi').addEventListener('change', label);
@@ -4358,7 +4370,7 @@
         p.tiktok_promo = !$('pc-tt-promo').checked ? 'none' : $('pc-tt-paid').checked ? 'paid_partnership' : $('pc-tt-own').checked ? 'own_brand' : ''; }
       p.image_alts = p.video_id ? [] : images().map(function (u) { return (altBy[u] || '').trim(); });
       ntSync(); p.network_texts = {}; checkedNets().forEach(function (n) { if ((ntext[n] || '').trim()) p.network_texts[n] = ntext[n]; });
-      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || '';
+      p.message = $('pc-msg').value; p.link_url = $('pc-link').value.trim(); p.image_url = $('pc-img').value.trim(); p.first_comment = $('pc-fc').value; p.labels = $('pc-lab').value; p.video_id = p.video_id || ''; p.story = $('pc-story').checked;
       p.repeat_weeks = Number($('pc-rep').value); p.repeat_times = p.repeat_weeks ? Number($('pc-rep-n').value) : 0;
       var at = $('pc-at').value; p.scheduled_at = at ? new Date(at).toISOString() : '';
     }

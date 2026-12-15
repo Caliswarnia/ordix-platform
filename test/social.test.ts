@@ -24,6 +24,7 @@ const { cfg, drop } = freshDb('social');
 let server: Server, base = '';
 const posts: { path: string; body: URLSearchParams }[] = [];
 let igNotReadyOnce = true, reelChecks = 0;
+const storyUploads: Record<string, string>[] = [];
 const leadFilters: (string | null)[] = [];
 let leadList: unknown[] = [];
 
@@ -36,7 +37,11 @@ const fakeMeta: FetchFn = async (url, init) => {
     if (p === '222/feed' || p === '222/photos' || p === '333/feed' || p === '333/photos')
       return tok === `page-token-${p.slice(0, 3)}` ? json(200, p.endsWith('photos') ? { id: 'photo-1', post_id: `${p.slice(0, 3)}_9001` } : { id: `${p.slice(0, 3)}_9002` }) : json(400, { error: { code: 190 } });
     if (p === '555000111/events') return tok === 'long-token' ? json(200, { events_received: 1 }) : json(400, { error: { code: 190 } });
-    if (p === 'ig-777/media') return json(200, { id: body.get('media_type') === 'REELS' ? 'reel-container' : 'container-1' });
+    if (p === 'ig-777/media') return json(200, { id: body.get('media_type') === 'REELS' ? 'reel-container' : body.get('media_type') === 'STORIES' && body.get('video_url') ? 'story-container' : 'container-1' });
+    if (p === '222/photo_stories') return tok === 'page-token-222' ? json(200, { success: true, post_id: 'story-1' }) : json(400, { error: { code: 190 } });
+    if (p === '222/video_stories') return tok !== 'page-token-222' ? json(400, { error: { code: 190 } })
+      : body.get('upload_phase') === 'start' ? json(200, { video_id: 'vs-1', upload_url: 'https://rupload.facebook.com/video-upload/v25.0/vs-1' }) : json(200, { success: true, post_id: 'vstory-1' });
+    if (u.hostname === 'rupload.facebook.com') { storyUploads.push(init.headers ?? {}); return json(200, { success: true }); }
     if (p === '222/videos') return tok === 'page-token-222' ? json(200, { id: 'vid-1' }) : json(400, { error: { code: 190 } });
     if (/^c-fb-\d\/comments$/.test(p) || p === 'c-ig-1/replies') return tok?.startsWith('page-token-') ? json(200, { id: `reply-${posts.length}` }) : json(400, { error: { code: 190 } });
     if (/^\d+_\d+\/comments$/.test(p)) return tok?.startsWith('page-token-') ? json(200, { id: `fc-${p.split('/')[0]}` }) : json(400, { error: { code: 190 } });
@@ -58,6 +63,7 @@ const fakeMeta: FetchFn = async (url, init) => {
   if (p === '333/leadgen_forms') return json(403, { error: { code: 200, message: 'Requires leads_retrieval' } });
   if (p === 'form-1/leads') { leadFilters.push(q.get('filtering')); return json(200, { data: leadList }); }
   if (p === '222') return json(200, { instagram_business_account: { id: 'ig-777' } });
+  if (p === 'story-container') return json(200, { status_code: 'FINISHED' });
   if (p === 'reel-container') return json(200, { status_code: reelChecks++ < 1 ? 'IN_PROGRESS' : 'FINISHED' });
   if (p === '333') return json(200, {});
   if (/^\d+_\d+\/comments$/.test(p)) return json(200, { data: p.startsWith('222_9001') ? [
@@ -329,6 +335,49 @@ test('video posts: a library video goes to Facebook as a Page video and to Insta
   assert.deepEqual([ig.get('media_type'), ig.get('video_url'), ig.get('share_to_feed')], ['REELS', `https://app.ordixit.com/video/${'a'.repeat(32)}.mp4`, 'true']);
   assert.equal(reelChecks, 2, 'waited for Instagram to finish processing');
   assert.equal((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.video_id, vid);
+});
+
+test('Stories: one image or a short video goes to the Page’s Story and the Instagram Story, without text, first comment or other networks', async () => {
+  const img = 'https://app.ordixit.com/media/story.jpg';
+  assert.match((await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'x'], story: true, image_url: img })).data.error, /Facebook and Instagram only/);
+  const bare = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], story: true, message: 'No picture' })).data;
+  assert.equal(bare.story, true);
+  assert.match((await buyer('POST', `/api/posts/${bare.id}/submit`, {})).data.error, /needs an image or a video/);
+  const two = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['instagram'], story: true, image_url: img, more_images: ['https://app.ordixit.com/media/b.jpg'] })).data;
+  assert.match((await buyer('POST', `/api/posts/${two.id}/submit`, {})).data.error, /one image or one video/);
+  const fc = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['instagram'], story: true, image_url: img, first_comment: 'Apply now' })).data;
+  assert.match((await buyer('POST', `/api/posts/${fc.id}/submit`, {})).data.error, /first comment/);
+
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], story: true, image_url: img, message: 'Open house Friday' })).data;
+  const at = posts.length;
+  const r = await buyer('POST', `/api/posts/${d.id}/submit`, {});
+  assert.equal(r.data.post.status, 'published', JSON.stringify(r.data.post.results));
+  assert.deepEqual(r.data.post.results.facebook, { id: 'story-1', url: 'https://www.facebook.com/stories/222' });
+  assert.equal(r.data.post.results.instagram.id, 'ig-media-1');
+  const out = posts.slice(at);
+  const photo = out.find(x => x.path === '222/photos')!.body, ig = out.find(x => x.path === 'ig-777/media')!.body;
+  assert.deepEqual([photo.get('url'), photo.get('published'), photo.get('caption')], [img, 'false', null], 'uploaded unpublished, no caption');
+  assert.equal(out.find(x => x.path === '222/photo_stories')!.body.get('photo_id'), 'photo-1');
+  assert.deepEqual([ig.get('media_type'), ig.get('image_url'), ig.get('caption')], ['STORIES', img, null]);
+  assert.ok(!out.some(x => x.path === '222/feed'), 'no feed post');
+  assert.equal((await buyer('POST', `/api/posts/${d.id}/duplicate`, {})).data.post.story, true, 'a duplicate is a Story too');
+
+  const mk = (sec: number, ch: string) => query<string>(cfg, `INSERT INTO video_files (agency_id, client_id, file_name, content_type, bytes, duration, width, height, source, created_by)
+    SELECT agency_id, id, '${ch.repeat(32)}.mp4', 'video/mp4', 1000, ${sec}, 1080, 1920, 'upload', 'max@ordix.example' FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  const long = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['instagram'], story: true, video_id: mk(75, 'c') })).data;
+  assert.match((await buyer('POST', `/api/posts/${long.id}/submit`, {})).data.error, /up to 60 seconds/);
+  const v = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook', 'instagram'], story: true, video_id: mk(15, 'd') })).data;
+  const at2 = posts.length;
+  const rv = await buyer('POST', `/api/posts/${v.id}/submit`, {});
+  assert.equal(rv.data.post?.status, 'published', JSON.stringify(rv.data));
+  assert.equal(rv.data.post.results.facebook.id, 'vstory-1');
+  const vurl = `https://app.ordixit.com/video/${'d'.repeat(32)}.mp4`;
+  assert.equal(storyUploads.at(-1)!.file_url, vurl, 'Facebook fetches the video from the library address');
+  assert.equal(storyUploads.at(-1)!.authorization, 'OAuth page-token-222');
+  const vs = posts.slice(at2).filter(x => x.path === '222/video_stories').map(x => [x.body.get('upload_phase'), x.body.get('video_id')]);
+  assert.deepEqual(vs, [['start', null], ['finish', 'vs-1']]);
+  const igv = posts.slice(at2).find(x => x.path === 'ig-777/media')!.body;
+  assert.deepEqual([igv.get('media_type'), igv.get('video_url')], ['STORIES', vurl]);
 });
 
 test('several images: a multi-photo Facebook post and an Instagram carousel; up to 10; one image for Business Profile; fixed once out', async () => {

@@ -138,8 +138,22 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     },
     /** Publishes to a Facebook Page as the Page (its token is fetched for this request and never stored).
      *  With an image it's a photo post (the link goes in the text); otherwise a text or link post. */
-    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string; images?: string[]; alts?: string[]; video?: string }) {
+    async publishToPage(token: string, pageId: string, p: { message: string; link?: string; image?: string; images?: string[]; alts?: string[]; video?: string; story?: boolean }) {
       const pt = await pageToken(token, pageId);
+      if (p.story) {                                    // a Page Story: one photo (uploaded unpublished first) or one video (three-step upload)
+        const storyUrl = `https://www.facebook.com/stories/${pageId}`;
+        if (p.video) {
+          const st = await post(`${pageId}/video_stories`, pt, { upload_phase: 'start' });
+          const r = await f(String(st.upload_url), { method: 'POST', headers: { authorization: `OAuth ${pt}`, file_url: p.video } });
+          const up = await r.json().catch(() => ({}));
+          if (!r.ok || !up?.success) throw new MetaError(400, 'Facebook couldn’t take the Story video. Stories need MP4 or MOV, up to 60 seconds.');
+          const d = await post(`${pageId}/video_stories`, pt, { upload_phase: 'finish', video_id: String(st.video_id) });
+          return { id: String(d.post_id ?? st.video_id), url: storyUrl };
+        }
+        const photo = String((await post(`${pageId}/photos`, pt, { url: p.image ?? '', published: 'false' })).id);
+        const d = await post(`${pageId}/photo_stories`, pt, { photo_id: photo });
+        return { id: String(d.post_id ?? photo), url: storyUrl };
+      }
       if (p.video) {                                    // a Page video: Meta fetches the file from our /video address
         const vd = await post(`${pageId}/videos`, pt, { file_url: p.video, description: [p.message, p.link && !p.message.includes(p.link) ? p.link : ''].filter(Boolean).join('\n\n') });
         const vid = String(vd.id);
@@ -161,15 +175,17 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
     },
     /** Publishes an image post to the Instagram professional account linked to the Page: a media container,
      *  then media_publish (retried briefly while Instagram is still fetching the image). */
-    async publishToInstagram(token: string, pageId: string, p: { caption: string; image?: string; images?: string[]; alts?: string[]; video?: string }) {
+    async publishToInstagram(token: string, pageId: string, p: { caption: string; image?: string; images?: string[]; alts?: string[]; video?: string; story?: boolean }) {
       const pt = await pageToken(token, pageId);
       const ig = (await get(pageId, pt, { fields: 'instagram_business_account' })).instagram_business_account?.id;
       if (!ig) throw new MetaError(409, 'This Page has no linked Instagram professional account. Link one in the Page’s settings, then reconnect Meta.');
-      const many = !p.video && p.images && p.images.length > 1;
+      const many = !p.story && !p.video && p.images && p.images.length > 1;
       const children: string[] = [];                   // a carousel: one item per image, then the carousel container
       const alt = (i: number) => (p.alts?.[i] ? { alt_text: p.alts[i] } : {});
       if (many) for (const [i, url] of p.images!.entries()) children.push(String((await post(`${ig}/media`, pt, { image_url: url, is_carousel_item: 'true', ...alt(i) })).id));
-      const container = String((await post(`${ig}/media`, pt, p.video
+      const container = String((await post(`${ig}/media`, pt, p.story
+        ? { media_type: 'STORIES', ...(p.video ? { video_url: p.video } : { image_url: p.image ?? '' }) }
+        : p.video
         ? { media_type: 'REELS', video_url: p.video, caption: p.caption, share_to_feed: 'true' }
         : many ? { media_type: 'CAROUSEL', children: children.join(','), caption: p.caption }
         : { image_url: p.image ?? '', caption: p.caption, ...alt(0) })).id);
@@ -178,7 +194,7 @@ export function createMeta(o: { fetchFn?: FetchFn; version?: string; sleep?: (ms
           const st = await get(container, pt, { fields: 'status_code,status' }).catch(() => ({}));
           if (st.status_code === 'FINISHED') break;
           if (st.status_code === 'ERROR' || st.status_code === 'EXPIRED')
-            throw new MetaError(400, `Instagram couldn’t process the video${st.status ? ` (${String(st.status).slice(0, 200)})` : ''}. Reels need MP4 or MOV, 3 seconds to 15 minutes.`);
+            throw new MetaError(400, `Instagram couldn’t process the video${st.status ? ` (${String(st.status).slice(0, 200)})` : ''}. ${p.story ? 'Stories need MP4 or MOV, up to 60 seconds' : 'Reels need MP4 or MOV, 3 seconds to 15 minutes'}.`);
           if (i >= 60) throw new MetaError(504, 'Instagram is still processing the video. Try again in a few minutes.');
           await sleep(5000);
         }

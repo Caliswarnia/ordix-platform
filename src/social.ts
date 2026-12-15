@@ -45,7 +45,7 @@ export interface Post {
   id: string; client_id: string; page_id: string; networks: Network[]; message: string; link_url: string; image_url: string; more_images?: string[]; image_alts?: string[]; repeat_weeks?: number | null; repeat_left?: number; repeat_of?: string | null;
   first_comment: string; labels?: string[]; video_id?: string | null; network_texts?: Partial<Record<Network, string>>;
   tiktok_privacy?: string; tiktok_comments?: boolean; tiktok_duet?: boolean; tiktok_stitch?: boolean; tiktok_promo?: 'none' | 'own_brand' | 'paid_partnership';
-  youtube_title?: string; youtube_privacy?: '' | 'public' | 'unlisted' | 'private'; youtube_kids?: boolean | null; youtube_synthetic?: boolean;
+  youtube_title?: string; youtube_privacy?: '' | 'public' | 'unlisted' | 'private'; youtube_kids?: boolean | null; youtube_synthetic?: boolean; story?: boolean;
   scheduled_at: string | null; status: string; results: Partial<Record<Network, { id?: string; url?: string; error?: string; firstCommentId?: string; firstCommentError?: string; publishId?: string; pending?: boolean }>>;
   created_by: string; created_at: string; published_at: string | null;
 }
@@ -241,7 +241,8 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
                 ttc: String(b.tiktok_comments === true), ttd: String(b.tiktok_duet === true), tts: String(b.tiktok_stitch === true),
                 ttm: ['own_brand', 'paid_partnership'].includes(s('tiktok_promo', 20)) ? s('tiktok_promo', 20) : 'none',
                 ytt: s('youtube_title', 100).replace(/[<>]/g, ''), ytp: ['public', 'unlisted', 'private'].includes(s('youtube_privacy', 20)) ? s('youtube_privacy', 20) : '',
-                ytk: b.youtube_kids === true ? 'true' : b.youtube_kids === false ? 'false' : '', yts: String(b.youtube_synthetic === true) };
+                ytk: b.youtube_kids === true ? 'true' : b.youtube_kids === false ? 'false' : '', yts: String(b.youtube_synthetic === true), st: String(b.story === true) };
+    if (b.story === true && nets.some(n => n !== 'facebook' && n !== 'instagram')) throw new AuthError(400, 'Stories go to Facebook and Instagram only; untick the other networks or turn off Story');
     const ntIn = b.network_texts && typeof b.network_texts === 'object' && !Array.isArray(b.network_texts) ? b.network_texts as Record<string, unknown> : {};
     const nt: Record<string, string> = {};
     for (const n of nets) { const t = typeof ntIn[n] === 'string' ? (ntIn[n] as string).trim() : ''; if (t.length > 2200) throw new AuthError(400, 'Each network’s text can be up to 2,200 characters'); if (t && t !== v.msg) nt[n] = t; }
@@ -266,7 +267,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const cols = `page_id = :'page', networks = :'nets'::text[], message = :'msg', first_comment = :'fc', link_url = :'link', image_url = :'img', scheduled_at = nullif(:'at', '')::timestamptz, video_id = nullif(:'vid', '')::uuid,
       labels = ARRAY(SELECT jsonb_array_elements_text(:'labels'::jsonb)), more_images = ARRAY(SELECT jsonb_array_elements_text(:'more'::jsonb)), image_alts = ARRAY(SELECT jsonb_array_elements_text(:'alts'::jsonb)),
       tiktok_privacy = :'ttp', tiktok_comments = :'ttc'::boolean, tiktok_duet = :'ttd'::boolean, tiktok_stitch = :'tts'::boolean, tiktok_promo = :'ttm',
-      network_texts = :'nt'::jsonb, youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean, repeat_weeks = nullif(:'rw', '')::int, repeat_left = :'rt'::int`;
+      network_texts = :'nt'::jsonb, youtube_title = :'ytt', youtube_privacy = :'ytp', youtube_kids = nullif(:'ytk', '')::boolean, youtube_synthetic = :'yts'::boolean, story = :'st'::boolean, repeat_weeks = nullif(:'rw', '')::int, repeat_left = :'rt'::int`;
     try {
       if (id) {
         const r = as<Post | null>(m, `UPDATE social_posts SET ${cols} WHERE id = :'id'::uuid AND client_id = :'c'::uuid RETURNING to_json(social_posts.*);`, { ...v, ...vr, nt: JSON.stringify(nt), more: vm, alts: va, id, c: clientId });
@@ -295,12 +296,18 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
     const meta = p.networks.some(n => n === 'facebook' || n === 'instagram');
     if (meta && !p.page_id) throw new AuthError(400, 'Choose the Facebook Page to post as');
     if (!p.message && !Object.values(p.network_texts ?? {}).some(Boolean) && !p.image_url && !p.video_id) throw new AuthError(400, 'Write something or add an image or video');
+    if (p.story) {
+      if (!p.image_url && !p.video_id) throw new AuthError(400, 'A Story needs an image or a video');
+      if (postImages(p).length > 1) throw new AuthError(400, 'A Story takes one image or one video; keep one image');
+      if (p.first_comment?.trim()) throw new AuthError(400, 'Stories can’t have a first comment; clear it');
+      if (p.video_id && (videoFile(p.video_id)?.duration ?? 0) > 60) throw new AuthError(400, 'Story videos can be up to 60 seconds; trim it in the Video tab');
+    }
     if (p.video_id) {
       const vf = videoFile(p.video_id);
       if (!vf) throw new AuthError(400, 'That video is no longer in the video library');
       const mb = vf.bytes / 1024 / 1024;
       if (p.networks.includes('google')) throw new AuthError(400, 'Google Business Profile doesn’t take video posts here; untick it');
-      if (p.networks.includes('instagram') && (vf.duration < 3 || vf.duration > 900)) throw new AuthError(400, 'Instagram Reels must be 3 seconds to 15 minutes long');
+      if (p.networks.includes('instagram') && !p.story && (vf.duration < 3 || vf.duration > 900)) throw new AuthError(400, 'Instagram Reels must be 3 seconds to 15 minutes long');
       if (p.networks.includes('x') && (vf.duration > 140 || mb > 512)) throw new AuthError(400, 'X takes videos up to 2 minutes 20 seconds and 512 MB; trim it in the Video tab');
       if (p.networks.includes('linkedin') && (vf.duration < 3 || vf.duration > 1800 || mb > 500)) throw new AuthError(400, 'LinkedIn takes videos from 3 seconds to 30 minutes, up to 500 MB');
     }
@@ -418,9 +425,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
           try {
             const pn = forNet(n);
             results[n] = n === 'facebook'
-              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined, images: postImages(p), alts: postAlts(p), video })
-              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url || undefined, images: postImages(p), alts: postAlts(p), video });
-            if (p.first_comment?.trim() && results[n]?.id) {
+              ? await o.meta.publishToPage(token, p.page_id, { message: pn.message, link: pn.link_url || undefined, image: p.image_url || undefined, images: postImages(p), alts: postAlts(p), video, story: !!p.story })
+              : await o.meta.publishToInstagram(token, p.page_id, { caption: xText(pn), image: p.image_url || undefined, images: postImages(p), alts: postAlts(p), video, story: !!p.story });
+            if (p.first_comment?.trim() && !p.story && results[n]?.id) {
               try { results[n]!.firstCommentId = (await o.meta.commentOnPost(token, p.page_id, n as 'facebook' | 'instagram', results[n]!.id!, p.first_comment.trim())).id; }
               catch (e) { if (!known(e)) throw e; results[n]!.firstCommentError = (e as Error).message; }
             }
@@ -591,10 +598,10 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function repeatNext(p: Post) {
     q(`BEGIN; SELECT set_config('app.actor', 'system:repeat', true) \\g /dev/null
       INSERT INTO social_posts (agency_id, client_id, page_id, networks, message, link_url, image_url, more_images, image_alts, first_comment, labels, video_id,
-          tiktok_privacy, tiktok_comments, tiktok_duet, tiktok_stitch, tiktok_promo, youtube_title, youtube_privacy, youtube_kids, youtube_synthetic,
+          tiktok_privacy, tiktok_comments, tiktok_duet, tiktok_stitch, tiktok_promo, youtube_title, youtube_privacy, youtube_kids, youtube_synthetic, story,
           scheduled_at, status, repeat_weeks, repeat_left, repeat_of, created_by)
         SELECT agency_id, client_id, page_id, networks, message, link_url, image_url, more_images, image_alts, first_comment, labels, video_id,
-          tiktok_privacy, tiktok_comments, tiktok_duet, tiktok_stitch, tiktok_promo, youtube_title, youtube_privacy, youtube_kids, youtube_synthetic,
+          tiktok_privacy, tiktok_comments, tiktok_duet, tiktok_stitch, tiktok_promo, youtube_title, youtube_privacy, youtube_kids, youtube_synthetic, story,
           greatest(coalesce(scheduled_at, published_at, now()) + make_interval(weeks => repeat_weeks), now() + interval '10 minutes'), 'scheduled',
           CASE WHEN repeat_left > 1 THEN repeat_weeks END, repeat_left - 1, coalesce(repeat_of, id), 'system:repeat'
         FROM social_posts WHERE id = :'id'::uuid AND repeat_weeks IS NOT NULL;
@@ -839,7 +846,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   async function refreshStats(): Promise<number> {
     const due = q<{ id: string; clientId: string; pageId: string; network: Network; ext: string }[]>(`
       SELECT coalesce(json_agg(json_build_object('id', p.id, 'clientId', p.client_id, 'pageId', p.page_id, 'network', n.key, 'ext', n.value->>'id')), '[]') FROM (
-        SELECT p.* FROM social_posts p WHERE p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '30 days' AND agency_may_act(p.agency_id)
+        SELECT p.* FROM social_posts p WHERE p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '30 days' AND agency_may_act(p.agency_id) AND NOT p.story
           AND EXISTS (SELECT 1 FROM jsonb_each(p.results) n WHERE n.key IN ('facebook','instagram','x','linkedin','tiktok','youtube','threads','bluesky','pinterest') AND n.value ? 'id'
             AND (n.key <> 'tiktok' OR (NOT n.value ? 'pending' AND n.value->>'id' IS DISTINCT FROM n.value->>'publishId'))
             AND NOT EXISTS (SELECT 1 FROM social_metrics m WHERE m.post_id = p.id AND m.network = n.key
@@ -1293,7 +1300,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
   function duplicate(m: Member, id: string): Post {
     const { edit, post } = context(m, id);
     if (!edit) throw new AuthError(403, 'Your role doesn’t allow posting');
-    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', more_images: post.more_images ?? [], image_alts: post.image_alts ?? [], page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '', network_texts: post.network_texts ?? {} });
+    return saveDraft(m, post.client_id, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.image_url ?? '', more_images: post.more_images ?? [], image_alts: post.image_alts ?? [], page_id: post.page_id ?? '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: post.video_id ?? '', network_texts: post.network_texts ?? {}, story: !!post.story });
   }
   /** Copies a post to other clients as drafts (up to 20): same text, link, images, first comment, networks and labels.
    *  Not copied: the Facebook Page (each client has its own) and a video (videos belong to one client's library).
@@ -1308,7 +1315,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
       const ok = as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', 'edit') AND EXISTS (SELECT 1 FROM clients WHERE id = :'c'::uuid AND archived_at IS NULL));`, { c });
       if (!ok) { skipped.push(c); continue; }
       const p = saveDraft(m, c, null, { networks: post.networks, message: post.message, link_url: post.link_url ?? '', image_url: post.video_id ? '' : post.image_url ?? '', more_images: post.video_id ? [] : post.more_images ?? [],
-        image_alts: post.video_id ? [] : post.image_alts ?? [], page_id: '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: '', network_texts: post.network_texts ?? {} });
+        image_alts: post.video_id ? [] : post.image_alts ?? [], page_id: '', first_comment: post.first_comment ?? '', labels: post.labels ?? [], video_id: '', network_texts: post.network_texts ?? {}, story: !!post.story });
       copied.push({ clientId: c, postId: p.id });
     }
     return { copied, skipped, videoLeftOut: !!post.video_id };
