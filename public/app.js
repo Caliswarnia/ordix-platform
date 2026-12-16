@@ -341,12 +341,12 @@
       var cell = function (n, cls, word) { return n ? '<span class="pill ' + cls + '">' + num(n) + ' ' + word + '</span>' : '<span class="muted">—</span>'; };
       box.innerHTML = '<div class="card"><div class="card-h"><h3>This week across clients</h3><span class="small muted">' + (empty ? empty + (empty === 1 ? ' client has' : ' clients have') + ' nothing scheduled in the next 7 days' : 'Every client has posts scheduled') + '</span></div>' +
         '<div class="tw"><table><thead><tr><th>Client</th><th>Next post</th><th>Next 7 days</th><th>Waiting approval</th><th>Failed, last 7 days</th><th>Comments to answer</th><th>Leads</th></tr></thead><tbody>' + rows.map(function (x) {
-          var tab = x.social && (!x.next7 || x.waiting || x.failed || x.comments || x.jobsToPost || !(x.leadsWaiting || x.followUps)) ? 'social' : 'media';
+          var tab = x.social && (!x.next7 || x.waiting || x.failed || x.comments || x.jobsToPost || x.jobAdsDone || !(x.leadsWaiting || x.followUps)) ? 'social' : 'media';
           return '<tr class="row-link" data-open="' + esc(x.id) + '" data-open-tab="' + tab + '" tabindex="0"><td><b>' + esc(x.name) + '</b></td>' +
             (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') +
               (x.jobsToPost ? ' <span class="pill p-warn" title="Open jobs with nothing scheduled and not posted in 14 days">' + num(x.jobsToPost) + (x.jobsToPost === 1 ? ' job' : ' jobs') + ' to post</span>' : '') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td><td>' + cell(x.comments, 'p-info', 'open') + '</td>'
               : '<td colspan="5" class="small muted">No social access</td>') +
-            '<td>' + (x.ads ? (x.leadsWaiting || x.followUps ? (x.leadsWaiting ? '<span class="pill p-warn" title="New leads waiting over a day">' + num(x.leadsWaiting) + ' waiting</span> ' : '') +
+            '<td>' + (x.ads && x.jobAdsDone ? '<span class="pill p-warn" title="Running job ads for jobs marked filled or closed (Social tab, Job openings)">' + num(x.jobAdsDone) + ' job ad' + (x.jobAdsDone === 1 ? '' : 's') + ' on filled jobs</span> ' : '') + (x.ads ? (x.leadsWaiting || x.followUps ? (x.leadsWaiting ? '<span class="pill p-warn" title="New leads waiting over a day">' + num(x.leadsWaiting) + ' waiting</span> ' : '') +
               (x.followUps ? '<span class="pill p-info" title="Follow-ups due today or overdue">' + num(x.followUps) + ' to follow up</span>' : '') : '<span class="muted">—</span>') + goalPill(x.goal) : '<span class="small muted">No ads access</span>') + '</td></tr>';
         }).join('') + '</tbody></table></div><div class="card-b" id="wk-cal"></div></div>';
       loadCalFeed();
@@ -481,7 +481,7 @@
       };
       var social = (x.waiting || 0) + (x.failed || 0) + (x.comments || 0) + (x.jobsToPost || 0);
       set('social', social, [x.waiting ? x.waiting + ' waiting approval' : '', x.failed ? x.failed + ' failed' : '', x.comments ? x.comments + ' comments to answer' : '', x.jobsToPost ? x.jobsToPost + (x.jobsToPost === 1 ? ' job' : ' jobs') + ' to post' : ''].filter(Boolean).join(', '));
-      set('media', x.leadsWaiting || 0, (x.leadsWaiting || 0) + ' leads waiting over a day');
+      set('media', (x.leadsWaiting || 0) + (x.jobAdsDone || 0), [x.leadsWaiting ? x.leadsWaiting + (x.leadsWaiting === 1 ? ' lead' : ' leads') + ' waiting over a day' : '', x.jobAdsDone ? x.jobAdsDone + (x.jobAdsDone === 1 ? ' job ad' : ' job ads') + ' still running on filled or closed jobs' : ''].filter(Boolean).join(', '));
     };
     if (weekCache.rows && Date.now() - weekCache.at < 60000) return put(weekCache.rows);
     api('GET', '/api/week').then(function (r) { if (r.status !== 200) return; weekCache = { at: Date.now(), rows: r.data }; put(r.data); });
@@ -3470,6 +3470,7 @@
         var f = function (k, lbl, v, ph, max) { return '<div class="field"><label class="small" for="jo-' + k + '">' + lbl + '</label><input id="jo-' + k + '" maxlength="' + max + '" placeholder="' + ph + '" value="' + esc(v || '') + '"></div>'; };
         return '<form id="jo-f" novalidate>' + f('title', 'Job title', j.title, 'Forklift driver', 100) + f('location', 'Where', j.location, 'Phoenix, AZ', 100) + f('pay', 'Pay', j.pay, '$19–$21/hr', 60) +
           f('schedule', 'Schedule', j.schedule, 'Full time, nights', 60) + f('apply_url', 'Apply link', j.applyUrl, 'https://…', 500) +
+          '<div class="field"><label class="small" for="jo-closes_on">Open until (optional)</label><input id="jo-closes_on" type="date" value="' + esc(j.closesOn || '') + '"><span class="small muted">The job closes itself after this day.</span></div>' +
           '<div class="field"><label class="small" for="jo-details">Details (optional)</label><textarea id="jo-details" rows="3" maxlength="1000" placeholder="What the job needs, benefits, start date">' + esc(j.details || '') + '</textarea></div>' +
           '<p class="err" id="jo-err"></p><div class="row"><button type="button" class="btn btn-s" id="jo-cancel">Cancel</button><button class="btn btn-s btn-p" type="submit">' + (j.id ? 'Save job' : 'Add job') + '</button></div></form>';
       };
@@ -3480,7 +3481,7 @@
           (!open && can('ads', 'edit') ? ' <button class="btn btn-s" data-jpause="' + j.id + '">Pause job ad' + (ra.length === 1 ? '' : 's') + '</button>' : '') + '</div>';
       };
       var row = function (j) {
-        var meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
+        var meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).concat(j.status === 'open' && j.closesOn ? ['open until ' + esc(new Date(j.closesOn + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))] : []).join(' · ');
         return '<li class="job"><div><b>' + esc(j.title) + '</b>' + (j.status !== 'open' ? ' <span class="pill">' + (j.status === 'filled' ? 'Filled' : 'Closed') + '</span>' : '') +
           (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.status === 'open' && j.applyUrl ? jobWhen(j) : '') + (J.ads && j.applicants && j.applicants.n ? '<div class="small">' + num(j.applicants.n) + ' applicant' + (j.applicants.n === 1 ? '' : 's') + ' from job ads' +
           (j.applicants.qualified ? ' · ' + num(j.applicants.qualified) + ' qualified' : '') + (j.applicants.won ? ' · ' + num(j.applicants.won) + ' hired' : '') + '</div>' : '') + jobAdsLine(j) + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
@@ -3502,7 +3503,7 @@
       if ($('jo-cancel')) $('jo-cancel').addEventListener('click', function () { jobEdit = null; jobsCard(clientId, d); });
       if ($('jo-f')) $('jo-f').addEventListener('submit', function (e) {
         e.preventDefault();
-        var b = { title: $('jo-title').value, location: $('jo-location').value, pay: $('jo-pay').value, schedule: $('jo-schedule').value, apply_url: $('jo-apply_url').value.trim(), details: $('jo-details').value };
+        var b = { title: $('jo-title').value, location: $('jo-location').value, pay: $('jo-pay').value, schedule: $('jo-schedule').value, apply_url: $('jo-apply_url').value.trim(), details: $('jo-details').value, closes_on: $('jo-closes_on').value };
         api('POST', jobEdit.id ? '/api/jobs/' + jobEdit.id : '/api/clients/' + clientId + '/jobs', b).then(function (x) { after(x, jobEdit && jobEdit.id ? 'Job saved' : 'Job added'); });
       });
       box.querySelectorAll('[data-jedit]').forEach(function (b) { b.addEventListener('click', function () { jobEdit = byId(b.dataset.jedit); jobsCard(clientId, d); }); });

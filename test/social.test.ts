@@ -15,6 +15,7 @@ import { issueTemporaryPassword, totp, fromBase32 } from '../src/auth.ts';
 import { createMeta } from '../src/meta.ts';
 import { createGoogle, type FetchFn } from '../src/google.ts';
 import { createSocial, tagLink, cleanLabels } from '../src/social.ts';
+import { createJobs } from '../src/jobs.ts';
 import { createConnections } from '../src/connections.ts';
 import { query } from '../src/db.ts';
 import type { Mail } from '../src/mail.ts';
@@ -1296,6 +1297,33 @@ test('applicants per job: lead form leads from campaigns named after the job, wi
       ('Job: Forklift driver (old)', 'paused'), ('Hiring: forklift', 'active')) v(n, st) WHERE id = '${echelon}';`);
   const ads = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === job.id).runningAds;
   assert.deepEqual(ads.map((a: any) => [a.name, Number(a.dailyBudget)]), [['Job: Forklift driver, Phoenix, AZ', 15], ['job: forklift driver retarget', 15]], 'running ones named after the job');
+  const week = async () => (await buyer('GET', '/api/week')).data.find((x: any) => x.id === echelon).jobAdsDone;
+  assert.equal(await week(), 0, 'the job is open');
+  await buyer('POST', `/api/jobs/${job.id}`, { status: 'filled' });
+  assert.equal(await week(), 2, 'on the Dashboard: running job ads on a filled job');
+  await buyer('POST', `/api/jobs/${job.id}`, { status: 'open' });
+});
+
+test('job closing dates: checked, kept, and the hourly run closes jobs once the day has ended across the US', async () => {
+  const path = `/api/clients/${echelon}/jobs`;
+  assert.match((await buyer('POST', path, { title: 'Temp loader', closes_on: '2026-02-30' })).data.error, /valid closing date/);
+  let r = await buyer('POST', path, { title: 'Temp loader', closes_on: '2020-01-31' });
+  const old = r.data.open.find((x: any) => x.title === 'Temp loader');
+  assert.equal(old.closesOn, '2020-01-31');
+  r = await buyer('POST', path, { title: 'Seasonal packer', closes_on: '2099-12-31' });
+  const later = r.data.open.find((x: any) => x.title === 'Seasonal packer');
+  r = await buyer('POST', `/api/jobs/${later.id}`, { pay: '$17/hr' });
+  assert.equal(r.data.open.find((x: any) => x.id === later.id).closesOn, '2099-12-31', 'kept when other fields change');
+  const jobs = createJobs({ db: cfg });
+  assert.ok(jobs.expire() >= 1);
+  r = (await buyer('GET', path)).data;
+  assert.equal(r.done.find((x: any) => x.id === old.id).status, 'closed');
+  assert.ok(r.open.some((x: any) => x.id === later.id));
+  assert.equal(query<string>(cfg, `SELECT to_json(updated_by) FROM job_openings WHERE id = '${old.id}';`), 'system:jobs');
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'job_openings' AND actor = 'system:jobs';`) >= 1, 'audited');
+  r = await buyer('POST', `/api/jobs/${later.id}`, { closes_on: '' });
+  assert.equal(r.data.open.find((x: any) => x.id === later.id).closesOn, null, 'cleared');
+  await buyer('POST', `/api/jobs/${later.id}`, { status: 'closed' });
 });
 
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {

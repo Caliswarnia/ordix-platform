@@ -1421,6 +1421,9 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'jobsToPost', CASE WHEN s.ok THEN (SELECT count(*) FROM job_openings j WHERE j.client_id = c.id AND j.status = 'open' AND j.apply_url <> ''
           AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.client_id = c.id AND (p.link_url = j.apply_url OR strpos(p.message, j.apply_url) > 0)
             AND ((p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '14 days') OR (p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now())))) ELSE 0 END,
+        'jobAdsDone', CASE WHEN a.ok THEN (SELECT count(*) FROM paid_campaigns pc WHERE pc.client_id = c.id AND pc.status = 'active'
+          AND EXISTS (SELECT 1 FROM job_openings j WHERE j.client_id = c.id AND j.status <> 'open' AND starts_with(lower(pc.name), lower('job: ' || j.title)))
+          AND NOT EXISTS (SELECT 1 FROM job_openings j WHERE j.client_id = c.id AND j.status = 'open' AND starts_with(lower(pc.name), lower('job: ' || j.title)))) ELSE 0 END,
         'leadsWaiting', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status = 'new' AND l.erased_at IS NULL
           AND l.submitted_at < now() - interval '1 day' AND l.submitted_at > now() - interval '30 days') ELSE 0 END,
         'followUps', CASE WHEN a.ok THEN (SELECT count(*) FROM ad_leads l WHERE l.client_id = c.id AND l.status NOT IN ('won', 'not_fit') AND l.erased_at IS NULL

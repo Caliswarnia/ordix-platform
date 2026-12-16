@@ -67,6 +67,7 @@ import { createBilling, LAPSED_MESSAGE, type StripeConfig, type BillingFetch } f
 import { createPublicApi } from './publicapi.ts';
 import { createReview } from './review.ts';
 import { createBio, BIO_HEADERS } from './bio.ts';
+import { createJobs } from './jobs.ts';
 import { createLeads } from './leads.ts';
 import { createPostNotes } from './postnotes.ts';
 import type { DbConfig } from './db.ts';
@@ -197,8 +198,10 @@ export function createAppServer(o: AppOptions): Server {
     // Scheduled posts: look every minute for posts that are due.
     const tick = () => { social.runDue().then(() => social.notify()).then(() => social.commentNudge()).catch(e => console.error(e)); };
     setInterval(tick, 60_000).unref();
-    // How published posts are doing: read back hourly (each post every 3 hours at first, then daily, for 30 days).
-    const stats = () => { social.refreshStats().catch(e => console.error(e)); };
+    // How published posts are doing: read back hourly (each post every 3 hours at first, then daily, for 30 days);
+    // job openings past their closing date are closed in the same run.
+    const jobs = createJobs({ db: o.db });
+    const stats = () => { social.refreshStats().catch(e => console.error(e)); try { jobs.expire(); } catch (e) { console.error(e); } };
     setTimeout(stats, 3 * 60_000).unref(); setInterval(stats, 3600_000).unref();
     // Blog feeds: new items become drafts, each feed about hourly.
     const feedTick = () => { feeds.runFeeds().catch(e => console.error(e)); };
