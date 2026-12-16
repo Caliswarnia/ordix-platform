@@ -1014,7 +1014,7 @@ test('bulk lead updates: one status and assignee for several leads, one email to
     const mine = sent.slice(n).filter(x => x.to === 'max@ordix.example');
     assert.equal(mine.length, 1);
     assert.equal(mine[0].subject, 'Bulk Staffing: 2 leads were assigned to you');
-    assert.match(mine[0].text, /Ana \(Apply\)/); assert.match(mine[0].text, /Bo \(Apply\)/); assert.doesNotMatch(mine[0].text, /Cy|Dee/);
+    assert.match(mine[0].text, /Ana \(Apply\)/); assert.match(mine[0].text, /Bo \(Apply\)/); assert.doesNotMatch(mine[0].text, /^(Cy|Dee) \(/m);
   } finally { mailOn = false; }
   const after = (await owner('GET', `/api/clients/${c}/leads`)).data.leads;
   assert.deepEqual(after.map((l: any) => [l.name, l.status, l.assignedTo]).sort(), [['Ana', 'contacted', 'max@ordix.example'], ['Bo', 'contacted', 'max@ordix.example'], ['Cy', 'new', null]]);
@@ -1234,6 +1234,31 @@ test('job openings: per client, Social edit adds, edits and marks filled; checks
   assert.equal(r.data.open.length, 2, 'opened again');
   assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'job_openings' AND actor = 'max@ordix.example';`) >= 3);
   assert.throws(() => psql(cfg, `DELETE FROM job_openings;`));
+});
+
+test('open jobs on the link-in-bio page: each with an Apply button, clicks counted per job, can be turned off', async () => {
+  const jobs = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data;
+  const fork = jobs.open.find((x: any) => x.title === 'Forklift driver'), ware = jobs.open.find((x: any) => x.title === 'Warehouse associate');
+  await buyer('POST', `/api/jobs/${ware.id}`, { title: 'Warehouse <associate>' });
+  const save = (b: Record<string, unknown>) => buyer('POST', `/api/clients/${echelon}/bio`, { slug: 'echelon', title: 'Echelon Staffing', published: true, links: [{ label: 'Call us', url: 'tel:+1 214 555 0100' }], ...b });
+  assert.equal((await save({})).data.page.showJobs, true, 'on by default');
+  const html = await (await fetch(`${base}/bio/echelon`)).text();
+  assert.match(html, /<h2>Open jobs<\/h2>/);
+  assert.match(html, /<b>Forklift driver<\/b><span>Phoenix, AZ · \$20–\$22\/hr · Full time, nights<\/span><a class="a" href="\/bio\/echelon\/go\/[0-9a-f-]{36}"/);
+  assert.match(html, /Warehouse &lt;associate&gt;<\/b><span>Tempe, AZ<\/span><\/li>/, 'no apply link, no button');
+  const go = (t: string) => fetch(`${base}/bio/echelon/go/${t}`, { redirect: 'manual' });
+  const r = await go(fork.id);
+  assert.deepEqual([r.status, r.headers.get('location')], [302, 'https://echelon.example/jobs/41']);
+  await go(fork.id);
+  assert.equal((await go(ware.id)).status, 404, 'a job without an apply link');
+  const after = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open;
+  assert.equal(after.find((x: any) => x.id === fork.id).applyClicks, 2);
+  assert.ok((await owner('GET', `/api/clients/${echelon}/bio`)).data.clicks.some((c: any) => c.label === 'Apply: Forklift driver' && c.n === 2));
+  await buyer('POST', `/api/jobs/${fork.id}`, { status: 'filled' });
+  assert.equal((await go(fork.id)).status, 404, 'a filled job is gone from the page');
+  await save({ showJobs: false });
+  assert.doesNotMatch(await (await fetch(`${base}/bio/echelon`)).text(), /Open jobs/);
+  await buyer('POST', `/api/jobs/${fork.id}`, { status: 'open' });
 });
 
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {

@@ -2,7 +2,8 @@
 // Social view lists them; Social edit adds, edits and marks them filled, closed or open again (rows stay). Turning
 // one into a post or an ad happens in the browser through the existing post editor and Meta campaign builder.
 //
-//   GET  /api/clients/:id/jobs                       open jobs first, then the latest 20 done        social: view
+//   GET  /api/clients/:id/jobs                       open jobs first, then the latest 20 done, with Apply clicks
+//                                                    on the link-in-bio page in the last 30 days (110)  social: view
 //   POST /api/clients/:id/jobs {title, location, pay, schedule, apply_url, details}   add (up to 100 open)   social: edit
 //   POST /api/jobs/:id {…same, status}               edit one, or set status open | filled | closed    social: edit
 import { query, asMember, type DbConfig } from './db.ts';
@@ -33,7 +34,8 @@ export function createJobs(o: { db: DbConfig }) {
     if (!as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', :'l'));`, { c: clientId, l: lvl }))
       throw new AuthError(403, lvl === 'view' ? 'Your role doesn’t include social for this client' : 'Your role doesn’t allow this');
   };
-  const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'createdAt', created_at, 'updatedAt', updated_at`;
+  const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'createdAt', created_at, 'updatedAt', updated_at,
+    'applyClicks', (SELECT coalesce(sum(k.n), 0) FROM bio_clicks k WHERE k.client_id = job_openings.client_id AND k.target = job_openings.id::text AND k.day > current_date - 30)`;
 
   function list(m: Member, clientId: string) {
     need(m, clientId, 'view');

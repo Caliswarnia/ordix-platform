@@ -3261,7 +3261,7 @@
       var d = bioData.d, pg = d.page;
       var html = '<div class="card"><div class="card-h"><h3>Link-in-bio page</h3>' + (d.edit && !bioEdit ? '<button class="btn btn-s" id="pbio-edit">' + (pg ? 'Edit page' : 'Set up a page') + '</button>' : '') + '</div><div class="card-b">';
       if (bioEdit) {
-        if (!bioDraft) bioDraft = { slug: pg ? pg.slug : d.suggestedSlug, title: pg ? pg.title : '', intro: pg ? pg.intro : '', posts: !pg || pg.showPosts, pub: !!(pg && pg.published), rows: (pg ? pg.links : []).concat([{ label: '', url: '' }]) };
+        if (!bioDraft) bioDraft = { slug: pg ? pg.slug : d.suggestedSlug, title: pg ? pg.title : '', intro: pg ? pg.intro : '', posts: !pg || pg.showPosts, jobs: !pg || pg.showJobs !== false, pub: !!(pg && pg.published), rows: (pg ? pg.links : []).concat([{ label: '', url: '' }]) };
         var bd = bioDraft, bioRows = bd.rows;
         html += '<form id="pbio-f" novalidate><div class="field"><label for="pbio-slug">Page address</label><div class="row"><span class="small muted">' + esc(d.base) + '</span><input id="pbio-slug" maxlength="60" value="' + esc(bd.slug) + '"></div></div>' +
           '<div class="field"><label for="pbio-title">Title</label><input id="pbio-title" maxlength="100" value="' + esc(bd.title) + '" placeholder="The client’s name is used when empty"></div>' +
@@ -3272,6 +3272,7 @@
               '<button type="button" class="btn btn-s" data-bx="' + i + '" aria-label="Remove button ' + (i + 1) + '">Remove</button></div>'; }).join('') +
           (bioRows.length < 20 ? '<button type="button" class="btn btn-s" id="pbio-add">Add a button</button>' : '') + '</fieldset>' +
           '<label class="row small"><input type="checkbox" id="pbio-posts"' + (bd.posts ? ' checked' : '') + '> Show the latest published image posts (each opens the post’s link)</label>' +
+          '<label class="row small"><input type="checkbox" id="pbio-jobs"' + (bd.jobs ? ' checked' : '') + '> Show open jobs from Job openings, each with an Apply button</label>' +
           '<label class="row small"><input type="checkbox" id="pbio-pub"' + (bd.pub ? ' checked' : '') + '> Published (anyone with the address can see it)</label>' +
           '<p class="err" id="pbio-err"></p><div class="row"><button type="button" class="btn" id="pbio-cancel">Cancel</button><button class="btn btn-p" type="submit">Save page</button></div></form>';
       } else if (!pg) {
@@ -3279,14 +3280,14 @@
       } else {
         html += '<div class="row"><span class="pill ' + (pg.published ? 'ok' : '') + '">' + (pg.published ? 'Published' : 'Not published') + '</span><input id="pbio-url" readonly value="' + esc(d.url) + '" aria-label="Page address">' +
           '<button class="btn btn-s" id="pbio-copy">Copy</button>' + (pg.published ? '<a class="btn btn-s" href="' + esc(d.url) + '" target="_blank" rel="noopener">Open</a>' : '') + '</div>' +
-          '<p class="small muted">' + num(pg.links.length) + ' buttons' + (pg.showPosts ? ', latest image posts' : '') + '. ' + num(d.totalClicks) + ' clicks in the last 30 days.</p>';
+          '<p class="small muted">' + num(pg.links.length) + ' buttons' + (pg.showPosts ? ', latest image posts' : '') + (pg.showJobs ? ', open jobs' : '') + '. ' + num(d.totalClicks) + ' clicks in the last 30 days.</p>';
         if (d.clicks.length) html += '<div class="tw"><table><thead><tr><th>Clicked</th><th>Clicks (30 days)</th></tr></thead><tbody>' + d.clicks.map(function (c) {
           return '<tr><td>' + esc(c.label || 'Link') + (/^l/.test(c.target) ? '' : ' <span class="small muted">(post)</span>') + '</td><td>' + num(c.n) + '</td></tr>'; }).join('') + '</tbody></table></div>';
       }
       box.innerHTML = html + '</div></div>';
       function readDraft() {
         var f0 = $('pbio-f');
-        bioDraft = { slug: $('pbio-slug').value, title: $('pbio-title').value, intro: $('pbio-intro').value, posts: $('pbio-posts').checked, pub: $('pbio-pub').checked,
+        bioDraft = { slug: $('pbio-slug').value, title: $('pbio-title').value, intro: $('pbio-intro').value, posts: $('pbio-posts').checked, jobs: $('pbio-jobs').checked, pub: $('pbio-pub').checked,
           rows: bioDraft.rows.map(function (l, i) { return { label: f0.querySelector('[data-bl="' + i + '"]').value, url: f0.querySelector('[data-bu="' + i + '"]').value }; }) };
       }
       if ($('pbio-edit')) $('pbio-edit').addEventListener('click', function () { bioEdit = true; bioDraft = null; renderBio(clientId); });
@@ -3301,7 +3302,7 @@
       f.addEventListener('submit', function (e) {
         e.preventDefault(); readDraft();
         api('POST', '/api/clients/' + clientId + '/bio', { slug: bioDraft.slug, title: bioDraft.title, intro: bioDraft.intro, links: bioDraft.rows,
-          showPosts: bioDraft.posts, published: bioDraft.pub }).then(function (x) {
+          showPosts: bioDraft.posts, showJobs: bioDraft.jobs, published: bioDraft.pub }).then(function (x) {
           if (x.status !== 200) { $('pbio-err').textContent = x.data.error; return; }
           bioEdit = false; bioDraft = null; bioData = { clientId: clientId, d: x.data }; toast(x.data.page.published ? 'Page saved and published' : 'Page saved; it isn’t published yet'); renderBio(clientId);
         });
@@ -3455,14 +3456,14 @@
       var row = function (j) {
         var meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
         return '<li class="job"><div><b>' + esc(j.title) + '</b>' + (j.status !== 'open' ? ' <span class="pill">' + (j.status === 'filled' ? 'Filled' : 'Closed') + '</span>' : '') +
-          (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a></div>' : '') + '</div><div class="row">' +
+          (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
           (j.status === 'open' ? (J.edit ? '<button class="btn btn-s btn-p" data-jpost="' + j.id + '">Make a post</button>' : '') + (ads ? '<button class="btn btn-s" data-jad="' + j.id + '">Make a job ad</button>' : '') +
             (J.edit ? '<button class="btn btn-s" data-jedit="' + j.id + '">Edit</button><button class="btn btn-s" data-jst="filled" data-id="' + j.id + '">Filled</button><button class="btn btn-s" data-jst="closed" data-id="' + j.id + '">Close</button>' : '')
             : J.edit ? '<button class="btn btn-s" data-jst="open" data-id="' + j.id + '">Open again</button>' : '') + '</div></li>';
       };
       box.innerHTML = '<details id="jo-d" class="card pw-card"' + (jobsOpen || jobEdit ? ' open' : '') + '><summary class="card-h"><h3>Job openings</h3>' +
         (J.open.length ? '<span class="pill">' + J.open.length + ' open</span>' : '<span class="small muted">None open</span>') + '</summary><div class="card-b">' +
-        '<p class="small muted">The client’s open jobs. Make a post turns one into a post draft with the apply link and the Hiring label; Make a job ad fills in a Meta campaign marked as a job ad.</p>' +
+        '<p class="small muted">The client’s open jobs. Make a post turns one into a post draft with the apply link and the Hiring label; Make a job ad fills in a Meta campaign marked as a job ad. Open jobs also show on the client’s link-in-bio page, each with an Apply button.</p>' +
         (jobEdit ? form(jobEdit) : (J.edit ? '<div class="row"><button class="btn btn-s btn-p" id="jo-new">Add a job</button></div>' : '')) +
         (J.open.length ? '<ul class="jobs">' + J.open.map(row).join('') + '</ul>' : '') +
         (J.done.length ? '<details><summary class="small">Filled and closed (' + J.done.length + ')</summary><ul class="jobs">' + J.done.map(row).join('') + '</ul></details>' : '') + '</div></details>';
