@@ -207,3 +207,15 @@ test('the leads section adds applicants by job when job ads brought leads in the
   assert.doesNotMatch(pdf, /Receptionist/, 'no applicants, not listed');
   assert.doesNotMatch(pdf, /Applicant \d/, 'no names');
 });
+
+test('the social section adds job page views, Apply clicks and top sources for the period', async () => {
+  psql(cfg, `INSERT INTO job_page_views (job_id, client_id, day, source, n, applies)
+      SELECT j.id, j.client_id, d::date, s, n, a FROM job_openings j, (VALUES ('2026-12-02', 'facebook', 9, 2), ('2026-12-03', 'google', 4, 1), ('2026-12-03', 'direct', 2, 0),
+        ('2026-12-05', 'linkedin', 1, 0), ('2026-10-01', 'indeed', 50, 9)) v(d, s, n, a) WHERE j.title = 'Forklift driver' AND j.client_id = '${echelon}';`);
+  const r = await owner('POST', `/api/clients/${echelon}/reports`, { sections: ['social'], period: 'last_30', note: '', recipients: ['client@echelon.example'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const pdf = sent.at(-1)!.attachments![0].data.toString('latin1');
+  assert.match(pdf, /Job pages: visits/);
+  assert.match(pdf, /\(Forklift driver, Phoenix, AZ\) Tj[\s\S]*?\(16\) Tj[\s\S]*?\(3\) Tj[\s\S]*?\(Facebook 9, Google 4, Direct 2\) Tj/, 'October (Indeed) is outside the period; top 3 sources');
+  assert.doesNotMatch(pdf, /Indeed/);
+});

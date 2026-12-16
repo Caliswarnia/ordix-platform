@@ -202,6 +202,13 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
     if (has('social')) out.bio = q(`SELECT json_build_object('total', coalesce(sum(n), 0), 'top', (SELECT coalesce(json_agg(x ORDER BY x.n DESC), '[]') FROM (
         SELECT max(k.label) AS label, sum(k.n) AS n FROM bio_clicks k WHERE k.client_id = :'c'::uuid AND k.day BETWEEN :'s'::date AND :'e'::date GROUP BY k.target ORDER BY 2 DESC LIMIT 5) x))
       FROM bio_clicks WHERE client_id = :'c'::uuid AND day BETWEEN :'s'::date AND :'e'::date;`, v);
+    // Job pages (112–114): views and Apply clicks per job in the period, with the top sources. Up to 15 jobs.
+    if (has('social')) out.jobPages = q(`SELECT coalesce(json_agg(x ORDER BY x.n DESC, x.title), '[]') FROM (
+        SELECT j.title, j.location, j.status, sum(v.n) AS n, sum(v.applies) AS applies,
+          (SELECT coalesce(json_agg(json_build_object('source', s.source, 'n', s.n, 'applies', s.applies) ORDER BY s.n DESC, s.source), '[]') FROM (SELECT w.source, sum(w.n) n, sum(w.applies) applies
+            FROM job_page_views w WHERE w.job_id = j.id AND w.day BETWEEN :'s'::date AND :'e'::date GROUP BY w.source ORDER BY 2 DESC, 1 LIMIT 3) s) AS sources
+        FROM job_openings j JOIN job_page_views v ON v.job_id = j.id AND v.day BETWEEN :'s'::date AND :'e'::date
+        WHERE j.client_id = :'c'::uuid GROUP BY j.id, j.title, j.location, j.status HAVING sum(v.n) + sum(v.applies) > 0 ORDER BY 4 DESC LIMIT 15) x;`, v);
     if (has('alerts')) out.alerts = q(`SELECT coalesce(json_agg(json_build_object('kind', kind, 'title', title, 'good', good, 'at', created_at) ORDER BY created_at DESC), '[]')
       FROM (SELECT * FROM alerts WHERE client_id = :'c'::uuid AND created_at::date BETWEEN :'s'::date AND :'e'::date ORDER BY created_at DESC LIMIT 15) a;`, v);
     return out;
@@ -325,6 +332,14 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         const bio = d.bio;
         if (bio?.total > 0) {
           doc.para(`Link-in-bio page: ${fmt(bio.total)} click${Number(bio.total) === 1 ? '' : 's'} in this period${bio.top?.length ? `, most on ${bio.top.slice(0, 3).map((t: any) => `“${t.label || 'a link'}” (${fmt(t.n)})`).join(', ')}` : ''}.`, { size: 10 });
+        }
+        const jp = d.jobPages;
+        if (jp?.length) {
+          const SRC: Record<string, string> = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', google: 'Google', x: 'X', tiktok: 'TikTok', threads: 'Threads', bluesky: 'Bluesky',
+            pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'Other search', bio: 'Link-in-bio page', other: 'Other sites', direct: 'Direct' };
+          doc.para('Job pages: visits to each job’s page and clicks on its Apply button in this period, with where visitors came from.', { size: 10 });
+          doc.table(['Job', 'Views', 'Apply clicks', 'Top sources'], jp.map((j: any) => [j.title + (j.location ? `, ${j.location}` : '') + (j.status === 'open' ? '' : j.status === 'filled' ? ' (filled)' : ' (closed)'),
+            fmt(j.n), fmt(j.applies), (j.sources ?? []).map((s: any) => `${SRC[s.source] ?? s.source} ${fmt(s.n)}`).join(', ') || '—']), [CW * 0.4, CW * 0.12, CW * 0.14, CW * 0.34]);
         }
         const rp = d.replies;
         if (rp?.total > 0) {
