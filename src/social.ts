@@ -1419,7 +1419,7 @@ export function createSocial(o: { db: DbConfig; connections: Connections; meta: 
         'comments', CASE WHEN s.ok THEN (SELECT count(*) FROM social_comments k WHERE k.client_id = c.id AND k.done_at IS NULL AND coalesce(k.commented_at, k.seen_at) > now() - interval '14 days'
           AND NOT EXISTS (SELECT 1 FROM social_replies r WHERE r.comment_id = k.id)) ELSE 0 END,
         'jobsToPost', CASE WHEN s.ok THEN (SELECT count(*) FROM job_openings j WHERE j.client_id = c.id AND j.status = 'open' AND j.apply_url <> ''
-          AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.client_id = c.id AND (p.link_url = j.apply_url OR strpos(p.message, j.apply_url) > 0)
+          AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.client_id = c.id AND (p.link_url = j.apply_url OR strpos(p.message, j.apply_url) > 0 OR strpos(p.link_url || ' ' || p.message, '/jobs/' || j.id::text) > 0)
             AND ((p.status IN ('published', 'partly_published') AND p.published_at > now() - interval '14 days') OR (p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now())))) ELSE 0 END,
         'jobAdsDone', CASE WHEN a.ok THEN (SELECT count(*) FROM paid_campaigns pc WHERE pc.client_id = c.id AND pc.status = 'active'
           AND EXISTS (SELECT 1 FROM job_openings j WHERE j.client_id = c.id AND j.status <> 'open' AND starts_with(lower(pc.name), lower('job: ' || j.title)))

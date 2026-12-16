@@ -216,6 +216,14 @@ ${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a clas
     return url;
   }
 
-  return { get, save, page, go, jobPage };
+  /** sitemap.xml for a published page: the page and each open job's page (when jobs are shown). */
+  function sitemap(slug: string): string | null {
+    const p = live(slug);
+    if (!p) return null;
+    const rows = p.showJobs ? q<{ id: string; at: string }[]>(`SELECT coalesce(json_agg(json_build_object('id', id, 'at', updated_at) ORDER BY created_at DESC), '[]') FROM job_openings WHERE client_id = :'c'::uuid AND status = 'open';`, { c: p.clientId }) : [];
+    const u = (loc: string, at?: string) => `<url><loc>${esc(loc)}</loc>${at ? `<lastmod>${esc(at.slice(0, 10))}</lastmod>` : ''}</url>`;
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${u(`${base()}/bio/${p.slug}`)}${rows.map(r => u(`${base()}/bio/${p.slug}/jobs/${r.id}`, r.at)).join('')}</urlset>\n`;
+  }
+  return { get, save, page, go, jobPage, sitemap, base: o.publicUrl };
 }
 export type Bio = ReturnType<typeof createBio>;

@@ -298,7 +298,7 @@ export function dbMessage(e: unknown, fallback: string): string {
 
 export function createApi(o: { db: DbConfig; connections: Connections; ai: AiSearch; competitors: Competitors; backlinks: Backlinks; ops: Ops; paid: PaidMedia; media: MediaBuying; rules: MediaRules; social: Social; site: SiteHealth; assistant: Assistant; sitePrs: SitePrs; siteCms: SiteCms; market: MarketData; studio: Studio; video: Video; infra: Infra; billing: Billing; keywords: Keywords; traffic: Traffic; linkProfile: LinkProfiles; writing: Writing; local: Local; alerts: Alerts; reports: Reports; mentions: Mentions; batch: Batch; adResearch: AdResearch; volatility: Volatility; logs: Logs; clusters: Clusters; inventory: Inventory; web: WebStats; indexNow: IndexNow; gbp: Gbp; fixAi: FixAi; publicApi: PublicApi; portfolios: Portfolios; feeds: Feeds; review: Review; bio: Bio; leads: Leads; postNotes: PostNotes }) {
   const budgets = createBudgets({ db: o.db });
-  const jobs = createJobs({ db: o.db });
+  const jobs = createJobs({ db: o.db, bioBase: o.bio.base });
   const savedReplies = createSavedReplies({ db: o.db }), leadTemplates = createSavedReplies({ db: o.db, kind: 'leads' });
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const access = (m: Member) => as<Record<Module, Level>>(m, `SELECT json_object_agg(module, level) FROM v_my_access;`);

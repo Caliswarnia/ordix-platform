@@ -32,7 +32,10 @@ export function cleanJob(b: Record<string, unknown>) {
   return j;
 }
 
-export function createJobs(o: { db: DbConfig }) {
+/** A post is about a job when it links or mentions its apply link or its job page (…/jobs/<id>). Uses aliases p and job_openings. */
+export const MENTIONS = `(p.link_url = job_openings.apply_url OR strpos(p.message, job_openings.apply_url) > 0 OR strpos(p.link_url || ' ' || p.message, '/jobs/' || job_openings.id::text) > 0)`;
+
+export function createJobs(o: { db: DbConfig; bioBase?: string }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
   const need = (m: Member, clientId: string, lvl: 'view' | 'edit') => {
@@ -43,9 +46,9 @@ export function createJobs(o: { db: DbConfig }) {
   const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'closesOn', closes_on, 'createdAt', created_at, 'updatedAt', updated_at,
     'applyClicks', (SELECT coalesce(sum(k.n), 0) FROM bio_clicks k WHERE k.client_id = job_openings.client_id AND k.target = job_openings.id::text AND k.day > current_date - 30),
     'lastPosted', (SELECT max(p.published_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
-      AND p.status IN ('published', 'partly_published') AND (p.link_url = job_openings.apply_url OR strpos(p.message, job_openings.apply_url) > 0)),
+      AND p.status IN ('published', 'partly_published') AND ${MENTIONS}),
     'nextPost', (SELECT min(p.scheduled_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
-      AND p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now() AND (p.link_url = job_openings.apply_url OR strpos(p.message, job_openings.apply_url) > 0)),
+      AND p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now() AND ${MENTIONS}),
     'applicants', (SELECT json_build_object('n', count(*), 'qualified', count(*) FILTER (WHERE l.status IN ('qualified', 'won')), 'won', count(*) FILTER (WHERE l.status = 'won'))
       FROM ad_leads l WHERE l.client_id = job_openings.client_id AND l.erased_at IS NULL AND starts_with(lower(l.campaign), lower('job: ' || job_openings.title))),
     'runningAds', (SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name, 'channel', c.channel, 'dailyBudget', c.daily_budget) ORDER BY c.name), '[]')
@@ -53,9 +56,11 @@ export function createJobs(o: { db: DbConfig }) {
 
   function list(m: Member, clientId: string) {
     need(m, clientId, 'view');
+    // The job pages' address, when the client's link-in-bio page is published with jobs shown.
+    const slug = as<string | null>(m, `SELECT to_json(slug) FROM bio_pages WHERE client_id = :'c'::uuid AND published AND show_jobs;`, { c: clientId });
     const open = as<unknown[]>(m, `SELECT coalesce(json_agg(json_build_object(${cols}) ORDER BY created_at DESC), '[]') FROM job_openings WHERE client_id = :'c'::uuid AND status = 'open';`, { c: clientId });
     const done = as<unknown[]>(m, `SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object(${cols}) x FROM job_openings WHERE client_id = :'c'::uuid AND status <> 'open' ORDER BY updated_at DESC LIMIT 20) t;`, { c: clientId });
-    return { open, done, edit: as<boolean>(m, `SELECT to_json(current_can('social', 'edit'));`), ads: as<boolean>(m, `SELECT to_json(current_can('ads', 'view'));`) };
+    return { open, done, pageBase: slug && o.bioBase ? `${o.bioBase.replace(/\/$/, '')}/bio/${slug}/jobs/` : null, edit: as<boolean>(m, `SELECT to_json(current_can('social', 'edit'));`), ads: as<boolean>(m, `SELECT to_json(current_can('ads', 'view'));`) };
   }
 
   function add(m: Member, clientId: string, b: Record<string, unknown>) {

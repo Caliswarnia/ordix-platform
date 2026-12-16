@@ -3273,7 +3273,7 @@
               '<button type="button" class="btn btn-s" data-bx="' + i + '" aria-label="Remove button ' + (i + 1) + '">Remove</button></div>'; }).join('') +
           (bioRows.length < 20 ? '<button type="button" class="btn btn-s" id="pbio-add">Add a button</button>' : '') + '</fieldset>' +
           '<label class="row small"><input type="checkbox" id="pbio-posts"' + (bd.posts ? ' checked' : '') + '> Show the latest published image posts (each opens the post’s link)</label>' +
-          '<label class="row small"><input type="checkbox" id="pbio-jobs"' + (bd.jobs ? ' checked' : '') + '> Show open jobs from Job openings, each with an Apply button</label>' +
+          '<label class="row small"><input type="checkbox" id="pbio-jobs"' + (bd.jobs ? ' checked' : '') + '> Show open jobs from Job openings, each with an Apply button and its own page</label>' +
           '<label class="row small"><input type="checkbox" id="pbio-pub"' + (bd.pub ? ' checked' : '') + '> Published (anyone with the address can see it)</label>' +
           '<p class="err" id="pbio-err"></p><div class="row"><button type="button" class="btn" id="pbio-cancel">Cancel</button><button class="btn btn-p" type="submit">Save page</button></div></form>';
       } else if (!pg) {
@@ -3282,6 +3282,7 @@
         html += '<div class="row"><span class="pill ' + (pg.published ? 'ok' : '') + '">' + (pg.published ? 'Published' : 'Not published') + '</span><input id="pbio-url" readonly value="' + esc(d.url) + '" aria-label="Page address">' +
           '<button class="btn btn-s" id="pbio-copy">Copy</button>' + (pg.published ? '<a class="btn btn-s" href="' + esc(d.url) + '" target="_blank" rel="noopener">Open</a>' : '') + '</div>' +
           '<p class="small muted">' + num(pg.links.length) + ' buttons' + (pg.showPosts ? ', latest image posts' : '') + (pg.showJobs ? ', open jobs' : '') + '. ' + num(d.totalClicks) + ' clicks in the last 30 days.</p>';
+        if (pg.published && pg.showJobs) html += '<p class="small muted">Each open job has its own page that Google’s job search can list. To have Google find them sooner, add this sitemap in the client’s Google Search Console: <code>' + esc(d.url) + '/sitemap.xml</code></p>';
         if (d.clicks.length) html += '<div class="tw"><table><thead><tr><th>Clicked</th><th>Clicks (30 days)</th></tr></thead><tbody>' + d.clicks.map(function (c) {
           return '<tr><td>' + esc(c.label || 'Link') + (/^l/.test(c.target) ? '' : ' <span class="small muted">(post)</span>') + '</td><td>' + num(c.n) + '</td></tr>'; }).join('') + '</tbody></table></div>';
       }
@@ -3425,11 +3426,11 @@
   var jobsOpen = false, jobEdit = null;
   function jobText(j) {
     return ['Now hiring: ' + j.title + (j.location ? ' in ' + j.location : ''), j.pay ? 'Pay: ' + j.pay : '', j.schedule ? 'Schedule: ' + j.schedule : '']
-      .filter(Boolean).join('\n') + (j.details ? '\n\n' + j.details : '') + (j.applyUrl ? '\n\nApply: ' + j.applyUrl : '');
+      .filter(Boolean).join('\n') + (j.details ? '\n\n' + j.details : '') + (j.pageUrl && j.applyUrl ? '\n\nDetails and apply: ' + j.pageUrl : j.applyUrl ? '\n\nApply: ' + j.applyUrl : '');
   }
   function jobPost(j, clientId, d) {
     composer = { clientId: clientId, p: { page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length ? ['facebook'] : d.linkedInPage ? ['linkedin'] : d.xAccount ? ['x'] : ['facebook'],
-      message: jobText(j), link_url: j.applyUrl || '', image_url: '', scheduled_at: '', labels: ['Hiring'] } };
+      message: jobText(j), link_url: (j.applyUrl && j.pageUrl) || j.applyUrl || '', image_url: '', scheduled_at: '', labels: ['Hiring'] } };
     renderComposer(d); window.scrollTo(0, 0);
     toast('A post draft is filled in from the job; add an image and choose where it goes');
   }
@@ -3456,7 +3457,7 @@
     var cl = clients.find(function (x) { return x.id === clientId; }) || {}, head = 'Now hiring: ' + j.title;
     wiz = { clientId: clientId, step: 0, c: { name: 'Job: ' + j.title + (j.location ? ', ' + j.location : ''), objective: 'traffic', special_category: 'employment', countries: 'US', cities: '', age_min: 18, age_max: 65, daily_budget: 10,
       start_date: '', end_date: '', page_id: d.pages.length === 1 ? d.pages[0].id : '', headline: head.length > 40 ? head.slice(0, 39).replace(/\s+\S*$/, '') + '…' : head,
-      primary_text: jobText(j).slice(0, 2000), link_url: j.applyUrl || 'https://' + (cl.domain || ''), image_url: '', call_to_action: 'APPLY_NOW' } };
+      primary_text: jobText(Object.assign({}, j, { pageUrl: '' })).slice(0, 2000), link_url: j.applyUrl || 'https://' + (cl.domain || ''), image_url: '', call_to_action: 'APPLY_NOW' } };
     route.sub = 'paid'; render(); window.scrollTo(0, 0);
     toast('The Meta campaign builder is filled in from the job, marked as a job ad (Meta requires it). Add an image, check the budget, then save or launch.');
   }
@@ -3465,6 +3466,8 @@
       var box = $('pjobs'); if (!box || route.client !== clientId) return;
       if (r.status !== 200) { box.innerHTML = ''; return; }
       var J = r.data, ads = can('ads', 'edit');
+      // Posts link each job's own page when the link-in-bio page shows jobs (it has the Apply button, counts clicks and is listed by Google).
+      J.open.forEach(function (j) { j.pageUrl = J.pageBase ? J.pageBase + j.id : ''; });
       if (!J.open.length && !J.done.length && !J.edit) { box.innerHTML = ''; return; }
       var form = function (j) {
         var f = function (k, lbl, v, ph, max) { return '<div class="field"><label class="small" for="jo-' + k + '">' + lbl + '</label><input id="jo-' + k + '" maxlength="' + max + '" placeholder="' + ph + '" value="' + esc(v || '') + '"></div>'; };

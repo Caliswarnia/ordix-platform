@@ -1268,6 +1268,13 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   const wj = await (await fetch(`${base}/bio/echelon/jobs/${ware.id}`)).text();
   assert.doesNotMatch(wj, /Warehouse <associate>/, 'escaped'); assert.doesNotMatch(wj, /<script type="application\/ld\+json">[^<]*<associate/);
   assert.equal((await fetch(`${base}/bio/echelon/jobs/00000000-0000-0000-0000-000000000000`)).status, 404);
+  assert.equal((await buyer('GET', `/api/clients/${echelon}/jobs`)).data.pageBase, 'https://app.ordixit.com/bio/echelon/jobs/', 'posts can link the job pages');
+  const sm = await fetch(`${base}/bio/echelon/sitemap.xml`);
+  assert.match(sm.headers.get('content-type')!, /application\/xml/);
+  const smx = await sm.text();
+  assert.match(smx, /<loc>https:\/\/app\.ordixit\.com\/bio\/echelon<\/loc>/);
+  assert.match(smx, new RegExp(`<loc>https://app\\.ordixit\\.com/bio/echelon/jobs/${fork.id}</loc><lastmod>\\d{4}-\\d{2}-\\d{2}</lastmod>`));
+  assert.equal((await fetch(`${base}/bio/nobody-here/sitemap.xml`)).status, 404);
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'filled' });
   assert.equal((await go(fork.id)).status, 404, 'a filled job is gone from the page');
   const gone = await fetch(`${base}/bio/echelon/jobs/${fork.id}`);
@@ -1298,6 +1305,11 @@ test('job openings know when a post with their apply link last went out and is n
   assert.equal((await row()).jobsToPost, open.length - 1, 'on the Dashboard: open jobs with an apply link, nothing coming and not posted in 14 days');
   query(cfg, `ALTER TABLE social_posts DISABLE TRIGGER USER; UPDATE social_posts SET status = 'draft', scheduled_at = NULL WHERE id = '${b.id}'; ALTER TABLE social_posts ENABLE TRIGGER USER; SELECT 'null'::json;`);
   assert.equal((await row()).jobsToPost, open.length, 'the last post was 2026-11-20 and nothing is scheduled now');
+  assert.equal((await buyer('GET', `/api/clients/${echelon}/jobs`)).data.pageBase, null, 'the page doesn’t show jobs now');
+  const d = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Drivers wanted', link_url: `https://app.ordixit.com/bio/echelon/jobs/${job.id}` })).data;
+  query(cfg, `ALTER TABLE social_posts DISABLE TRIGGER USER; UPDATE social_posts SET status = 'published', published_at = now() - interval '1 hour' WHERE id = '${d.id}'; ALTER TABLE social_posts ENABLE TRIGGER USER; SELECT 'null'::json;`);
+  assert.ok(Date.now() - Date.parse((await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === job.id).lastPosted) < 2 * 3600_000, 'a post linking the job page counts');
+  assert.equal((await row()).jobsToPost, open.length - 1);
   assert.equal((await other('GET', '/api/week')).data.some((x: any) => x.id === echelon), false);
 });
 

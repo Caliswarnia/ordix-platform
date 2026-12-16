@@ -341,6 +341,12 @@ export function createAppServer(o: AppOptions): Server {
       }
       // Link-in-bio pages (public): the page, a page per open job (with Google job data), and the click counter that
       // redirects to a saved address.
+      const sm = path.match(/^\/bio\/([a-z0-9-]{3,60})\/sitemap\.xml$/);
+      if (sm && req.method === 'GET') {
+        const xml = bio.sitemap(sm[1]);
+        if (xml === null) return send(404, { error: 'Not found' });
+        res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' }); res.end(xml); return;
+      }
       const bj = path.match(/^\/bio\/([a-z0-9-]{3,60})\/jobs\/([0-9a-f-]{36})$/);
       if (bj && req.method === 'GET') {
         const r = bio.jobPage(bj[1], bj[2]);
