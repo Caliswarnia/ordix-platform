@@ -1245,8 +1245,8 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   assert.equal((await save({})).data.page.showJobs, true, 'on by default');
   const html = await (await fetch(`${base}/bio/echelon`)).text();
   assert.match(html, /<h2>Open jobs<\/h2>/);
-  assert.match(html, /<b>Forklift driver<\/b><span>Phoenix, AZ · \$20–\$22\/hr · Full time, nights<\/span><a class="a" href="\/bio\/echelon\/go\/[0-9a-f-]{36}"/);
-  assert.match(html, /Warehouse &lt;associate&gt;<\/b><span>Tempe, AZ<\/span><\/li>/, 'no apply link, no button');
+  assert.match(html, /<b>Forklift driver<\/b><\/a><span>Phoenix, AZ · \$20–\$22\/hr · Full time, nights<\/span><a class="a" href="\/bio\/echelon\/go\/[0-9a-f-]{36}"/);
+  assert.match(html, /Warehouse &lt;associate&gt;<\/b><\/a><span>Tempe, AZ<\/span><\/li>/, 'no apply link, no button');
   const go = (t: string) => fetch(`${base}/bio/echelon/go/${t}`, { redirect: 'manual' });
   const r = await go(fork.id);
   assert.deepEqual([r.status, r.headers.get('location')], [302, 'https://echelon.example/jobs/41']);
@@ -1255,10 +1255,27 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   const after = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open;
   assert.equal(after.find((x: any) => x.id === fork.id).applyClicks, 2);
   assert.ok((await owner('GET', `/api/clients/${echelon}/bio`)).data.clicks.some((c: any) => c.label === 'Apply: Forklift driver' && c.n === 2));
+  const jp = await fetch(`${base}/bio/echelon/jobs/${fork.id}`);
+  assert.equal(jp.status, 200);
+  assert.match(jp.headers.get('content-security-policy')!, /default-src 'none'/);
+  const jh = await jp.text();
+  assert.match(html, new RegExp(`href="/bio/echelon/jobs/${fork.id}"`), 'the list links to the job page');
+  assert.match(jh, /<h1>Forklift driver<\/h1>/); assert.match(jh, new RegExp(`href="/bio/echelon/go/${fork.id}"[^>]*>Apply`));
+  const ld = JSON.parse(jh.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]);
+  assert.deepEqual([ld['@type'], ld.title, ld.hiringOrganization.name, ld.jobLocation.address.addressLocality, ld.jobLocation.address.addressRegion, ld.employmentType, ld.baseSalary.value.minValue, ld.baseSalary.value.maxValue, ld.baseSalary.value.unitText],
+    ['JobPosting', 'Forklift driver', 'Echelon Staffing Solutions', 'Phoenix', 'AZ', 'FULL_TIME', 20, 22, 'HOUR']);
+  assert.equal(ld.url, `https://app.ordixit.com/bio/echelon/jobs/${fork.id}`);
+  const wj = await (await fetch(`${base}/bio/echelon/jobs/${ware.id}`)).text();
+  assert.doesNotMatch(wj, /Warehouse <associate>/, 'escaped'); assert.doesNotMatch(wj, /<script type="application\/ld\+json">[^<]*<associate/);
+  assert.equal((await fetch(`${base}/bio/echelon/jobs/00000000-0000-0000-0000-000000000000`)).status, 404);
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'filled' });
   assert.equal((await go(fork.id)).status, 404, 'a filled job is gone from the page');
+  const gone = await fetch(`${base}/bio/echelon/jobs/${fork.id}`);
+  assert.equal(gone.status, 410, 'filled: gone, so Google drops it');
+  assert.match(await gone.text(), /no longer open[\s\S]*noindex|noindex[\s\S]*no longer open/);
   await save({ showJobs: false });
   assert.doesNotMatch(await (await fetch(`${base}/bio/echelon`)).text(), /Open jobs/);
+  assert.equal((await fetch(`${base}/bio/echelon/jobs/${ware.id}`)).status, 404, 'no job pages when the page doesn’t show jobs');
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'open' });
 });
 

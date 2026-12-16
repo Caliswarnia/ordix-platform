@@ -25,6 +25,34 @@ export const BIO_HEADERS = {
 interface Link { label: string; url: string }
 interface Live { id: string; clientId: string; slug: string; title: string; intro: string; links: Link[]; showPosts: boolean; showJobs: boolean; client: string; agency: string }
 
+/** Pay text like "$19–$21/hr", "$45,000 a year" or "18 per hour" as schema.org MonetaryAmount, or null. */
+export function payAmount(pay: string): Record<string, unknown> | null {
+  const m = pay.replace(/,/g, '').match(/\$?\s*(\d+(?:\.\d+)?)\s*(?:k\b)?\s*(?:(?:-|–|—|to)\s*\$?\s*(\d+(?:\.\d+)?)\s*(?:k\b)?)?\s*(?:\/|per|an?|each)?\s*(hr|hour|hourly|yr|year|annually|annual|wk|week|weekly|mo|month|monthly|day|daily)\b/i);
+  if (!m) return null;
+  const k = /\d\s*k\b/i.test(pay) ? 1000 : 1, lo = Number(m[1]) * k, hi = m[2] ? Number(m[2]) * k : null;
+  const u = m[3].toLowerCase(), unit = /^(hr|hour)/.test(u) ? 'HOUR' : /^(yr|year|annual)/.test(u) ? 'YEAR' : /^(wk|week)/.test(u) ? 'WEEK' : /^(mo|month)/.test(u) ? 'MONTH' : 'DAY';
+  if (!(lo > 0) || (hi !== null && !(hi >= lo))) return null;
+  return { '@type': 'MonetaryAmount', currency: 'USD', value: { '@type': 'QuantitativeValue', ...(hi !== null ? { minValue: lo, maxValue: hi } : { value: lo }), unitText: unit } };
+}
+/** Schedule text as schema.org employmentType values (FULL_TIME, PART_TIME, TEMPORARY, CONTRACTOR, PER_DIEM, INTERN). */
+export function employmentTypes(schedule: string): string[] {
+  const t = schedule.toLowerCase(), out: string[] = [];
+  if (/full[\s-]?time/.test(t)) out.push('FULL_TIME');
+  if (/part[\s-]?time/.test(t)) out.push('PART_TIME');
+  if (/\btemp(orary)?\b|seasonal|temp[\s-]to[\s-]hire/.test(t)) out.push('TEMPORARY');
+  if (/contract/.test(t)) out.push('CONTRACTOR');
+  if (/per[\s-]?diem/.test(t)) out.push('PER_DIEM');
+  if (/intern/.test(t)) out.push('INTERN');
+  return out;
+}
+/** "Phoenix, AZ" (or "Phoenix, Arizona 85001") as a schema.org PostalAddress in the US; a single word is the city. */
+export function placeAddress(location: string): Record<string, string> | null {
+  const parts = location.split(',').map(x => x.trim()).filter(Boolean);
+  if (!parts.length || /remote/i.test(location)) return null;
+  const region = (parts[1] ?? '').replace(/\s*\d{5}(-\d{4})?$/, '').trim(), zip = (parts[1] ?? '').match(/\d{5}(-\d{4})?$/)?.[0];
+  return { '@type': 'PostalAddress', addressLocality: parts[0], ...(region ? { addressRegion: region } : {}), ...(zip ? { postalCode: zip } : {}), addressCountry: 'US' };
+}
+
 export function createBio(o: { db: DbConfig; publicUrl: string }) {
   const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
   const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
@@ -109,7 +137,7 @@ export function createBio(o: { db: DbConfig; publicUrl: string }) {
     const buttons = p.links.map((l, i) => `<a class="b" href="${esc(go('l' + i))}" rel="nofollow">${esc(l.label)}</a>`).join('');
     const openJobs = jobs(p).map(j => {
       const meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
-      return `<li><b>${esc(j.title)}</b>${meta ? `<span>${meta}</span>` : ''}${j.apply ? `<a class="a" href="${esc(go(j.id))}" rel="nofollow">Apply</a>` : ''}</li>`;
+      return `<li><a class="jt" href="/bio/${esc(p.slug)}/jobs/${esc(j.id)}"><b>${esc(j.title)}</b></a>${meta ? `<span>${meta}</span>` : ''}${j.apply ? `<a class="a" href="${esc(go(j.id))}" rel="nofollow">Apply</a>` : ''}</li>`;
     }).join('');
     const tiles = posts(p).map(x => {
       const img = `<img src="${esc(x.image)}" alt="${esc(x.alt || x.message)}" loading="lazy">`;
@@ -126,10 +154,48 @@ a.b:hover,a.b:focus-visible{background:#3a3a36}a.b:focus-visible,a.t:focus-visib
 .g{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:22px}.t{display:block;aspect-ratio:1;overflow:hidden;border-radius:6px;background:#ddd}
 .t img{width:100%;height:100%;object-fit:cover;display:block}
 h2{font-size:17px;margin:26px 0 10px}ul.j{list-style:none;margin:0;padding:0;text-align:left}ul.j li{background:#fff;border-radius:12px;padding:13px 14px;margin:0 0 10px;display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center}
-ul.j span{grid-column:1;font-size:14px;color:#4a4a46}a.a{grid-column:2;grid-row:1/span 2;padding:9px 14px;border-radius:10px;background:#2f6f5e;color:#fff;text-decoration:none;font-weight:600}
+a.jt{color:inherit;text-decoration:none}a.jt:hover b,a.jt:focus-visible b{text-decoration:underline}ul.j span{grid-column:1;font-size:14px;color:#4a4a46}a.a{grid-column:2;grid-row:1/span 2;padding:9px 14px;border-radius:10px;background:#2f6f5e;color:#fff;text-decoration:none;font-weight:600}
 a.a:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px}footer{margin-top:28px;font-size:12px;color:#77776f}
 </style></head><body><main><h1>${esc(title)}</h1>${p.intro ? `<p class="i">${esc(p.intro)}</p>` : ''}${buttons}
 ${openJobs ? `<h2>Open jobs</h2><ul class="j">${openJobs}</ul>` : ''}${tiles ? `<div class="g">${tiles}</div>` : ''}<footer>Page by ${esc(p.agency)}</footer></main></body></html>`;
+  }
+
+  /** One job's public page with schema.org JobPosting data (for Google's job search). 410 once the job is filled or
+   *  closed, null when the page or job doesn't exist or the page doesn't show jobs. */
+  function jobPage(slug: string, id: string): { status: 200 | 410; html: string } | null {
+    const p = live(slug);
+    if (!p || !p.showJobs || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
+    const j = q<{ id: string; title: string; location: string; pay: string; schedule: string; apply: string; details: string; status: string; posted: string; closesOn: string | null } | null>(`
+      SELECT json_build_object('id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'apply', apply_url, 'details', details, 'status', status,
+        'posted', created_at, 'closesOn', closes_on) FROM job_openings WHERE id = :'i'::uuid AND client_id = :'c'::uuid;`, { i: id, c: p.clientId });
+    if (!j) return null;
+    const back = `<a class="m" href="/bio/${esc(p.slug)}">See all jobs at ${esc(p.title || p.client)}</a>`;
+    const head = (title: string, extra = '') => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>${extra}<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f4f4f2;color:#1d1d1b}
+main{max-width:560px;margin:0 auto;padding:40px 18px 24px}h1{font-size:24px;margin:0 0 6px}p.s{margin:0 0 4px;color:#4a4a46}
+.d{background:#fff;border-radius:12px;padding:16px;margin:18px 0;white-space:pre-line;line-height:1.5}
+a.b{display:block;text-align:center;margin:18px 0 12px;padding:15px 16px;border-radius:12px;background:#2f6f5e;color:#fff;text-decoration:none;font-weight:600}
+a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px}a.m{color:#2f6f5e}footer{margin-top:28px;font-size:12px;color:#77776f;text-align:center}
+</style></head><body><main>`;
+    const foot = `<footer>Page by ${esc(p.agency)}</footer></main></body></html>`;
+    if (j.status !== 'open') return { status: 410, html: `${head('This job is no longer open', '<meta name="robots" content="noindex">')}<h1>This job is no longer open</h1><p class="s">${esc(j.title)} has been filled or closed.</p><p>${back}</p>${foot}` };
+    const where = j.location || '', company = p.client;
+    const description = j.details || `${j.title}${where ? ` in ${where}` : ''}${j.pay ? `. Pay: ${j.pay}` : ''}${j.schedule ? `. Schedule: ${j.schedule}` : ''}.`;
+    const addr = placeAddress(where), pay = payAmount(j.pay), types = employmentTypes(j.schedule);
+    const data: Record<string, unknown> = { '@context': 'https://schema.org/', '@type': 'JobPosting', title: j.title,
+      description: esc(description).replace(/\n/g, '<br>'), datePosted: j.posted.slice(0, 10),
+      hiringOrganization: { '@type': 'Organization', name: company },
+      ...(j.closesOn ? { validThrough: `${j.closesOn}T23:59:59-10:00` } : {}),
+      ...(types.length ? { employmentType: types.length === 1 ? types[0] : types } : {}),
+      ...(addr ? { jobLocation: { '@type': 'Place', address: addr } } : /remote/i.test(where) ? { jobLocationType: 'TELECOMMUTE', applicantLocationRequirements: { '@type': 'Country', name: 'USA' } } : {}),
+      ...(pay ? { baseSalary: pay } : {}), directApply: false,
+      url: `${base()}/bio/${p.slug}/jobs/${j.id}` };
+    const ld = JSON.stringify(data).replace(/</g, '\\u003c');
+    const meta = [where, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
+    return { status: 200, html: `${head(`${j.title}${where ? ` – ${where}` : ''} | ${company}`, `<meta name="description" content="${esc(description.slice(0, 160))}"><link rel="canonical" href="${esc(data.url as string)}"><script type="application/ld+json">${ld}</script>`)}
+<p class="s">${esc(company)} is hiring</p><h1>${esc(j.title)}</h1>${meta ? `<p class="s">${meta}</p>` : ''}${j.closesOn ? `<p class="s">Open until ${esc(new Date(j.closesOn + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))}</p>` : ''}
+${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a class="b" href="/bio/${esc(p.slug)}/go/${esc(j.id)}" rel="nofollow">Apply</a>` : ''}<p>${back}</p>${foot}` };
   }
 
   /** Counts a click and gives the address to send the visitor to, or null. */
@@ -150,6 +216,6 @@ ${openJobs ? `<h2>Open jobs</h2><ul class="j">${openJobs}</ul>` : ''}${tiles ? `
     return url;
   }
 
-  return { get, save, page, go };
+  return { get, save, page, go, jobPage };
 }
 export type Bio = ReturnType<typeof createBio>;
