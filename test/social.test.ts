@@ -1283,6 +1283,16 @@ test('job openings know when a post with their apply link last went out and is n
   assert.equal((await other('GET', '/api/week')).data.some((x: any) => x.id === echelon), false);
 });
 
+test('applicants per job: lead form leads from campaigns named after the job, with qualified and hired', async () => {
+  const job = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.title === 'Forklift driver');
+  psql(cfg, `INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, campaign, name, status, submitted_at)
+    SELECT agency_id, id, 'job-' || g, 'Apply', (ARRAY['Job: Forklift driver, Phoenix, AZ', 'JOB: forklift driver', 'Job: Forklift driver', 'Job: Warehouse associate', 'Hiring: forklift'])[g],
+      'Applicant ' || g, (ARRAY['new', 'qualified', 'won', 'qualified', 'won'])[g], now() FROM clients, generate_series(1, 5) g WHERE id = '${echelon}';`);
+  const r = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data;
+  assert.equal(r.ads, true);
+  assert.deepEqual(r.open.find((x: any) => x.id === job.id).applicants, { n: 3, qualified: 2, won: 1 }, 'any case; other jobs and other campaigns not counted');
+});
+
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {
   const mail: Mail[] = [];
   const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
