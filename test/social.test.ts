@@ -1261,7 +1261,7 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   assert.match(jp.headers.get('content-security-policy')!, /default-src 'none'/);
   const jh = await jp.text();
   assert.match(html, new RegExp(`href="/bio/echelon/jobs/${fork.id}"`), 'the list links to the job page');
-  assert.match(jh, /<h1>Forklift driver<\/h1>/); assert.match(jh, new RegExp(`href="/bio/echelon/go/${fork.id}"[^>]*>Apply`));
+  assert.match(jh, /<h1>Forklift driver<\/h1>/); assert.match(jh, new RegExp(`href="/bio/echelon/go/${fork.id}\\?s=direct"[^>]*>Apply`));
   const ld = JSON.parse(jh.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]);
   assert.deepEqual([ld['@type'], ld.title, ld.hiringOrganization.name, ld.jobLocation.address.addressLocality, ld.jobLocation.address.addressRegion, ld.employmentType, ld.baseSalary.value.minValue, ld.baseSalary.value.maxValue, ld.baseSalary.value.unitText],
     ['JobPosting', 'Forklift driver', 'Echelon Staffing Solutions', 'Phoenix', 'AZ', 'FULL_TIME', 20, 22, 'HOUR']);
@@ -1286,7 +1286,13 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { referer: 'https://app.ordixit.com/bio/echelon' } });
   const vs = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === fork.id);
   assert.equal(vs.pageViews, 6);
-  assert.deepEqual(vs.viewSources, [{ source: 'direct', n: 2 }, { source: 'facebook', n: 2 }, { source: 'bio', n: 1 }, { source: 'google', n: 1 }], 'by utm_source, then referrer');
+  assert.deepEqual(vs.viewSources.map((x: any) => [x.source, x.n]), [['direct', 2], ['facebook', 2], ['bio', 1], ['google', 1]], 'by utm_source, then referrer');
+  const fbPage = await (await fetch(`${base}/bio/echelon/jobs/${fork.id}?utm_source=facebook`)).text();
+  assert.match(fbPage, new RegExp(`href="/bio/echelon/go/${fork.id}\\?s=facebook"`), 'Apply carries the source');
+  assert.equal((await fetch(`${base}/bio/echelon/go/${fork.id}?s=facebook`, { redirect: 'manual' })).status, 302);
+  assert.equal((await fetch(`${base}/bio/echelon/go/${fork.id}?s=<x>`, { redirect: 'manual' })).status, 302, 'a bad source still sends them on, uncounted by source');
+  const fb = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === fork.id).viewSources.find((x: any) => x.source === 'facebook');
+  assert.deepEqual([fb.n, fb.applies], [3, 1]);
   assert.equal(vs.viewSources.reduce((t: number, x: any) => t + x.n, 0), 6);
   assert.equal((await other('GET', `/api/clients/${echelon}/jobs`)).status, 403);
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'filled' });

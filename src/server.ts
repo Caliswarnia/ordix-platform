@@ -358,7 +358,7 @@ export function createAppServer(o: AppOptions): Server {
       const bp = path.match(/^\/bio\/([a-z0-9-]{3,60})(?:\/go\/([a-z0-9-]{2,36}))?$/);
       if (bp && req.method === 'GET') {
         if (bp[2]) {
-          const to = bio.go(bp[1], bp[2]);
+          const to = bio.go(bp[1], bp[2], new URL(req.url ?? '/', 'http://localhost').searchParams.get('s') ?? '');
           if (!to) return send(404, { error: 'Not found' });
           res.writeHead(302, { location: to, 'cache-control': 'no-store', 'referrer-policy': 'strict-origin-when-cross-origin' }); res.end(); return;
         }

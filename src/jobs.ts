@@ -45,8 +45,8 @@ export function createJobs(o: { db: DbConfig; bioBase?: string }) {
   };
   const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'closesOn', closes_on, 'createdAt', created_at, 'updatedAt', updated_at,
     'pageViews', (SELECT coalesce(sum(v.n), 0) FROM job_page_views v WHERE v.job_id = job_openings.id AND v.day > current_date - 30),
-    'viewSources', (SELECT coalesce(json_agg(json_build_object('source', s.source, 'n', s.n) ORDER BY s.n DESC, s.source), '[]') FROM
-      (SELECT v.source, sum(v.n)::int n FROM job_page_views v WHERE v.job_id = job_openings.id AND v.day > current_date - 30 GROUP BY v.source) s),
+    'viewSources', (SELECT coalesce(json_agg(json_build_object('source', s.source, 'n', s.n, 'applies', s.applies) ORDER BY s.n DESC, s.applies DESC, s.source), '[]') FROM
+      (SELECT v.source, sum(v.n)::int n, sum(v.applies)::int applies FROM job_page_views v WHERE v.job_id = job_openings.id AND v.day > current_date - 30 GROUP BY v.source) s),
     'applyClicks', (SELECT coalesce(sum(k.n), 0) FROM bio_clicks k WHERE k.client_id = job_openings.client_id AND k.target = job_openings.id::text AND k.day > current_date - 30),
     'lastPosted', (SELECT max(p.published_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
       AND p.status IN ('published', 'partly_published') AND ${MENTIONS}),

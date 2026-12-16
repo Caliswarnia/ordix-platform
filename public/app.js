@@ -3434,7 +3434,7 @@
     if (!v && !c) return '';
     return ' · ' + (v ? num(v) + ' job page view' + (v === 1 ? '' : 's') + ' and ' : '') + num(c) + ' Apply click' + (c === 1 ? '' : 's') + ' in 30 days' +
       (v >= 10 ? ' (' + Math.round(Math.min(c, v) * 100 / v) + '% clicked Apply)' : '') +
-      ((j.viewSources || []).length ? '<br>Views from: ' + j.viewSources.slice(0, 6).map(function (x) { return esc(JOB_SRC[x.source] || x.source) + ' ' + num(x.n); }).join(', ') +
+      ((j.viewSources || []).length ? '<br>Views from: ' + j.viewSources.slice(0, 6).map(function (x) { return esc(JOB_SRC[x.source] || x.source) + ' ' + num(x.n) + (x.applies ? ' (' + num(x.applies) + ' applied)' : ''); }).join(', ') +
         (j.viewSources.length > 6 ? ', others' : '') : '');
   }
   var JOB_SRC = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', google: 'Google', x: 'X', tiktok: 'TikTok', threads: 'Threads', bluesky: 'Bluesky',

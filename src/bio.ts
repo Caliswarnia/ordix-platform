@@ -196,11 +196,12 @@ a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px
 </style></head><body><main>`;
     const foot = `<footer>Page by ${esc(p.agency)}</footer></main></body></html>`;
     if (j.status !== 'open') return { status: 410, html: `${head('This job is no longer open', '<meta name="robots" content="noindex">')}<h1>This job is no longer open</h1><p class="s">${esc(j.title)} has been filled or closed.</p><p>${back}</p>${foot}` };
-    // A visit by a person (crawlers and link previews left out) counts as a view.
+    // A visit by a person (crawlers and link previews left out) counts as a view, under where it came from.
+    const src = visitSource(from.utm, from.referrer, new URL(base()).hostname);
     if (ua && !/bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|whatsapp|telegram|discord|skype|headless|curl|wget|python|okhttp|go-http|java\//i.test(ua))
       q(`INSERT INTO job_page_views (job_id, client_id, source, n) VALUES (:'j'::uuid, :'c'::uuid, :'s', 1)
         ON CONFLICT (job_id, day, source) DO UPDATE SET n = job_page_views.n + 1; SELECT 'null'::json;`,
-        { j: j.id, c: p.clientId, s: visitSource(from.utm, from.referrer, new URL(base()).hostname) });
+        { j: j.id, c: p.clientId, s: src });
     const where = j.location || '', company = p.client;
     const description = j.details || `${j.title}${where ? ` in ${where}` : ''}${j.pay ? `. Pay: ${j.pay}` : ''}${j.schedule ? `. Schedule: ${j.schedule}` : ''}.`;
     const addr = placeAddress(where), pay = payAmount(j.pay), types = employmentTypes(j.schedule);
@@ -216,11 +217,11 @@ a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px
     const meta = [where, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
     return { status: 200, html: `${head(`${j.title}${where ? ` – ${where}` : ''} | ${company}`, `<meta name="description" content="${esc(description.slice(0, 160))}"><link rel="canonical" href="${esc(data.url as string)}"><script type="application/ld+json">${ld}</script>`)}
 <p class="s">${esc(company)} is hiring</p><h1>${esc(j.title)}</h1>${meta ? `<p class="s">${meta}</p>` : ''}${j.closesOn ? `<p class="s">Open until ${esc(new Date(j.closesOn + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))}</p>` : ''}
-${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a class="b" href="/bio/${esc(p.slug)}/go/${esc(j.id)}" rel="nofollow">Apply</a>` : ''}<p>${back}</p>${foot}` };
+${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a class="b" href="/bio/${esc(p.slug)}/go/${esc(j.id)}?s=${esc(src)}" rel="nofollow">Apply</a>` : ''}<p>${back}</p>${foot}` };
   }
 
   /** Counts a click and gives the address to send the visitor to, or null. */
-  function go(slug: string, target: string): string | null {
+  function go(slug: string, target: string, source = ''): string | null {
     const p = live(slug);
     if (!p) return null;
     let url = '', label = '';
@@ -229,7 +230,12 @@ ${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a clas
     else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(target)) {
       const x = posts(p).find(y => y.id === target), j = x ? null : jobs(p).find(y => y.id === target);
       if (x?.link) { url = x.link; label = x.message.replace(/\s+/g, ' ').slice(0, 80) || 'Image post'; }
-      else if (j?.apply) { url = j.apply; label = `Apply: ${j.title}`.slice(0, 200); }
+      else if (j?.apply) {
+        url = j.apply; label = `Apply: ${j.title}`.slice(0, 200);
+        // From the job page: the Apply click also counts for the source the visitor came from.
+        if (/^[a-z0-9_-]{1,30}$/.test(source)) q(`INSERT INTO job_page_views (job_id, client_id, source, applies) VALUES (:'j'::uuid, :'c'::uuid, :'s', 1)
+          ON CONFLICT (job_id, day, source) DO UPDATE SET applies = job_page_views.applies + 1; SELECT 'null'::json;`, { j: j.id, c: p.clientId, s: source });
+      }
       else return null;
     } else return null;
     q(`INSERT INTO bio_clicks (page_id, client_id, target, label, n) VALUES (:'p'::uuid, :'c'::uuid, :'t', :'l', 1)
