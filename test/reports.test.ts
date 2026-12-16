@@ -186,7 +186,24 @@ test('the leads section counts lead form leads by form and follow-up step; the s
   assert.match(pdf, /Median time from a lead coming in to the team reaching them: \d+ days?/);
   assert.doesNotMatch(pdf, /Secret Person|secret\d@example/, 'no names or contact details');
   assert.match(pdf, /Link-in-bio page: 7 clicks in this period/);
+  assert.doesNotMatch(pdf, /Applicants by job/, 'no job openings, no table');
   assert.match(pdf, /Comments on posts: 4 in this period, 2 answered \\\(50%\\\); replies typically went out within 1 h 30 min/, 'hidden left out; PDF strings escape parentheses');
   const sched = await owner('POST', `/api/clients/${echelon}/reports/schedules`, { name: 'Leads monthly', sections: ['leads'], frequency: 'monthly', recipients: ['client@echelon.example'], note: '', active: true });
   assert.equal(sched.status, 200, JSON.stringify(sched.data));
+});
+
+test('the leads section adds applicants by job when job ads brought leads in the period', async () => {
+  psql(cfg, `INSERT INTO job_openings (agency_id, client_id, title, location, status, created_by, updated_by)
+      SELECT agency_id, id, t, l, st, 't', 't' FROM clients, (VALUES ('Forklift driver', 'Phoenix, AZ', 'open'), ('Night picker', '', 'filled'), ('Receptionist', '', 'open')) v(t, l, st) WHERE id = '${echelon}';
+    INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, campaign, name, status, submitted_at)
+      SELECT agency_id, id, 'jb-' || g, 'Apply', (ARRAY['Job: Forklift driver, Phoenix, AZ', 'Job: Forklift driver', 'Job: Night picker', 'Job: Forklift driver'])[g], 'Applicant ' || g,
+        (ARRAY['won', 'qualified', 'new', 'new'])[g], (ARRAY['2026-12-02', '2026-12-03', '2026-12-04', '2026-10-01'])[g]::timestamptz FROM clients, generate_series(1, 4) g WHERE id = '${echelon}';`);
+  const r = await owner('POST', `/api/clients/${echelon}/reports`, { sections: ['leads'], period: 'last_30', note: '', recipients: ['client@echelon.example'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const pdf = sent.at(-1)!.attachments![0].data.toString('latin1');
+  assert.match(pdf, /Applicants by job/);
+  assert.match(pdf, /\(Forklift driver, Phoenix, AZ\) Tj[\s\S]*?\(2\) Tj[\s\S]*?\(1\) Tj[\s\S]*?\(1\) Tj/, 'the October lead is outside the period');
+  assert.match(pdf, /Night picker \\\(filled\\\)/);
+  assert.doesNotMatch(pdf, /Receptionist/, 'no applicants, not listed');
+  assert.doesNotMatch(pdf, /Applicant \d/, 'no names');
 });
