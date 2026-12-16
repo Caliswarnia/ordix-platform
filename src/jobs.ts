@@ -3,7 +3,8 @@
 // one into a post or an ad happens in the browser through the existing post editor and Meta campaign builder.
 //
 //   GET  /api/clients/:id/jobs                       open jobs first, then the latest 20 done, with Apply clicks
-//                                                    on the link-in-bio page in the last 30 days (110)  social: view
+//                                                    on the link-in-bio page in the last 30 days (110), and when a post with
+//                                                    its apply link last went out and is next scheduled  social: view
 //   POST /api/clients/:id/jobs {title, location, pay, schedule, apply_url, details}   add (up to 100 open)   social: edit
 //   POST /api/jobs/:id {…same, status}               edit one, or set status open | filled | closed    social: edit
 import { query, asMember, type DbConfig } from './db.ts';
@@ -35,7 +36,11 @@ export function createJobs(o: { db: DbConfig }) {
       throw new AuthError(403, lvl === 'view' ? 'Your role doesn’t include social for this client' : 'Your role doesn’t allow this');
   };
   const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'createdAt', created_at, 'updatedAt', updated_at,
-    'applyClicks', (SELECT coalesce(sum(k.n), 0) FROM bio_clicks k WHERE k.client_id = job_openings.client_id AND k.target = job_openings.id::text AND k.day > current_date - 30)`;
+    'applyClicks', (SELECT coalesce(sum(k.n), 0) FROM bio_clicks k WHERE k.client_id = job_openings.client_id AND k.target = job_openings.id::text AND k.day > current_date - 30),
+    'lastPosted', (SELECT max(p.published_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
+      AND p.status IN ('published', 'partly_published') AND (p.link_url = job_openings.apply_url OR strpos(p.message, job_openings.apply_url) > 0)),
+    'nextPost', (SELECT min(p.scheduled_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
+      AND p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now() AND (p.link_url = job_openings.apply_url OR strpos(p.message, job_openings.apply_url) > 0))`;
 
   function list(m: Member, clientId: string) {
     need(m, clientId, 'view');

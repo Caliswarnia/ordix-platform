@@ -1261,6 +1261,22 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'open' });
 });
 
+test('job openings know when a post with their apply link last went out and is next scheduled', async () => {
+  const job = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.title === 'Forklift driver');
+  assert.equal(job.lastPosted, null);
+  const a = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Apply: https://echelon.example/jobs/41' })).data;
+  const b = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Drivers wanted', link_url: 'https://echelon.example/jobs/41' })).data;
+  const c = (await buyer('POST', `/api/clients/${echelon}/posts`, { page_id: '222', networks: ['facebook'], message: 'Other job', link_url: 'https://echelon.example/jobs/99' })).data;
+  query(cfg, `ALTER TABLE social_posts DISABLE TRIGGER USER;
+    UPDATE social_posts SET status = 'published', published_at = '2026-11-20T15:00:00Z' WHERE id = '${a.id}';
+    UPDATE social_posts SET status = 'scheduled', scheduled_at = now() + interval '2 days' WHERE id = '${b.id}';
+    UPDATE social_posts SET status = 'published', published_at = now() WHERE id = '${c.id}';
+    ALTER TABLE social_posts ENABLE TRIGGER USER; SELECT 'null'::json;`);
+  const after = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === job.id);
+  assert.equal(new Date(after.lastPosted).toISOString(), '2026-11-20T15:00:00.000Z', 'found in the text; another job’s post not counted');
+  assert.ok(Date.parse(after.nextPost) > Date.now(), 'the scheduled post, by its link');
+});
+
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {
   const mail: Mail[] = [];
   const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,

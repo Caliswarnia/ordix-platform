@@ -3432,6 +3432,25 @@
     renderComposer(d); window.scrollTo(0, 0);
     toast('A post draft is filled in from the job; add an image and choose where it goes');
   }
+  // A hiring roundup: every open job in one post, pointing to the link-in-bio page when it shows them (else the first apply link).
+  function jobRoundup(list, clientId, d) {
+    api('GET', '/api/clients/' + clientId + '/bio').then(function (r) {
+      var pg = r.status === 200 && r.data.page, bio = pg && pg.published && pg.showJobs !== false ? r.data.url : '';
+      var link = bio || (list.find(function (j) { return j.applyUrl; }) || {}).applyUrl || '';
+      var lines = list.slice(0, 15).map(function (j) { return '• ' + [j.title, j.location, j.pay].filter(Boolean).join(' – '); });
+      var msg = 'We’re hiring! Open jobs right now:\n\n' + lines.join('\n') + (list.length > 15 ? '\n…and ' + (list.length - 15) + ' more' : '') + (link ? '\n\n' + (bio ? 'See all jobs and apply: ' : 'Apply: ') + link : '');
+      composer = { clientId: clientId, p: { page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length ? ['facebook'] : d.linkedInPage ? ['linkedin'] : d.xAccount ? ['x'] : ['facebook'],
+        message: msg, link_url: link, image_url: '', scheduled_at: '', labels: ['Hiring'] } };
+      renderComposer(d); window.scrollTo(0, 0);
+      toast('A roundup post of ' + list.length + ' open jobs is filled in' + (bio ? ', linking to the link-in-bio page' : '') + '; add an image and choose where it goes');
+    });
+  }
+  function jobWhen(j) {
+    var days = j.lastPosted ? Math.floor((Date.now() - Date.parse(j.lastPosted)) / 86400000) : null;
+    var last = days === null ? 'Not posted yet' : 'Last posted ' + (days === 0 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago');
+    var stale = j.status === 'open' && !j.nextPost && (days === null || days >= 14);
+    return '<div class="small' + (stale ? ' warn' : ' muted') + '">' + last + (j.nextPost ? ' · next post ' + esc(when(j.nextPost)) : stale ? (days === null ? '' : ' · worth posting again') : '') + '</div>';
+  }
   function jobAd(j, clientId, d) {
     var cl = clients.find(function (x) { return x.id === clientId; }) || {}, head = 'Now hiring: ' + j.title;
     wiz = { clientId: clientId, step: 0, c: { name: 'Job: ' + j.title + (j.location ? ', ' + j.location : ''), objective: 'traffic', special_category: 'employment', countries: 'US', cities: '', age_min: 18, age_max: 65, daily_budget: 10,
@@ -3456,21 +3475,22 @@
       var row = function (j) {
         var meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
         return '<li class="job"><div><b>' + esc(j.title) + '</b>' + (j.status !== 'open' ? ' <span class="pill">' + (j.status === 'filled' ? 'Filled' : 'Closed') + '</span>' : '') +
-          (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
+          (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.status === 'open' && j.applyUrl ? jobWhen(j) : '') + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
           (j.status === 'open' ? (J.edit ? '<button class="btn btn-s btn-p" data-jpost="' + j.id + '">Make a post</button>' : '') + (ads ? '<button class="btn btn-s" data-jad="' + j.id + '">Make a job ad</button>' : '') +
             (J.edit ? '<button class="btn btn-s" data-jedit="' + j.id + '">Edit</button><button class="btn btn-s" data-jst="filled" data-id="' + j.id + '">Filled</button><button class="btn btn-s" data-jst="closed" data-id="' + j.id + '">Close</button>' : '')
             : J.edit ? '<button class="btn btn-s" data-jst="open" data-id="' + j.id + '">Open again</button>' : '') + '</div></li>';
       };
       box.innerHTML = '<details id="jo-d" class="card pw-card"' + (jobsOpen || jobEdit ? ' open' : '') + '><summary class="card-h"><h3>Job openings</h3>' +
         (J.open.length ? '<span class="pill">' + J.open.length + ' open</span>' : '<span class="small muted">None open</span>') + '</summary><div class="card-b">' +
-        '<p class="small muted">The client’s open jobs. Make a post turns one into a post draft with the apply link and the Hiring label; Make a job ad fills in a Meta campaign marked as a job ad. Open jobs also show on the client’s link-in-bio page, each with an Apply button.</p>' +
-        (jobEdit ? form(jobEdit) : (J.edit ? '<div class="row"><button class="btn btn-s btn-p" id="jo-new">Add a job</button></div>' : '')) +
+        '<p class="small muted">The client’s open jobs. Make a post turns one into a post draft with the apply link and the Hiring label; Make a job ad fills in a Meta campaign marked as a job ad. Open jobs also show on the client’s link-in-bio page, each with an Apply button. Posts are matched to a job by its apply link.</p>' +
+        (jobEdit ? form(jobEdit) : (J.edit ? '<div class="row"><button class="btn btn-s btn-p" id="jo-new">Add a job</button>' + (J.open.length > 1 ? '<button class="btn btn-s" id="jo-round" title="One post listing every open job">Make a roundup post</button>' : '') + '</div>' : '')) +
         (J.open.length ? '<ul class="jobs">' + J.open.map(row).join('') + '</ul>' : '') +
         (J.done.length ? '<details><summary class="small">Filled and closed (' + J.done.length + ')</summary><ul class="jobs">' + J.done.map(row).join('') + '</ul></details>' : '') + '</div></details>';
       var all = J.open.concat(J.done), byId = function (id) { return all.find(function (x) { return x.id === id; }); };
       var after = function (x, msg) { if (x.status !== 200) { if ($('jo-err')) $('jo-err').textContent = x.data.error; else toast(x.data.error); return; } jobEdit = null; jobsOpen = true; toast(msg); jobsCard(clientId, d); };
       $('jo-d').addEventListener('toggle', function () { jobsOpen = this.open; });
       if ($('jo-new')) $('jo-new').addEventListener('click', function () { jobEdit = {}; jobsCard(clientId, d); });
+      if ($('jo-round')) $('jo-round').addEventListener('click', function () { jobRoundup(J.open, clientId, d); });
       if ($('jo-cancel')) $('jo-cancel').addEventListener('click', function () { jobEdit = null; jobsCard(clientId, d); });
       if ($('jo-f')) $('jo-f').addEventListener('submit', function (e) {
         e.preventDefault();
