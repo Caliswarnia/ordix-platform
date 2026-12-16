@@ -1,0 +1,75 @@
+// Job openings (109): a client's open jobs, kept on the Social tab so posts and Meta job ads can be made from them.
+// Social view lists them; Social edit adds, edits and marks them filled, closed or open again (rows stay). Turning
+// one into a post or an ad happens in the browser through the existing post editor and Meta campaign builder.
+//
+//   GET  /api/clients/:id/jobs                       open jobs first, then the latest 20 done        social: view
+//   POST /api/clients/:id/jobs {title, location, pay, schedule, apply_url, details}   add (up to 100 open)   social: edit
+//   POST /api/jobs/:id {…same, status}               edit one, or set status open | filled | closed    social: edit
+import { query, asMember, type DbConfig } from './db.ts';
+import { AuthError, type SignedIn, type Workspace } from './auth.ts';
+
+type Member = SignedIn & { workspace: Workspace };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_OPEN = 100;
+
+/** The job's fields from a request body, trimmed and checked. */
+export function cleanJob(b: Record<string, unknown>) {
+  const s = (k: string) => String(b[k] ?? '').trim().replace(/[ \t]+/g, ' ');
+  const j = { title: s('title'), location: s('location'), pay: s('pay'), schedule: s('schedule'), apply_url: s('apply_url'), details: String(b.details ?? '').trim() };
+  if (!j.title || j.title.length > 100) throw new AuthError(400, 'Give the job a title (up to 100 characters)');
+  if (j.location.length > 100) throw new AuthError(400, 'The place can be up to 100 characters');
+  if (j.pay.length > 60) throw new AuthError(400, 'Pay can be up to 60 characters, like $18–$21/hr');
+  if (j.schedule.length > 60) throw new AuthError(400, 'The schedule can be up to 60 characters, like Full time, nights');
+  if (j.apply_url && (j.apply_url.length > 500 || !/^https:\/\/\S+$/.test(j.apply_url))) throw new AuthError(400, 'The apply link must start with https://');
+  if (j.details.length > 1000) throw new AuthError(400, 'Details can be up to 1,000 characters');
+  return j;
+}
+
+export function createJobs(o: { db: DbConfig }) {
+  const q = <T>(sql: string, vars: Record<string, string> = {}) => query<T>(o.db, sql, vars);
+  const as = <T>(m: Member, sql: string, vars: Record<string, string> = {}) => asMember<T>(o.db, m.workspace.membershipId, m.email, sql, vars);
+  const need = (m: Member, clientId: string, lvl: 'view' | 'edit') => {
+    if (!UUID.test(clientId)) throw new AuthError(404, 'Not found');
+    if (!as<boolean>(m, `SELECT to_json(can_reach_client(:'c'::uuid) AND current_can('social', :'l'));`, { c: clientId, l: lvl }))
+      throw new AuthError(403, lvl === 'view' ? 'Your role doesn’t include social for this client' : 'Your role doesn’t allow this');
+  };
+  const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'createdAt', created_at, 'updatedAt', updated_at`;
+
+  function list(m: Member, clientId: string) {
+    need(m, clientId, 'view');
+    const open = as<unknown[]>(m, `SELECT coalesce(json_agg(json_build_object(${cols}) ORDER BY created_at DESC), '[]') FROM job_openings WHERE client_id = :'c'::uuid AND status = 'open';`, { c: clientId });
+    const done = as<unknown[]>(m, `SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object(${cols}) x FROM job_openings WHERE client_id = :'c'::uuid AND status <> 'open' ORDER BY updated_at DESC LIMIT 20) t;`, { c: clientId });
+    return { open, done, edit: as<boolean>(m, `SELECT to_json(current_can('social', 'edit'));`) };
+  }
+
+  function add(m: Member, clientId: string, b: Record<string, unknown>) {
+    need(m, clientId, 'edit');
+    const j = cleanJob(b);
+    if (q<number>(`SELECT to_json(count(*)) FROM job_openings WHERE client_id = :'c'::uuid AND status = 'open';`, { c: clientId }) >= MAX_OPEN)
+      throw new AuthError(400, `That’s ${MAX_OPEN} open jobs for this client; mark some filled or closed first`);
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      INSERT INTO job_openings (agency_id, client_id, title, location, pay, schedule, apply_url, details, created_by, updated_by)
+        SELECT agency_id, id, :'t', :'l', :'p', :'s', :'u', :'d', :'actor', :'actor' FROM clients WHERE id = :'c'::uuid;
+      SELECT 'null'::json; COMMIT;`, { actor: m.email, c: clientId, t: j.title, l: j.location, p: j.pay, s: j.schedule, u: j.apply_url, d: j.details });
+    return list(m, clientId);
+  }
+
+  /** Edits a job (any field given) or sets its status. */
+  function update(m: Member, id: string, b: Record<string, unknown>) {
+    if (!UUID.test(id)) throw new AuthError(404, 'Not found');
+    const cur = as<Record<string, string> | null>(m, `SELECT json_build_object('client_id', client_id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'apply_url', apply_url, 'details', details, 'status', status) FROM job_openings WHERE id = :'i'::uuid;`, { i: id });
+    if (!cur) throw new AuthError(404, 'Not found');
+    need(m, cur.client_id, 'edit');
+    const j = cleanJob({ ...cur, ...Object.fromEntries(Object.entries(b).filter(([k]) => ['title', 'location', 'pay', 'schedule', 'apply_url', 'details'].includes(k))) });
+    const status = b.status === undefined ? cur.status : String(b.status);
+    if (!['open', 'filled', 'closed'].includes(status)) throw new AuthError(400, 'Status can be open, filled or closed');
+    if (status === 'open' && cur.status !== 'open' && q<number>(`SELECT to_json(count(*)) FROM job_openings WHERE client_id = :'c'::uuid AND status = 'open';`, { c: cur.client_id }) >= MAX_OPEN)
+      throw new AuthError(400, `That’s ${MAX_OPEN} open jobs for this client; mark some filled or closed first`);
+    q(`BEGIN; SELECT set_config('app.actor', :'actor', true) \\g /dev/null
+      UPDATE job_openings SET title = :'t', location = :'l', pay = :'p', schedule = :'s', apply_url = :'u', details = :'d', status = :'st', updated_by = :'actor', updated_at = now() WHERE id = :'i'::uuid;
+      SELECT 'null'::json; COMMIT;`, { actor: m.email, i: id, t: j.title, l: j.location, p: j.pay, s: j.schedule, u: j.apply_url, d: j.details, st: status });
+    return list(m, cur.client_id);
+  }
+  return { list, add, update };
+}
+export type Jobs = ReturnType<typeof createJobs>;

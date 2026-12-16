@@ -370,3 +370,7 @@ details.cluster table { margin-top: 8px; }
 .lg-row meter { width: 140px; }
 .pw-card > summary { cursor: pointer; list-style: none; }
 .pw-card > summary::-webkit-details-marker { display: none; }
+
+/* Job openings (109) */
+.jobs { list-style: none; margin: 12px 0 0; padding: 0; }
+.jobs .job { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line, var(--surface-2)); }

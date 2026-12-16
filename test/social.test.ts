@@ -1212,6 +1212,30 @@ test('saved replies: per client, Social edit adds and removes, another agency ca
   assert.throws(() => psql(cfg, `DELETE FROM social_saved_replies;`));
 });
 
+test('job openings: per client, Social edit adds, edits and marks filled; checks fields; another agency can’t see them', async () => {
+  const path = `/api/clients/${echelon}/jobs`;
+  assert.match((await owner('POST', path, { title: ' ' })).data.error, /title/);
+  assert.match((await owner('POST', path, { title: 'Forklift driver', apply_url: 'http://x.example/apply' })).data.error, /https/);
+  assert.match((await owner('POST', path, { title: 'Forklift driver', pay: 'x'.repeat(61) })).data.error, /Pay/);
+  let r = await buyer('POST', path, { title: '  Forklift   driver ', location: 'Phoenix, AZ', pay: '$19–$21/hr', schedule: 'Full time, nights', apply_url: 'https://echelon.example/jobs/41', details: 'Certification helps.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await owner('POST', path, { title: 'Warehouse associate', location: 'Tempe, AZ' });
+  assert.deepEqual(r.data.open.map((x: any) => x.title), ['Warehouse associate', 'Forklift driver']);
+  assert.deepEqual([r.data.open[1].pay, r.data.open[1].applyUrl, r.data.edit], ['$19–$21/hr', 'https://echelon.example/jobs/41', true]);
+  assert.equal((await other('GET', path)).status, 403);
+  const id = r.data.open[1].id;
+  assert.equal((await other('POST', `/api/jobs/${id}`, { status: 'filled' })).status, 404);
+  assert.match((await buyer('POST', `/api/jobs/${id}`, { status: 'gone' })).data.error, /open, filled or closed/);
+  r = await buyer('POST', `/api/jobs/${id}`, { pay: '$20–$22/hr' });
+  assert.deepEqual([r.data.open.find((x: any) => x.id === id).pay, r.data.open.find((x: any) => x.id === id).location], ['$20–$22/hr', 'Phoenix, AZ'], 'other fields kept');
+  r = await buyer('POST', `/api/jobs/${id}`, { status: 'filled' });
+  assert.deepEqual([r.data.open.length, r.data.done[0].title, r.data.done[0].status], [1, 'Forklift driver', 'filled']);
+  r = await buyer('POST', `/api/jobs/${id}`, { status: 'open' });
+  assert.equal(r.data.open.length, 2, 'opened again');
+  assert.ok(query<number>(cfg, `SELECT count(*) FROM audit_log WHERE entity = 'job_openings' AND actor = 'max@ordix.example';`) >= 3);
+  assert.throws(() => psql(cfg, `DELETE FROM job_openings;`));
+});
+
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {
   const mail: Mail[] = [];
   const social = createSocial({ db: cfg, connections: createConnections({ db: cfg, secrets, google: createGoogle({ fetchFn: fakeMeta }), meta,
