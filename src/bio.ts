@@ -162,7 +162,7 @@ ${openJobs ? `<h2>Open jobs</h2><ul class="j">${openJobs}</ul>` : ''}${tiles ? `
 
   /** One job's public page with schema.org JobPosting data (for Google's job search). 410 once the job is filled or
    *  closed, null when the page or job doesn't exist or the page doesn't show jobs. */
-  function jobPage(slug: string, id: string): { status: 200 | 410; html: string } | null {
+  function jobPage(slug: string, id: string, ua = ''): { status: 200 | 410; html: string } | null {
     const p = live(slug);
     if (!p || !p.showJobs || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
     const j = q<{ id: string; title: string; location: string; pay: string; schedule: string; apply: string; details: string; status: string; posted: string; closesOn: string | null } | null>(`
@@ -180,6 +180,10 @@ a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px
 </style></head><body><main>`;
     const foot = `<footer>Page by ${esc(p.agency)}</footer></main></body></html>`;
     if (j.status !== 'open') return { status: 410, html: `${head('This job is no longer open', '<meta name="robots" content="noindex">')}<h1>This job is no longer open</h1><p class="s">${esc(j.title)} has been filled or closed.</p><p>${back}</p>${foot}` };
+    // A visit by a person (crawlers and link previews left out) counts as a view.
+    if (ua && !/bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|whatsapp|telegram|discord|skype|headless|curl|wget|python|okhttp|go-http|java\//i.test(ua))
+      q(`INSERT INTO job_page_views (job_id, client_id, n) VALUES (:'j'::uuid, :'c'::uuid, 1)
+        ON CONFLICT (job_id, day) DO UPDATE SET n = job_page_views.n + 1; SELECT 'null'::json;`, { j: j.id, c: p.clientId });
     const where = j.location || '', company = p.client;
     const description = j.details || `${j.title}${where ? ` in ${where}` : ''}${j.pay ? `. Pay: ${j.pay}` : ''}${j.schedule ? `. Schedule: ${j.schedule}` : ''}.`;
     const addr = placeAddress(where), pay = payAmount(j.pay), types = employmentTypes(j.schedule);

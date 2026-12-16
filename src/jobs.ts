@@ -44,6 +44,7 @@ export function createJobs(o: { db: DbConfig; bioBase?: string }) {
       throw new AuthError(403, lvl === 'view' ? 'Your role doesn’t include social for this client' : 'Your role doesn’t allow this');
   };
   const cols = `'id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'applyUrl', apply_url, 'details', details, 'status', status, 'closesOn', closes_on, 'createdAt', created_at, 'updatedAt', updated_at,
+    'pageViews', (SELECT coalesce(sum(v.n), 0) FROM job_page_views v WHERE v.job_id = job_openings.id AND v.day > current_date - 30),
     'applyClicks', (SELECT coalesce(sum(k.n), 0) FROM bio_clicks k WHERE k.client_id = job_openings.client_id AND k.target = job_openings.id::text AND k.day > current_date - 30),
     'lastPosted', (SELECT max(p.published_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
       AND p.status IN ('published', 'partly_published') AND ${MENTIONS}),

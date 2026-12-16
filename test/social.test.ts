@@ -1275,6 +1275,11 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   assert.match(smx, /<loc>https:\/\/app\.ordixit\.com\/bio\/echelon<\/loc>/);
   assert.match(smx, new RegExp(`<loc>https://app\\.ordixit\\.com/bio/echelon/jobs/${fork.id}</loc><lastmod>\\d{4}-\\d{2}-\\d{2}</lastmod>`));
   assert.equal((await fetch(`${base}/bio/nobody-here/sitemap.xml`)).status, 404);
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' } });
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'facebookexternalhit/1.1' } });
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' } });
+  assert.equal((await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === fork.id).pageViews, 2, 'people counted, crawlers and link previews not');
+  assert.equal((await other('GET', `/api/clients/${echelon}/jobs`)).status, 403);
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'filled' });
   assert.equal((await go(fork.id)).status, 404, 'a filled job is gone from the page');
   const gone = await fetch(`${base}/bio/echelon/jobs/${fork.id}`);

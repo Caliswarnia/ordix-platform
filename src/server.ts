@@ -349,9 +349,10 @@ export function createAppServer(o: AppOptions): Server {
       }
       const bj = path.match(/^\/bio\/([a-z0-9-]{3,60})\/jobs\/([0-9a-f-]{36})$/);
       if (bj && req.method === 'GET') {
-        const r = bio.jobPage(bj[1], bj[2]);
+        const r = bio.jobPage(bj[1], bj[2], String(req.headers['user-agent'] ?? ''));
         if (!r) { res.writeHead(404, { ...BIO_HEADERS, 'cache-control': 'no-store' }); res.end('<!DOCTYPE html><title>Not found</title><p style="font-family:system-ui;text-align:center;margin-top:20vh">This page isn’t available.</p>'); return; }
-        res.writeHead(r.status, r.status === 200 ? BIO_HEADERS : { ...BIO_HEADERS, 'cache-control': 'no-store' }); res.end(r.html); return;
+        // Not cached, so every visit reaches the view counter.
+        res.writeHead(r.status, { ...BIO_HEADERS, 'cache-control': r.status === 200 ? 'no-cache' : 'no-store' }); res.end(r.html); return;
       }
       const bp = path.match(/^\/bio\/([a-z0-9-]{3,60})(?:\/go\/([a-z0-9-]{2,36}))?$/);
       if (bp && req.method === 'GET') {

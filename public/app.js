@@ -3428,6 +3428,13 @@
     return ['Now hiring: ' + j.title + (j.location ? ' in ' + j.location : ''), j.pay ? 'Pay: ' + j.pay : '', j.schedule ? 'Schedule: ' + j.schedule : '']
       .filter(Boolean).join('\n') + (j.details ? '\n\n' + j.details : '') + (j.pageUrl && j.applyUrl ? '\n\nDetails and apply: ' + j.pageUrl : j.applyUrl ? '\n\nApply: ' + j.applyUrl : '');
   }
+  // Job page views and Apply clicks (30 days), with the share of viewers who clicked Apply.
+  function jobFunnel(j) {
+    var v = j.pageViews || 0, c = j.applyClicks || 0;
+    if (!v && !c) return '';
+    return ' · ' + (v ? num(v) + ' job page view' + (v === 1 ? '' : 's') + ' and ' : '') + num(c) + ' Apply click' + (c === 1 ? '' : 's') + ' in 30 days' +
+      (v >= 10 ? ' (' + Math.round(Math.min(c, v) * 100 / v) + '% clicked Apply)' : '');
+  }
   function jobPost(j, clientId, d) {
     composer = { clientId: clientId, p: { page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length ? ['facebook'] : d.linkedInPage ? ['linkedin'] : d.xAccount ? ['x'] : ['facebook'],
       message: jobText(j), link_url: (j.applyUrl && j.pageUrl) || j.applyUrl || '', image_url: '', scheduled_at: '', labels: ['Hiring'] } };
@@ -3487,7 +3494,7 @@
         var meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).concat(j.status === 'open' && j.closesOn ? ['open until ' + esc(new Date(j.closesOn + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))] : []).join(' · ');
         return '<li class="job"><div><b>' + esc(j.title) + '</b>' + (j.status !== 'open' ? ' <span class="pill">' + (j.status === 'filled' ? 'Filled' : 'Closed') + '</span>' : '') +
           (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.status === 'open' && j.applyUrl ? jobWhen(j) : '') + (J.ads && j.applicants && j.applicants.n ? '<div class="small">' + num(j.applicants.n) + ' applicant' + (j.applicants.n === 1 ? '' : 's') + ' from job ads' +
-          (j.applicants.qualified ? ' · ' + num(j.applicants.qualified) + ' qualified' : '') + (j.applicants.won ? ' · ' + num(j.applicants.won) + ' hired' : '') + '</div>' : '') + jobAdsLine(j) + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
+          (j.applicants.qualified ? ' · ' + num(j.applicants.qualified) + ' qualified' : '') + (j.applicants.won ? ' · ' + num(j.applicants.won) + ' hired' : '') + '</div>' : '') + jobAdsLine(j) + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + jobFunnel(j) + '</div>' : '') + '</div><div class="row">' +
           (j.status === 'open' ? (J.edit ? '<button class="btn btn-s btn-p" data-jpost="' + j.id + '">Make a post</button>' : '') + (ads ? '<button class="btn btn-s" data-jad="' + j.id + '">Make a job ad</button>' : '') +
             (J.edit ? '<button class="btn btn-s" data-jedit="' + j.id + '">Edit</button><button class="btn btn-s" data-jst="filled" data-id="' + j.id + '">Filled</button><button class="btn btn-s" data-jst="closed" data-id="' + j.id + '">Close</button>' : '')
             : J.edit ? '<button class="btn btn-s" data-jst="open" data-id="' + j.id + '">Open again</button>' : '') + '</div></li>';
