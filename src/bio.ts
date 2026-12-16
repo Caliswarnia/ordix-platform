@@ -25,6 +25,22 @@ export const BIO_HEADERS = {
 interface Link { label: string; url: string }
 interface Live { id: string; clientId: string; slug: string; title: string; intro: string; links: Link[]; showPosts: boolean; showJobs: boolean; client: string; agency: string }
 
+const SOURCES: [RegExp, string][] = [[/(^|\.)google\./, 'google'], [/(^|\.)(facebook\.com|fb\.com|fb\.me)$/, 'facebook'], [/(^|\.)instagram\.com$/, 'instagram'],
+  [/(^|\.)(linkedin\.com|lnkd\.in)$/, 'linkedin'], [/(^|\.)(x\.com|twitter\.com|t\.co)$/, 'x'], [/(^|\.)tiktok\.com$/, 'tiktok'], [/(^|\.)threads\.(net|com)$/, 'threads'],
+  [/(^|\.)(bsky\.app|bsky\.social)$/, 'bluesky'], [/(^|\.)(pinterest\.[a-z.]+|pin\.it)$/, 'pinterest'], [/(^|\.)(youtube\.com|youtu\.be)$/, 'youtube'], [/(^|\.)indeed\.com$/, 'indeed'],
+  [/(^|\.)(bing\.com|duckduckgo\.com|yahoo\.com)$/, 'search']];
+/** Where a visit came from: utm_source (cleaned) when present, else the referring site's name, else "direct".
+ *  A referrer on our own host (the link-in-bio page) is "bio". */
+export function visitSource(utm: string, referrer: string, ownHost: string): string {
+  const u = utm.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 30);
+  if (u) return u;
+  let host = '';
+  try { host = new URL(referrer).hostname.toLowerCase(); } catch { return 'direct'; }
+  if (!host) return 'direct';
+  if (host === ownHost.toLowerCase()) return 'bio';
+  return SOURCES.find(([re]) => re.test(host))?.[1] ?? 'other';
+}
+
 /** Pay text like "$19–$21/hr", "$45,000 a year" or "18 per hour" as schema.org MonetaryAmount, or null. */
 export function payAmount(pay: string): Record<string, unknown> | null {
   const m = pay.replace(/,/g, '').match(/\$?\s*(\d+(?:\.\d+)?)\s*(?:k\b)?\s*(?:(?:-|–|—|to)\s*\$?\s*(\d+(?:\.\d+)?)\s*(?:k\b)?)?\s*(?:\/|per|an?|each)?\s*(hr|hour|hourly|yr|year|annually|annual|wk|week|weekly|mo|month|monthly|day|daily)\b/i);
@@ -162,7 +178,7 @@ ${openJobs ? `<h2>Open jobs</h2><ul class="j">${openJobs}</ul>` : ''}${tiles ? `
 
   /** One job's public page with schema.org JobPosting data (for Google's job search). 410 once the job is filled or
    *  closed, null when the page or job doesn't exist or the page doesn't show jobs. */
-  function jobPage(slug: string, id: string, ua = ''): { status: 200 | 410; html: string } | null {
+  function jobPage(slug: string, id: string, ua = '', from = { utm: '', referrer: '' }): { status: 200 | 410; html: string } | null {
     const p = live(slug);
     if (!p || !p.showJobs || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
     const j = q<{ id: string; title: string; location: string; pay: string; schedule: string; apply: string; details: string; status: string; posted: string; closesOn: string | null } | null>(`
@@ -182,8 +198,9 @@ a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px
     if (j.status !== 'open') return { status: 410, html: `${head('This job is no longer open', '<meta name="robots" content="noindex">')}<h1>This job is no longer open</h1><p class="s">${esc(j.title)} has been filled or closed.</p><p>${back}</p>${foot}` };
     // A visit by a person (crawlers and link previews left out) counts as a view.
     if (ua && !/bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|whatsapp|telegram|discord|skype|headless|curl|wget|python|okhttp|go-http|java\//i.test(ua))
-      q(`INSERT INTO job_page_views (job_id, client_id, n) VALUES (:'j'::uuid, :'c'::uuid, 1)
-        ON CONFLICT (job_id, day) DO UPDATE SET n = job_page_views.n + 1; SELECT 'null'::json;`, { j: j.id, c: p.clientId });
+      q(`INSERT INTO job_page_views (job_id, client_id, source, n) VALUES (:'j'::uuid, :'c'::uuid, :'s', 1)
+        ON CONFLICT (job_id, day, source) DO UPDATE SET n = job_page_views.n + 1; SELECT 'null'::json;`,
+        { j: j.id, c: p.clientId, s: visitSource(from.utm, from.referrer, new URL(base()).hostname) });
     const where = j.location || '', company = p.client;
     const description = j.details || `${j.title}${where ? ` in ${where}` : ''}${j.pay ? `. Pay: ${j.pay}` : ''}${j.schedule ? `. Schedule: ${j.schedule}` : ''}.`;
     const addr = placeAddress(where), pay = payAmount(j.pay), types = employmentTypes(j.schedule);

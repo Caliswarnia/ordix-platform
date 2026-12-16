@@ -3433,8 +3433,12 @@
     var v = j.pageViews || 0, c = j.applyClicks || 0;
     if (!v && !c) return '';
     return ' · ' + (v ? num(v) + ' job page view' + (v === 1 ? '' : 's') + ' and ' : '') + num(c) + ' Apply click' + (c === 1 ? '' : 's') + ' in 30 days' +
-      (v >= 10 ? ' (' + Math.round(Math.min(c, v) * 100 / v) + '% clicked Apply)' : '');
+      (v >= 10 ? ' (' + Math.round(Math.min(c, v) * 100 / v) + '% clicked Apply)' : '') +
+      ((j.viewSources || []).length ? '<br>Views from: ' + j.viewSources.slice(0, 6).map(function (x) { return esc(JOB_SRC[x.source] || x.source) + ' ' + num(x.n); }).join(', ') +
+        (j.viewSources.length > 6 ? ', others' : '') : '');
   }
+  var JOB_SRC = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', google: 'Google', x: 'X', tiktok: 'TikTok', threads: 'Threads', bluesky: 'Bluesky',
+    pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'other search', bio: 'link-in-bio page', other: 'other sites', direct: 'direct or app' };
   function jobPost(j, clientId, d) {
     composer = { clientId: clientId, p: { page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length ? ['facebook'] : d.linkedInPage ? ['linkedin'] : d.xAccount ? ['x'] : ['facebook'],
       message: jobText(j), link_url: (j.applyUrl && j.pageUrl) || j.applyUrl || '', image_url: '', scheduled_at: '', labels: ['Hiring'] } };

@@ -16,6 +16,7 @@ import { createMeta } from '../src/meta.ts';
 import { createGoogle, type FetchFn } from '../src/google.ts';
 import { createSocial, tagLink, cleanLabels } from '../src/social.ts';
 import { createJobs } from '../src/jobs.ts';
+import { visitSource } from '../src/bio.ts';
 import { createConnections } from '../src/connections.ts';
 import { query } from '../src/db.ts';
 import type { Mail } from '../src/mail.ts';
@@ -1279,6 +1280,14 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'facebookexternalhit/1.1' } });
   await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' } });
   assert.equal((await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === fork.id).pageViews, 2, 'people counted, crawlers and link previews not');
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}?utm_source=facebook&utm_medium=social`);
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}?utm_source=Facebook`);
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { referer: 'https://www.google.com/' } });
+  await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { referer: 'https://app.ordixit.com/bio/echelon' } });
+  const vs = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === fork.id);
+  assert.equal(vs.pageViews, 6);
+  assert.deepEqual(vs.viewSources, [{ source: 'direct', n: 2 }, { source: 'facebook', n: 2 }, { source: 'bio', n: 1 }, { source: 'google', n: 1 }], 'by utm_source, then referrer');
+  assert.equal(vs.viewSources.reduce((t: number, x: any) => t + x.n, 0), 6);
   assert.equal((await other('GET', `/api/clients/${echelon}/jobs`)).status, 403);
   await buyer('POST', `/api/jobs/${fork.id}`, { status: 'filled' });
   assert.equal((await go(fork.id)).status, 404, 'a filled job is gone from the page');
@@ -1336,6 +1345,21 @@ test('applicants per job: lead form leads from campaigns named after the job, wi
   await buyer('POST', `/api/jobs/${job.id}`, { status: 'filled' });
   assert.equal(await week(), 2, 'on the Dashboard: running job ads on a filled job');
   await buyer('POST', `/api/jobs/${job.id}`, { status: 'open' });
+});
+
+test('where a job page visit came from: utm_source, else the referring site, else direct', () => {
+  const own = 'app.ordixit.com';
+  assert.equal(visitSource('Facebook', 'https://www.google.com/', own), 'facebook', 'the tag wins');
+  assert.equal(visitSource('', 'https://www.google.com/search?q=jobs', own), 'google');
+  assert.equal(visitSource('', 'https://l.facebook.com/', own), 'facebook');
+  assert.equal(visitSource('', 'https://lm.facebook.com/l.php', own), 'facebook');
+  assert.equal(visitSource('', 'https://t.co/abc', own), 'x');
+  assert.equal(visitSource('', 'https://www.linkedin.com/feed/', own), 'linkedin');
+  assert.equal(visitSource('', 'https://app.ordixit.com/bio/echelon', own), 'bio');
+  assert.equal(visitSource('', 'https://news.example.com/', own), 'other');
+  assert.equal(visitSource('', 'https://notgoogle.example/', own), 'other');
+  assert.equal(visitSource('', '', own), 'direct');
+  assert.equal(visitSource('<script>', '', own), 'script');
 });
 
 test('job closing dates: checked, kept, and the hourly run closes jobs once the day has ended across the US', async () => {
