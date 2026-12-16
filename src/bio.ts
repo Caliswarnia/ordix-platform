@@ -144,6 +144,14 @@ export function createBio(o: { db: DbConfig; publicUrl: string }) {
       ORDER BY created_at DESC LIMIT 30) x;`, { c: p.clientId });
   }
 
+  /** Open Graph and X card tags, so a shared link shows a title, text and (when there is one) a picture. */
+  function share(o: { title: string; description: string; url: string; site: string; image?: string | null }): string {
+    const m = (k: string, v: string, attr = 'property') => `<meta ${attr}="${k}" content="${esc(v)}">`;
+    const text = o.description.replace(/\s+/g, ' ').trim();
+    return m('og:type', 'website') + m('og:title', o.title) + m('og:description', text) + m('og:url', o.url) + m('og:site_name', o.site) +
+      (o.image ? m('og:image', o.image) : '') + m('twitter:card', o.image ? 'summary_large_image' : 'summary', 'name');
+  }
+
   /** The public page's HTML, or null when there is no showing page at that address. */
   function page(slug: string): string | null {
     const p = live(slug);
@@ -155,12 +163,12 @@ export function createBio(o: { db: DbConfig; publicUrl: string }) {
       const meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
       return `<li><a class="jt" href="/bio/${esc(p.slug)}/jobs/${esc(j.id)}"><b>${esc(j.title)}</b></a>${meta ? `<span>${meta}</span>` : ''}${j.apply ? `<a class="a" href="${esc(go(j.id))}" rel="nofollow">Apply</a>` : ''}</li>`;
     }).join('');
-    const tiles = posts(p).map(x => {
+    const pics = posts(p), tiles = pics.map(x => {
       const img = `<img src="${esc(x.image)}" alt="${esc(x.alt || x.message)}" loading="lazy">`;
       return x.link ? `<a class="t" href="${esc(go(x.id))}" rel="nofollow">${img}</a>` : `<div class="t">${img}</div>`;
     }).join('');
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)}</title><meta name="description" content="${esc(p.intro || title)}"><meta property="og:title" content="${esc(title)}">
+<title>${esc(title)}</title><meta name="description" content="${esc(p.intro || title)}">${share({ title, description: p.intro || title, url: `${base()}/bio/${p.slug}`, site: p.client, image: pics[0]?.image })}
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f4f4f2;color:#1d1d1b}
 main{max-width:520px;margin:0 auto;padding:40px 18px 24px;text-align:center}h1{font-size:24px;margin:0 0 8px}
@@ -181,9 +189,16 @@ ${openJobs ? `<h2>Open jobs</h2><ul class="j">${openJobs}</ul>` : ''}${tiles ? `
   function jobPage(slug: string, id: string, ua = '', from = { utm: '', referrer: '' }): { status: 200 | 410; html: string } | null {
     const p = live(slug);
     if (!p || !p.showJobs || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
-    const j = q<{ id: string; title: string; location: string; pay: string; schedule: string; apply: string; details: string; status: string; posted: string; closesOn: string | null } | null>(`
+    const j = q<{ id: string; title: string; location: string; pay: string; schedule: string; apply: string; details: string; status: string; posted: string; closesOn: string | null; image: string | null } | null>(`
       SELECT json_build_object('id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'apply', apply_url, 'details', details, 'status', status,
-        'posted', created_at, 'closesOn', closes_on) FROM job_openings WHERE id = :'i'::uuid AND client_id = :'c'::uuid;`, { i: id, c: p.clientId });
+        'posted', created_at, 'closesOn', closes_on,
+        -- The link preview's picture: the newest image from a post about this job (live or on its way out).
+        'image', (SELECT x.image_url FROM social_posts x WHERE x.client_id = job_openings.client_id AND x.image_url <> ''
+          AND x.status IN ('published', 'partly_published', 'scheduled', 'waiting_approval')
+          AND (strpos(x.link_url || ' ' || x.message, '/jobs/' || job_openings.id::text) > 0
+            OR (job_openings.apply_url <> '' AND (x.link_url = job_openings.apply_url OR strpos(x.message, job_openings.apply_url) > 0)))
+          ORDER BY coalesce(x.published_at, x.scheduled_at) DESC NULLS LAST LIMIT 1))
+        FROM job_openings WHERE id = :'i'::uuid AND client_id = :'c'::uuid;`, { i: id, c: p.clientId });
     if (!j) return null;
     const back = `<a class="m" href="/bio/${esc(p.slug)}">See all jobs at ${esc(p.title || p.client)}</a>`;
     const head = (title: string, extra = '') => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -215,7 +230,7 @@ a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px
       url: `${base()}/bio/${p.slug}/jobs/${j.id}` };
     const ld = JSON.stringify(data).replace(/</g, '\\u003c');
     const meta = [where, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
-    return { status: 200, html: `${head(`${j.title}${where ? ` – ${where}` : ''} | ${company}`, `<meta name="description" content="${esc(description.slice(0, 160))}"><link rel="canonical" href="${esc(data.url as string)}"><script type="application/ld+json">${ld}</script>`)}
+    return { status: 200, html: `${head(`${j.title}${where ? ` – ${where}` : ''} | ${company}`, `<meta name="description" content="${esc(description.slice(0, 160))}"><link rel="canonical" href="${esc(data.url as string)}">${share({ title: `${j.title}${where ? ` – ${where}` : ''}`, description: description.slice(0, 200), url: data.url as string, site: company, image: j.image })}<script type="application/ld+json">${ld}</script>`)}
 <p class="s">${esc(company)} is hiring</p><h1>${esc(j.title)}</h1>${meta ? `<p class="s">${meta}</p>` : ''}${j.closesOn ? `<p class="s">Open until ${esc(new Date(j.closesOn + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))}</p>` : ''}
 ${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a class="b" href="/bio/${esc(p.slug)}/go/${esc(j.id)}?s=${esc(src)}" rel="nofollow">Apply</a>` : ''}<p>${back}</p>${foot}` };
   }

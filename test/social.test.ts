@@ -1266,6 +1266,18 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   assert.deepEqual([ld['@type'], ld.title, ld.hiringOrganization.name, ld.jobLocation.address.addressLocality, ld.jobLocation.address.addressRegion, ld.employmentType, ld.baseSalary.value.minValue, ld.baseSalary.value.maxValue, ld.baseSalary.value.unitText],
     ['JobPosting', 'Forklift driver', 'Echelon Staffing Solutions', 'Phoenix', 'AZ', 'FULL_TIME', 20, 22, 'HOUR']);
   assert.equal(ld.url, `https://app.ordixit.com/bio/echelon/jobs/${fork.id}`);
+  // Link previews: title, text and address; the picture comes from the newest post about the job.
+  assert.match(jh, /<meta property="og:title" content="Forklift driver – Phoenix, AZ">/);
+  assert.match(jh, new RegExp(`<meta property="og:url" content="https://app\\.ordixit\\.com/bio/echelon/jobs/${fork.id}">`));
+  assert.match(jh, /<meta property="og:site_name" content="Echelon Staffing Solutions">/);
+  assert.match(html, /<meta property="og:url" content="https:\/\/app\.ordixit\.com\/bio\/echelon">/);
+  const pic = query(cfg, `INSERT INTO social_posts (agency_id, client_id, networks, message, link_url, image_url, status, published_at, created_by)
+    SELECT agency_id, id, '{facebook}', 'Now hiring', 'https://app.ordixit.com/bio/echelon/jobs/${fork.id}', 'https://cdn.example/forklift.jpg', 'published', now() + interval '1 minute', 'owner@ordix.example'
+    FROM clients WHERE id = '${echelon}' RETURNING to_json(id);`);
+  const jh2 = await (await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'facebookexternalhit/1.1' } })).text();
+  assert.match(jh2, /<meta property="og:image" content="https:\/\/cdn\.example\/forklift\.jpg"><meta name="twitter:card" content="summary_large_image">/);
+  assert.match((await (await fetch(`${base}/bio/echelon/jobs/${ware.id}`)).text()), /<meta name="twitter:card" content="summary">/, 'no post picture, a small card');
+  query(cfg, `SET session_replication_role = replica; DELETE FROM social_posts WHERE id = '${pic}'; SELECT 'null'::json;`);
   const wj = await (await fetch(`${base}/bio/echelon/jobs/${ware.id}`)).text();
   assert.doesNotMatch(wj, /Warehouse <associate>/, 'escaped'); assert.doesNotMatch(wj, /<script type="application\/ld\+json">[^<]*<associate/);
   assert.equal((await fetch(`${base}/bio/echelon/jobs/00000000-0000-0000-0000-000000000000`)).status, 404);
