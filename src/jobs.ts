@@ -5,7 +5,8 @@
 //   GET  /api/clients/:id/jobs                       open jobs first, then the latest 20 done, with Apply clicks
 //                                                    on the link-in-bio page in the last 30 days (110), and when a post with
 //                                                    its apply link last went out and is next scheduled, and applicants: lead
-//                                                    form leads from campaigns named "Job: <title>…" (counted only with Ads view)  social: view
+//                                                    form leads from campaigns named "Job: <title>…", and running campaigns built here
+//                                                    with such names (both only with Ads view)  social: view
 //   POST /api/clients/:id/jobs {title, location, pay, schedule, apply_url, details}   add (up to 100 open)   social: edit
 //   POST /api/jobs/:id {…same, status}               edit one, or set status open | filled | closed    social: edit
 import { query, asMember, type DbConfig } from './db.ts';
@@ -43,7 +44,9 @@ export function createJobs(o: { db: DbConfig }) {
     'nextPost', (SELECT min(p.scheduled_at) FROM social_posts p WHERE p.client_id = job_openings.client_id AND job_openings.apply_url <> ''
       AND p.status IN ('scheduled', 'waiting_approval') AND p.scheduled_at > now() AND (p.link_url = job_openings.apply_url OR strpos(p.message, job_openings.apply_url) > 0)),
     'applicants', (SELECT json_build_object('n', count(*), 'qualified', count(*) FILTER (WHERE l.status IN ('qualified', 'won')), 'won', count(*) FILTER (WHERE l.status = 'won'))
-      FROM ad_leads l WHERE l.client_id = job_openings.client_id AND l.erased_at IS NULL AND starts_with(lower(l.campaign), lower('job: ' || job_openings.title)))`;
+      FROM ad_leads l WHERE l.client_id = job_openings.client_id AND l.erased_at IS NULL AND starts_with(lower(l.campaign), lower('job: ' || job_openings.title))),
+    'runningAds', (SELECT coalesce(json_agg(json_build_object('id', c.id, 'name', c.name, 'channel', c.channel, 'dailyBudget', c.daily_budget) ORDER BY c.name), '[]')
+      FROM paid_campaigns c WHERE c.client_id = job_openings.client_id AND c.status = 'active' AND starts_with(lower(c.name), lower('job: ' || job_openings.title)))`;
 
   function list(m: Member, clientId: string) {
     need(m, clientId, 'view');

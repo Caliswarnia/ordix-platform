@@ -3473,11 +3473,17 @@
           '<div class="field"><label class="small" for="jo-details">Details (optional)</label><textarea id="jo-details" rows="3" maxlength="1000" placeholder="What the job needs, benefits, start date">' + esc(j.details || '') + '</textarea></div>' +
           '<p class="err" id="jo-err"></p><div class="row"><button type="button" class="btn btn-s" id="jo-cancel">Cancel</button><button class="btn btn-s btn-p" type="submit">' + (j.id ? 'Save job' : 'Add job') + '</button></div></form>';
       };
+      var jobAdsLine = function (j) {
+        var ra = J.ads ? j.runningAds || [] : []; if (!ra.length) return '';
+        var per = ra.reduce(function (a, c) { return a + Number(c.dailyBudget || 0); }, 0), open = j.status === 'open';
+        return '<div class="small' + (open ? ' muted' : ' warn') + '">' + num(ra.length) + ' job ad' + (ra.length === 1 ? '' : 's') + (open ? ' running' : ' still running') + ' (' + num(per) + ' a day in all)' +
+          (!open && can('ads', 'edit') ? ' <button class="btn btn-s" data-jpause="' + j.id + '">Pause job ad' + (ra.length === 1 ? '' : 's') + '</button>' : '') + '</div>';
+      };
       var row = function (j) {
         var meta = [j.location, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
         return '<li class="job"><div><b>' + esc(j.title) + '</b>' + (j.status !== 'open' ? ' <span class="pill">' + (j.status === 'filled' ? 'Filled' : 'Closed') + '</span>' : '') +
           (meta ? '<div class="small muted">' + meta + '</div>' : '') + (j.status === 'open' && j.applyUrl ? jobWhen(j) : '') + (J.ads && j.applicants && j.applicants.n ? '<div class="small">' + num(j.applicants.n) + ' applicant' + (j.applicants.n === 1 ? '' : 's') + ' from job ads' +
-          (j.applicants.qualified ? ' · ' + num(j.applicants.qualified) + ' qualified' : '') + (j.applicants.won ? ' · ' + num(j.applicants.won) + ' hired' : '') + '</div>' : '') + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
+          (j.applicants.qualified ? ' · ' + num(j.applicants.qualified) + ' qualified' : '') + (j.applicants.won ? ' · ' + num(j.applicants.won) + ' hired' : '') + '</div>' : '') + jobAdsLine(j) + (j.applyUrl ? '<div class="small"><a href="' + esc(j.applyUrl) + '" target="_blank" rel="noopener">Apply link</a>' + (j.applyClicks ? ' · ' + num(j.applyClicks) + ' Apply click' + (j.applyClicks === 1 ? '' : 's') + ' on the link-in-bio page (30 days)' : '') + '</div>' : '') + '</div><div class="row">' +
           (j.status === 'open' ? (J.edit ? '<button class="btn btn-s btn-p" data-jpost="' + j.id + '">Make a post</button>' : '') + (ads ? '<button class="btn btn-s" data-jad="' + j.id + '">Make a job ad</button>' : '') +
             (J.edit ? '<button class="btn btn-s" data-jedit="' + j.id + '">Edit</button><button class="btn btn-s" data-jst="filled" data-id="' + j.id + '">Filled</button><button class="btn btn-s" data-jst="closed" data-id="' + j.id + '">Close</button>' : '')
             : J.edit ? '<button class="btn btn-s" data-jst="open" data-id="' + j.id + '">Open again</button>' : '') + '</div></li>';
@@ -3487,7 +3493,7 @@
         '<p class="small muted">The client’s open jobs. Make a post turns one into a post draft with the apply link and the Hiring label; Make a job ad fills in a Meta campaign marked as a job ad. Open jobs also show on the client’s link-in-bio page, each with an Apply button. Posts are matched to a job by its apply link' + (J.ads ? '; applicants are lead form leads from Meta campaigns whose name starts with “Job: ” and the job title (Make a job ad names them that way)' : '') + '.</p>' +
         (jobEdit ? form(jobEdit) : (J.edit ? '<div class="row"><button class="btn btn-s btn-p" id="jo-new">Add a job</button>' + (J.open.length > 1 ? '<button class="btn btn-s" id="jo-round" title="One post listing every open job">Make a roundup post</button>' : '') + '</div>' : '')) +
         (J.open.length ? '<ul class="jobs">' + J.open.map(row).join('') + '</ul>' : '') +
-        (J.done.length ? '<details><summary class="small">Filled and closed (' + J.done.length + ')</summary><ul class="jobs">' + J.done.map(row).join('') + '</ul></details>' : '') + '</div></details>';
+        (J.done.length ? '<details' + (J.ads && J.done.some(function (j) { return (j.runningAds || []).length; }) ? ' open' : '') + '><summary class="small">Filled and closed (' + J.done.length + ')</summary><ul class="jobs">' + J.done.map(row).join('') + '</ul></details>' : '') + '</div></details>';
       var all = J.open.concat(J.done), byId = function (id) { return all.find(function (x) { return x.id === id; }); };
       var after = function (x, msg) { if (x.status !== 200) { if ($('jo-err')) $('jo-err').textContent = x.data.error; else toast(x.data.error); return; } jobEdit = null; jobsOpen = true; toast(msg); jobsCard(clientId, d); };
       $('jo-d').addEventListener('toggle', function () { jobsOpen = this.open; });
@@ -3501,7 +3507,17 @@
       });
       box.querySelectorAll('[data-jedit]').forEach(function (b) { b.addEventListener('click', function () { jobEdit = byId(b.dataset.jedit); jobsCard(clientId, d); }); });
       box.querySelectorAll('[data-jst]').forEach(function (b) { b.addEventListener('click', function () {
-        api('POST', '/api/jobs/' + b.dataset.id, { status: b.dataset.jst }).then(function (x) { after(x, b.dataset.jst === 'open' ? 'Job open again' : b.dataset.jst === 'filled' ? 'Marked filled' : 'Job closed'); });
+        var ra = J.ads ? (byId(b.dataset.id).runningAds || []).length : 0;
+        api('POST', '/api/jobs/' + b.dataset.id, { status: b.dataset.jst }).then(function (x) {
+          after(x, (b.dataset.jst === 'open' ? 'Job open again' : b.dataset.jst === 'filled' ? 'Marked filled' : 'Job closed') + (ra && b.dataset.jst !== 'open' ? '; its ' + (ra === 1 ? 'job ad is' : ra + ' job ads are') + ' still running, pause below' : ''));
+        });
+      }); });
+      // Pausing goes through each campaign's own pause (at once, Ads edit), one after another.
+      box.querySelectorAll('[data-jpause]').forEach(function (b) { b.addEventListener('click', function () {
+        var ra = byId(b.dataset.jpause).runningAds || [], ok = 0, errs = [];
+        b.disabled = true; b.textContent = 'Pausing…';
+        ra.reduce(function (pr, c) { return pr.then(function () { return api('POST', '/api/paid/' + c.id + '/pause', {}).then(function (x) { if (x.status === 200) ok++; else errs.push(c.name + ': ' + (x.data.error || 'didn’t pause')); }); }); }, Promise.resolve())
+          .then(function () { jobsOpen = true; toast(errs.length ? 'Paused ' + ok + '; ' + errs.join('; ') : 'Paused ' + ok + ' job ad' + (ok === 1 ? '' : 's')); jobsCard(clientId, d); });
       }); });
       box.querySelectorAll('[data-jpost]').forEach(function (b) { b.addEventListener('click', function () { jobPost(byId(b.dataset.jpost), clientId, d); }); });
       box.querySelectorAll('[data-jad]').forEach(function (b) { b.addEventListener('click', function () { jobAd(byId(b.dataset.jad), clientId, d); }); });

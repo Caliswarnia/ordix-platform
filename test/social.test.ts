@@ -1291,6 +1291,11 @@ test('applicants per job: lead form leads from campaigns named after the job, wi
   const r = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data;
   assert.equal(r.ads, true);
   assert.deepEqual(r.open.find((x: any) => x.id === job.id).applicants, { n: 3, qualified: 2, won: 1 }, 'any case; other jobs and other campaigns not counted');
+  psql(cfg, `INSERT INTO paid_campaigns (agency_id, client_id, channel, name, status, daily_budget, created_by)
+    SELECT agency_id, id, 'meta', n, st, 15, 'max@ordix.example' FROM clients, (VALUES ('Job: Forklift driver, Phoenix, AZ', 'active'), ('job: forklift driver retarget', 'active'),
+      ('Job: Forklift driver (old)', 'paused'), ('Hiring: forklift', 'active')) v(n, st) WHERE id = '${echelon}';`);
+  const ads = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === job.id).runningAds;
+  assert.deepEqual(ads.map((a: any) => [a.name, Number(a.dailyBudget)]), [['Job: Forklift driver, Phoenix, AZ', 15], ['job: forklift driver retarget', 15]], 'running ones named after the job');
 });
 
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {
