@@ -170,9 +170,9 @@ test('the leads section counts lead form leads by form and follow-up step; the s
     INSERT INTO ad_leads (agency_id, client_id, ext_id, form_name, name, submitted_at) SELECT agency_id, id, 'r-old', 'Forklift applicants', 'Old', '2026-10-20T15:00:00Z' FROM clients WHERE id = '${echelon}';
     INSERT INTO bio_pages (agency_id, client_id, slug, links, updated_by) SELECT agency_id, id, 'echelon', '[{"label":"Open jobs","url":"https://x.example"}]', 't' FROM clients WHERE id = '${echelon}';
     INSERT INTO bio_clicks (page_id, client_id, day, target, label, n) SELECT id, client_id, '2026-12-02', 'l0', 'Open jobs', 7 FROM bio_pages;
-    WITH p AS (INSERT INTO social_posts (agency_id, client_id, networks, message, status, published_at, created_by) SELECT agency_id, id, '{facebook}', 'Hiring', 'published', now() - interval '3 days', 't' FROM clients WHERE id = '${echelon}' RETURNING id, agency_id, client_id),
+    WITH p AS (INSERT INTO social_posts (agency_id, client_id, networks, message, status, published_at, created_by) SELECT agency_id, id, '{facebook}', 'Hiring', 'published', '2026-12-11T15:00:00Z', 't' FROM clients WHERE id = '${echelon}' RETURNING id, agency_id, client_id),
       k AS (INSERT INTO social_comments (post_id, network, agency_id, client_id, ext_id, author, body, commented_at, done_at, hidden_at)
-        SELECT p.id, 'facebook', p.agency_id, p.client_id, x.e, 'Fan', 'Hi', now() - interval '2 days', CASE WHEN x.done THEN now() END, CASE WHEN x.hid THEN now() END
+        SELECT p.id, 'facebook', p.agency_id, p.client_id, x.e, 'Fan', 'Hi', '2026-12-12T15:00:00Z'::timestamptz, CASE WHEN x.done THEN now() END, CASE WHEN x.hid THEN now() END
         FROM p, (VALUES ('rc1', false, false), ('rc2', true, false), ('rc3', false, false), ('rc4', false, false), ('rc5', false, true)) x(e, done, hid) RETURNING id, ext_id, agency_id, client_id, commented_at)
       INSERT INTO social_replies (comment_id, agency_id, client_id, body, sent_by, sent_at) SELECT id, agency_id, client_id, 'Thanks', 't', commented_at + interval '90 minutes' FROM k WHERE ext_id = 'rc1';`);
   assert.equal((await owner('POST', `/api/clients/${echelon}/lead-goal`, { leads: 30 })).status, 200);

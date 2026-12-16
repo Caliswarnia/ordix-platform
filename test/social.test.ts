@@ -1275,6 +1275,12 @@ test('job openings know when a post with their apply link last went out and is n
   const after = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.find((x: any) => x.id === job.id);
   assert.equal(new Date(after.lastPosted).toISOString(), '2026-11-20T15:00:00.000Z', 'found in the text; another job’s post not counted');
   assert.ok(Date.parse(after.nextPost) > Date.now(), 'the scheduled post, by its link');
+  const row = () => (async () => (await buyer('GET', '/api/week')).data.find((x: any) => x.id === echelon))();
+  const open = (await buyer('GET', `/api/clients/${echelon}/jobs`)).data.open.filter((x: any) => x.applyUrl);
+  assert.equal((await row()).jobsToPost, open.length - 1, 'on the Dashboard: open jobs with an apply link, nothing coming and not posted in 14 days');
+  query(cfg, `ALTER TABLE social_posts DISABLE TRIGGER USER; UPDATE social_posts SET status = 'draft', scheduled_at = NULL WHERE id = '${b.id}'; ALTER TABLE social_posts ENABLE TRIGGER USER; SELECT 'null'::json;`);
+  assert.equal((await row()).jobsToPost, open.length, 'the last post was 2026-11-20 and nothing is scheduled now');
+  assert.equal((await other('GET', '/api/week')).data.some((x: any) => x.id === echelon), false);
 });
 
 test('approval reminders: one follow-up per waiting round when the post goes out within a day, or after 2 days', async () => {

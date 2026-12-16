@@ -341,9 +341,10 @@
       var cell = function (n, cls, word) { return n ? '<span class="pill ' + cls + '">' + num(n) + ' ' + word + '</span>' : '<span class="muted">—</span>'; };
       box.innerHTML = '<div class="card"><div class="card-h"><h3>This week across clients</h3><span class="small muted">' + (empty ? empty + (empty === 1 ? ' client has' : ' clients have') + ' nothing scheduled in the next 7 days' : 'Every client has posts scheduled') + '</span></div>' +
         '<div class="tw"><table><thead><tr><th>Client</th><th>Next post</th><th>Next 7 days</th><th>Waiting approval</th><th>Failed, last 7 days</th><th>Comments to answer</th><th>Leads</th></tr></thead><tbody>' + rows.map(function (x) {
-          var tab = x.social && (!x.next7 || x.waiting || x.failed || x.comments || !(x.leadsWaiting || x.followUps)) ? 'social' : 'media';
+          var tab = x.social && (!x.next7 || x.waiting || x.failed || x.comments || x.jobsToPost || !(x.leadsWaiting || x.followUps)) ? 'social' : 'media';
           return '<tr class="row-link" data-open="' + esc(x.id) + '" data-open-tab="' + tab + '" tabindex="0"><td><b>' + esc(x.name) + '</b></td>' +
-            (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td><td>' + cell(x.comments, 'p-info', 'open') + '</td>'
+            (x.social ? '<td class="small">' + (x.next ? esc(when(x.next)) : '<span class="pill p-warn">Nothing scheduled</span>') +
+              (x.jobsToPost ? ' <span class="pill p-warn" title="Open jobs with nothing scheduled and not posted in 14 days">' + num(x.jobsToPost) + (x.jobsToPost === 1 ? ' job' : ' jobs') + ' to post</span>' : '') + '</td><td>' + num(x.next7) + '</td><td>' + cell(x.waiting, 'p-info', 'waiting') + '</td><td>' + cell(x.failed, 'p-bad', 'failed') + '</td><td>' + cell(x.comments, 'p-info', 'open') + '</td>'
               : '<td colspan="5" class="small muted">No social access</td>') +
             '<td>' + (x.ads ? (x.leadsWaiting || x.followUps ? (x.leadsWaiting ? '<span class="pill p-warn" title="New leads waiting over a day">' + num(x.leadsWaiting) + ' waiting</span> ' : '') +
               (x.followUps ? '<span class="pill p-info" title="Follow-ups due today or overdue">' + num(x.followUps) + ' to follow up</span>' : '') : '<span class="muted">—</span>') + goalPill(x.goal) : '<span class="small muted">No ads access</span>') + '</td></tr>';
@@ -467,7 +468,7 @@
       return '<button class="subtab" role="tab" data-sub="' + s[0] + '" aria-selected="' + (route.sub === s[0]) + '">' + s[1] + '</button>'; }).join('') + '</div>';
   }
   // Small counts on the client's tabs for what needs a person: Social (posts waiting approval, failed posts, comments to
-  // answer) and Media buying (leads waiting over a day). From /api/week, refreshed at most once a minute.
+  // answer, open jobs not posted in 14 days) and Media buying (leads waiting over a day). From /api/week, refreshed at most once a minute.
   var weekCache = { at: 0, rows: null };
   function tabBadges(clientId) {
     var put = function (rows) {
@@ -478,8 +479,8 @@
         var s = document.createElement('span'); s.className = 'tab-badge'; s.textContent = n > 99 ? '99+' : String(n); s.title = label; b.appendChild(s);
         b.setAttribute('aria-label', b.firstChild.textContent + ', ' + label);
       };
-      var social = (x.waiting || 0) + (x.failed || 0) + (x.comments || 0);
-      set('social', social, [x.waiting ? x.waiting + ' waiting approval' : '', x.failed ? x.failed + ' failed' : '', x.comments ? x.comments + ' comments to answer' : ''].filter(Boolean).join(', '));
+      var social = (x.waiting || 0) + (x.failed || 0) + (x.comments || 0) + (x.jobsToPost || 0);
+      set('social', social, [x.waiting ? x.waiting + ' waiting approval' : '', x.failed ? x.failed + ' failed' : '', x.comments ? x.comments + ' comments to answer' : '', x.jobsToPost ? x.jobsToPost + (x.jobsToPost === 1 ? ' job' : ' jobs') + ' to post' : ''].filter(Boolean).join(', '));
       set('media', x.leadsWaiting || 0, (x.leadsWaiting || 0) + ' leads waiting over a day');
     };
     if (weekCache.rows && Date.now() - weekCache.at < 60000) return put(weekCache.rows);
