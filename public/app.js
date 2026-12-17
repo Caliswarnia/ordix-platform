@@ -3438,7 +3438,7 @@
         (j.viewSources.length > 6 ? ', others' : '') : '');
   }
   var JOB_SRC = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', google: 'Google', x: 'X', tiktok: 'TikTok', threads: 'Threads', bluesky: 'Bluesky',
-    pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'other search', bio: 'link-in-bio page', other: 'other sites', direct: 'direct or app' };
+    pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'other search', bio: 'link-in-bio page', other: 'other sites', shared: 'shared by visitors', direct: 'direct or app' };
   function jobPost(j, clientId, d) {
     composer = { clientId: clientId, p: { page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length ? ['facebook'] : d.linkedInPage ? ['linkedin'] : d.xAccount ? ['x'] : ['facebook'],
       message: jobText(j), link_url: (j.applyUrl && j.pageUrl) || j.applyUrl || '', image_url: '', scheduled_at: '', labels: ['Hiring'] } };

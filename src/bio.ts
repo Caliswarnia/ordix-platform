@@ -206,6 +206,8 @@ ${openJobs ? `<h2>Open jobs</h2><ul class="j">${openJobs}</ul>` : ''}${tiles ? `
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f4f4f2;color:#1d1d1b}
 main{max-width:560px;margin:0 auto;padding:40px 18px 24px}h1{font-size:24px;margin:0 0 6px}p.s{margin:0 0 4px;color:#4a4a46}
 .d{background:#fff;border-radius:12px;padding:16px;margin:18px 0;white-space:pre-line;line-height:1.5}
+.sh{margin:18px 0;text-align:center}.sh p{margin:0 0 8px;font-size:14px;color:#4a4a46}.sh a{display:inline-block;margin:0 4px 8px;padding:8px 12px;border-radius:10px;border:1px solid #c9c9c3;background:#fff;color:#1d1d1b;text-decoration:none;font-size:14px;font-weight:600}
+.sh a:focus-visible{outline:3px solid #2f6f5e;outline-offset:2px}
 a.b{display:block;text-align:center;margin:18px 0 12px;padding:15px 16px;border-radius:12px;background:#2f6f5e;color:#fff;text-decoration:none;font-weight:600}
 a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px}a.m{color:#2f6f5e}footer{margin-top:28px;font-size:12px;color:#77776f;text-align:center}
 </style></head><body><main>`;
@@ -232,7 +234,15 @@ a.b:focus-visible,a.m:focus-visible{outline:3px solid #1d1d1b;outline-offset:2px
     const meta = [where, j.pay, j.schedule].filter(Boolean).map(esc).join(' · ');
     return { status: 200, html: `${head(`${j.title}${where ? ` – ${where}` : ''} | ${company}`, `<meta name="description" content="${esc(description.slice(0, 160))}"><link rel="canonical" href="${esc(data.url as string)}">${share({ title: `${j.title}${where ? ` – ${where}` : ''}`, description: description.slice(0, 200), url: data.url as string, site: company, image: j.image })}<script type="application/ld+json">${ld}</script>`)}
 <p class="s">${esc(company)} is hiring</p><h1>${esc(j.title)}</h1>${meta ? `<p class="s">${meta}</p>` : ''}${j.closesOn ? `<p class="s">Open until ${esc(new Date(j.closesOn + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))}</p>` : ''}
-${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a class="b" href="/bio/${esc(p.slug)}/go/${esc(j.id)}?s=${esc(src)}" rel="nofollow">Apply</a>` : ''}<p>${back}</p>${foot}` };
+${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a class="b" href="/bio/${esc(p.slug)}/go/${esc(j.id)}?s=${esc(src)}" rel="nofollow">Apply</a>` : ''}${shareJob(j.title, company, data.url as string)}<p>${back}</p>${foot}` };
+  }
+
+  /** "Know someone?" share links for a job page. The shared address carries utm_source=shared, so those visits count
+   *  as shared by visitors. Plain links (the page runs no script). */
+  function shareJob(title: string, company: string, url: string): string {
+    const u = `${url}?utm_source=shared`, e = encodeURIComponent, text = `${title} at ${company}`;
+    const a = (href: string, label: string) => `<a href="${esc(href)}" target="_blank" rel="noopener nofollow">${label}</a>`;
+    return `<div class="sh"><p>Know someone who’d be good at this? Share the job:</p>${a(`https://www.facebook.com/sharer/sharer.php?u=${e(u)}`, 'Facebook')}${a(`https://www.linkedin.com/sharing/share-offsite/?url=${e(u)}`, 'LinkedIn')}${a(`https://wa.me/?text=${e(`${text}: ${u}`)}`, 'WhatsApp')}${a(`sms:?&body=${e(`${text}: ${u}`)}`, 'Text')}${a(`mailto:?subject=${e(text)}&body=${e(`This job could be a good fit for you: ${u}`)}`, 'Email')}</div>`;
   }
 
   /** Counts a click and gives the address to send the visitor to, or null. */

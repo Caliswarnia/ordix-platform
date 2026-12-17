@@ -1270,6 +1270,12 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   assert.match(jh, /<meta property="og:title" content="Forklift driver – Phoenix, AZ">/);
   assert.match(jh, new RegExp(`<meta property="og:url" content="https://app\\.ordixit\\.com/bio/echelon/jobs/${fork.id}">`));
   assert.match(jh, /<meta property="og:site_name" content="Echelon Staffing Solutions">/);
+  // Share links carry utm_source=shared, so visits from them count as shared by visitors.
+  const shared = encodeURIComponent(`https://app.ordixit.com/bio/echelon/jobs/${fork.id}?utm_source=shared`);
+  assert.ok(jh.includes(`href="https://www.facebook.com/sharer/sharer.php?u=${shared}"`), 'Facebook share');
+  assert.ok(jh.includes(`href="https://www.linkedin.com/sharing/share-offsite/?url=${shared}"`), 'LinkedIn share');
+  assert.match(jh, /href="https:\/\/wa\.me\/\?text=Forklift%20driver%20at%20Echelon%20Staffing%20Solutions%3A%20/);
+  assert.match(jh, /href="mailto:\?subject=Forklift%20driver%20at%20Echelon%20Staffing%20Solutions&amp;body=/);
   assert.match(html, /<meta property="og:url" content="https:\/\/app\.ordixit\.com\/bio\/echelon">/);
   const pic = query(cfg, `INSERT INTO social_posts (agency_id, client_id, networks, message, link_url, image_url, status, published_at, created_by)
     SELECT agency_id, id, '{facebook}', 'Now hiring', 'https://app.ordixit.com/bio/echelon/jobs/${fork.id}', 'https://cdn.example/forklift.jpg', 'published', now() + interval '1 minute', 'owner@ordix.example'
