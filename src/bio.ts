@@ -276,6 +276,29 @@ ${j.details ? `<div class="d">${esc(j.details)}</div>` : ''}${j.apply ? `<a clas
     const u = (loc: string, at?: string) => `<url><loc>${esc(loc)}</loc>${at ? `<lastmod>${esc(at.slice(0, 10))}</lastmod>` : ''}</url>`;
     return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${u(`${base()}/bio/${p.slug}`)}${rows.map(r => u(`${base()}/bio/${p.slug}/jobs/${r.id}`, r.at)).join('')}</urlset>\n`;
   }
-  return { get, save, page, go, jobPage, sitemap, base: o.publicUrl };
+  /** The client's open jobs as an XML job feed in Indeed's format (also read by ZipRecruiter, Talent.com, Jooble and
+   *  others), so job boards pick up new jobs and drop filled ones on their own. Each job links its job page with
+   *  utm_source=jobfeed. Null when the page isn't published or doesn't show jobs. */
+  function jobFeed(slug: string): string | null {
+    const p = live(slug);
+    if (!p || !p.showJobs) return null;
+    const rows = q<{ id: string; title: string; location: string; pay: string; schedule: string; details: string; posted: string; closesOn: string | null }[]>(`
+      SELECT coalesce(json_agg(json_build_object('id', id, 'title', title, 'location', location, 'pay', pay, 'schedule', schedule, 'details', details,
+        'posted', created_at, 'closesOn', closes_on) ORDER BY created_at DESC), '[]') FROM job_openings WHERE client_id = :'c'::uuid AND status = 'open';`, { c: p.clientId });
+    const cd = (v: string) => `<![CDATA[${v.replace(/]]>/g, ']]]]><![CDATA[>')}]]>`;
+    const t = (k: string, v: string) => `<${k}>${cd(v)}</${k}>`;
+    const kinds: Record<string, string> = { FULL_TIME: 'fulltime', PART_TIME: 'parttime', TEMPORARY: 'temporary', CONTRACTOR: 'contract', PER_DIEM: 'perdiem', INTERN: 'internship' };
+    const jobsXml = rows.map(j => {
+      const a = placeAddress(j.location), remote = /remote/i.test(j.location);
+      const description = j.details || `${j.title}${j.location ? ` in ${j.location}` : ''}${j.pay ? `. Pay: ${j.pay}` : ''}${j.schedule ? `. Schedule: ${j.schedule}` : ''}.`;
+      return `<job>${t('title', j.title)}${t('date', new Date(j.posted).toUTCString())}${t('referencenumber', j.id)}${t('requisitionid', j.id)}` +
+        `${t('url', `${base()}/bio/${p.slug}/jobs/${j.id}?utm_source=jobfeed`)}${t('company', p.client)}` +
+        `${t('city', a?.addressLocality ?? '')}${t('state', a?.addressRegion ?? '')}${t('country', 'US')}${t('postalcode', a?.postalCode ?? '')}` +
+        `${remote ? t('remotetype', 'Fully remote') : ''}${t('description', description)}${t('salary', j.pay)}` +
+        `${t('jobtype', employmentTypes(j.schedule).map(x => kinds[x]).join(', '))}${j.closesOn ? t('expirationdate', j.closesOn) : ''}</job>`;
+    }).join('\n');
+    return `<?xml version="1.0" encoding="utf-8"?>\n<source>${t('publisher', p.agency)}${t('publisherurl', `${base()}/bio/${p.slug}`)}${t('lastBuildDate', new Date().toUTCString())}\n${jobsXml}${jobsXml ? '\n' : ''}</source>\n`;
+  }
+  return { get, save, page, go, jobPage, sitemap, jobFeed, base: o.publicUrl };
 }
 export type Bio = ReturnType<typeof createBio>;

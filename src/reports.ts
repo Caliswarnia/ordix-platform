@@ -336,7 +336,7 @@ export function createReports(o: { db: DbConfig; mailer: Mailer; connections: Co
         const jp = d.jobPages;
         if (jp?.length) {
           const SRC: Record<string, string> = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', google: 'Google', x: 'X', tiktok: 'TikTok', threads: 'Threads', bluesky: 'Bluesky',
-            pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'Other search', bio: 'Link-in-bio page', other: 'Other sites', shared: 'Shared by visitors', direct: 'Direct' };
+            pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'Other search', bio: 'Link-in-bio page', other: 'Other sites', shared: 'Shared by visitors', jobfeed: 'Job boards', direct: 'Direct' };
           doc.para('Job pages: visits to each job’s page and clicks on its Apply button in this period, with where visitors came from.', { size: 10 });
           doc.table(['Job', 'Views', 'Apply clicks', 'Top sources'], jp.map((j: any) => [j.title + (j.location ? `, ${j.location}` : '') + (j.status === 'open' ? '' : j.status === 'filled' ? ' (filled)' : ' (closed)'),
             fmt(j.n), fmt(j.applies), (j.sources ?? []).map((s: any) => `${SRC[s.source] ?? s.source} ${fmt(s.n)}`).join(', ') || '—']), [CW * 0.4, CW * 0.12, CW * 0.14, CW * 0.34]);

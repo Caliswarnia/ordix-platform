@@ -3282,7 +3282,8 @@
         html += '<div class="row"><span class="pill ' + (pg.published ? 'ok' : '') + '">' + (pg.published ? 'Published' : 'Not published') + '</span><input id="pbio-url" readonly value="' + esc(d.url) + '" aria-label="Page address">' +
           '<button class="btn btn-s" id="pbio-copy">Copy</button>' + (pg.published ? '<a class="btn btn-s" href="' + esc(d.url) + '" target="_blank" rel="noopener">Open</a>' : '') + '</div>' +
           '<p class="small muted">' + num(pg.links.length) + ' buttons' + (pg.showPosts ? ', latest image posts' : '') + (pg.showJobs ? ', open jobs' : '') + '. ' + num(d.totalClicks) + ' clicks in the last 30 days.</p>';
-        if (pg.published && pg.showJobs) html += '<p class="small muted">Each open job has its own page that Google’s job search can list. To have Google find them sooner, add this sitemap in the client’s Google Search Console: <code>' + esc(d.url) + '/sitemap.xml</code></p>';
+        if (pg.published && pg.showJobs) html += '<p class="small muted">Each open job has its own page that Google’s job search can list. To have Google find them sooner, add this sitemap in the client’s Google Search Console: <code>' + esc(d.url) + '/sitemap.xml</code></p>' +
+          '<p class="small muted">Job boards: give this feed (Indeed’s XML format) to job boards that read feeds, such as Talent.com, Jooble or ZipRecruiter, so new jobs appear there and filled ones drop off on their own: <code>' + esc(d.url) + '/jobs.xml</code></p>';
         if (d.clicks.length) html += '<div class="tw"><table><thead><tr><th>Clicked</th><th>Clicks (30 days)</th></tr></thead><tbody>' + d.clicks.map(function (c) {
           return '<tr><td>' + esc(c.label || 'Link') + (/^l/.test(c.target) ? '' : ' <span class="small muted">(post)</span>') + '</td><td>' + num(c.n) + '</td></tr>'; }).join('') + '</tbody></table></div>';
       }
@@ -3438,7 +3439,7 @@
         (j.viewSources.length > 6 ? ', others' : '') : '');
   }
   var JOB_SRC = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', google: 'Google', x: 'X', tiktok: 'TikTok', threads: 'Threads', bluesky: 'Bluesky',
-    pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'other search', bio: 'link-in-bio page', other: 'other sites', shared: 'shared by visitors', direct: 'direct or app' };
+    pinterest: 'Pinterest', youtube: 'YouTube', indeed: 'Indeed', search: 'other search', bio: 'link-in-bio page', other: 'other sites', shared: 'shared by visitors', jobfeed: 'job boards', direct: 'direct or app' };
   function jobPost(j, clientId, d) {
     composer = { clientId: clientId, p: { page_id: d.pages.length === 1 ? d.pages[0].id : '', networks: d.pages.length ? ['facebook'] : d.linkedInPage ? ['linkedin'] : d.xAccount ? ['x'] : ['facebook'],
       message: jobText(j), link_url: (j.applyUrl && j.pageUrl) || j.applyUrl || '', image_url: '', scheduled_at: '', labels: ['Hiring'] } };

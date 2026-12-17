@@ -347,6 +347,12 @@ export function createAppServer(o: AppOptions): Server {
         if (xml === null) return send(404, { error: 'Not found' });
         res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' }); res.end(xml); return;
       }
+      const jf = path.match(/^\/bio\/([a-z0-9-]{3,60})\/jobs\.xml$/);
+      if (jf && req.method === 'GET') {
+        const xml = bio.jobFeed(jf[1]);
+        if (xml === null) return send(404, { error: 'Not found' });
+        res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' }); res.end(xml); return;
+      }
       const bj = path.match(/^\/bio\/([a-z0-9-]{3,60})\/jobs\/([0-9a-f-]{36})$/);
       if (bj && req.method === 'GET') {
         const r = bio.jobPage(bj[1], bj[2], String(req.headers['user-agent'] ?? ''),

@@ -1292,6 +1292,17 @@ test('open jobs on the link-in-bio page: each with an Apply button, clicks count
   assert.match(sm.headers.get('content-type')!, /application\/xml/);
   const smx = await sm.text();
   assert.match(smx, /<loc>https:\/\/app\.ordixit\.com\/bio\/echelon<\/loc>/);
+  // Job board feed: open jobs in Indeed's XML format, each linking its job page tagged as from the feed.
+  const jfr = await fetch(`${base}/bio/echelon/jobs.xml`);
+  assert.match(jfr.headers.get('content-type')!, /application\/xml/);
+  const jf = await jfr.text();
+  assert.match(jf, /^<\?xml version="1\.0" encoding="utf-8"\?>\n<source><publisher><!\[CDATA\[/);
+  assert.ok(jf.includes(`<job><title><![CDATA[Forklift driver]]></title>`), 'the job');
+  assert.ok(jf.includes(`<url><![CDATA[https://app.ordixit.com/bio/echelon/jobs/${fork.id}?utm_source=jobfeed]]></url>`), 'links the job page');
+  assert.ok(jf.includes('<city><![CDATA[Phoenix]]></city><state><![CDATA[AZ]]></state><country><![CDATA[US]]></country>'));
+  assert.ok(jf.includes('<salary><![CDATA[$20–$22/hr]]></salary><jobtype><![CDATA[fulltime]]></jobtype>'));
+  assert.ok(jf.includes('<title><![CDATA[Warehouse <associate>]]></title>'), 'text kept as is inside CDATA');
+  assert.equal((await fetch(`${base}/bio/nope-nope/jobs.xml`)).status, 404);
   assert.match(smx, new RegExp(`<loc>https://app\\.ordixit\\.com/bio/echelon/jobs/${fork.id}</loc><lastmod>\\d{4}-\\d{2}-\\d{2}</lastmod>`));
   assert.equal((await fetch(`${base}/bio/nobody-here/sitemap.xml`)).status, 404);
   await fetch(`${base}/bio/echelon/jobs/${fork.id}`, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' } });
